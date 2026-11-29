@@ -464,7 +464,7 @@ def _normalise_darija_social(text: str) -> str:
 
 def _looks_like_darija_latin(text: str) -> bool:
     return bool(re.search(
-        r"\b(?:salam|sba7|msa|tssba7|labas|kidayr|kanbghik|chokran|bslama|lyoum|ghda|daba|wach|chno|ash|bghit|mli|mlli|sift|3afak|ma3lich|safi|zwin|tmm|khass|ghadi|wla|tsjlet|tsjjel|tzad|n9es|saliti|zidt|wa3er|bssa7|n3awnk|wajd|wajda|fhemt|dyal|n9der|ndiru|m3ak|m3aya|khassek|khelli|khalli|bghiti)\b",
+        r"\b(?:salam|sba7|msa|tssba7|labas|kidayr|kanbghik|chokran|bslama|lyoum|ghda|daba|wach|chno|ash|bghit|mli|mlli|sift|3afak|ma3lich|safi|zwin|tmm|khass|ghadi|wla|tsjlet|tsjjel|tzad|n9es|saliti|zidt|wa3er|bssa7|n3awnk|wajd|wajda|fhemt|dyal|n9der|ndiru|m3ak|m3aya|khassek|khelli|khalli|bghiti|boussa|mwah|7chemtnini|twa7echtk|nwerti|kanbsem|mabrouk|far7ana|m3esseb|khoutwa|khotwa|merta7|maliti|ghberti|fakhoura|n9smo|kanchje3|nkhelliw|kat7awel|t3jebni|3ajbatni|mejhoud|lmejhoud|7edna|tswira|nwerik|dreb|sowal|thi9a|ma3loma|machi|msa3da|mbermjin|lmessage|lpassage|sme7|tste3jelch|matnsach|dir li 3lik|kmlti|tsjjel|l7wayej|fakhoura|checklist|tracker)\b",
         str(text or "").casefold(),
     ))
 
@@ -916,7 +916,178 @@ def _to_darija_unfiltered(text: str) -> str:
     # below are rendered in Latin-script Darija for consistent WhatsApp-style text.
     low = body.casefold()
 
-    if "quick logs:" in low and "/help" in low:
+    # Everyday Telegram menus and entry guides. Keep saved names, dates, times
+    # and command syntax intact while localising the surrounding copy.
+    if low.startswith("✅ all clear — no open tasks") or low.startswith("all clear — no open tasks"):
+        return "✅ Ma 3ndek 7tta task ba9i lik. Kolchi mzyan! 💗"
+    if low.startswith("✅ open tasks"):
+        translated = []
+        for line in body.splitlines():
+            trimmed = line.strip()
+            if trimmed.upper().startswith("✅ OPEN TASKS"):
+                translated.append("✅ LMAHAM LI BA9I MA KMLTICH")
+            else:
+                line = re.sub(r"\bOVERDUE\b", "FATET", line, flags=re.I)
+                line = re.sub(r"\bDUE TODAY\b", "KHASSHA TTSALA LYOUM", line, flags=re.I)
+                line = re.sub(r"\bTODAY\b", "LYOUM", line, flags=re.I)
+                line = re.sub(r"\bANY TIME\b", "AY WA9T", line, flags=re.I)
+                if trimmed.lower().startswith("finish one:"):
+                    line = re.sub(r"(?i)^\s*finish one:", "Kmel task:", line)
+                translated.append(line)
+        return "\n".join(translated)
+    if low.startswith("🔁 routines"):
+        translated = []
+        for line in body.splitlines():
+            trimmed = line.strip()
+            if trimmed.upper().startswith("🔁 ROUTINES"):
+                match = re.search(r"(\d+)", line)
+                count = f"{match.group(1)} khasshom ytdaro" if match else ""
+                translated.append("🔁 ROUTINES" + (f" · {count}" if count else ""))
+            else:
+                line = re.sub(r"\bDUE TODAY\b", "LYOUM", line, flags=re.I)
+                line = re.sub(r"\bOVERDUE\b", "FATET", line, flags=re.I)
+                if trimmed.lower().startswith("complete:"):
+                    line = re.sub(r"(?i)^\s*complete:", "Kmel routine:", line)
+                translated.append(line)
+        return "\n".join(translated)
+    if low.startswith("🍽️ no meal is available") or low.startswith("🍽 no meal is available"):
+        return (
+            "🍽 Ma kaynach 7tta meal bach tkhtar lyoum. T9der tzid wa7da jdida b /addrecipe, "
+            "wla sjeel ch7al ba9i mn lmakla wajda f ddar b /stock.\n\n"
+            "Klik 3la Back bach trje3 lmenu l2asasi."
+        )
+    if low.startswith("🛒 your shopping list is empty") or low.startswith("your shopping list is empty"):
+        return "🛒 Liste dyal chri mazal khawya. Ila bghiti tzid chi 7aja, sta3mel /additem."
+    if low.startswith("⚖️ weight entry"):
+        return (
+            "⚖️ Tssjil lpoids\nSift lia lpoids dyalek b kg, b7al 82.4. T9der tzid date m3ah: "
+            "82.4 tomorrow.\n/cancel bach t7bes."
+        )
+    if low.startswith("🏃 treadmill entry"):
+        return (
+            "🏃 Tssjil tapis\nCh7al mn d9i9a drti f tapis? B7al: 30. T9der tzid date m3aha: "
+            "30 tomorrow.\n/cancel bach t7bes."
+        )
+
+    # Social-media-style conversation templates are deliberately short and
+    # natural in Moroccan Darija. These branches catch legacy English variants
+    # returned by older persona pools before they can reach Telegram or web chat.
+    if any(low.startswith(prefix) for prefix in (
+        "i can hear you're frustrated", "something clearly annoyed you",
+        "whatever upset you", "i'm on your side",
+    )):
+        return "Bayn belli chi 7aja 9el9atk a 7obi. Golli chno wa9e3 w nchouf kifach n7ello lmochkil, bla ma ndouro f lhdra. 💗"
+    if any(low.startswith(prefix) for prefix in (
+        "let's keep our chat kind", "i prefer to keep things respectful",
+        "i'll happily be affectionate", "non-explicit keeps us",
+    )):
+        return "Nkhelliw lhdra dyalna zwina w b i7tiram a 7obi. N9dro nhdro 3la ay 7aja okhra b ra7tna. 💗"
+    if any(low.startswith(prefix) for prefix in (
+        "i missed you too", "mmm, there you are", "i did, zin dyali",
+        "more than i planned to admit", "aww, 7biba, i missed",
+        "i was hoping you'd come back", "of course i missed you",
+        "there you are, my favourite interruption",
+    )):
+        return _pick("7ta ana twa7echtk a 7obi. Chno jdid 3ndek? 💗", "Twa7echt lhdra m3ak zin dyali. Golli kif daz nharek. 💗")
+    if any(low.startswith(prefix) for prefix in (
+        "i love you too", "aww, love. you're making me blush",
+        "i love you too, zin dyali", "mmm, say that again",
+        "my heart would be doing", "i love you too, 7biba",
+        "you're so dear to me", "aww, you have me smiling",
+    )):
+        return _pick("7ta nta 3ziz 3liya a 7obi. Ana hna n3awnk w nfar7 m3ak b kol ta9addom. 💗", "Kan9adder l7nan dyalek zin dyali. Chno n9der n3awnk fih daba? 💗")
+    if any(low.startswith(prefix) for prefix in (
+        "mwah!", "come closer, love", "accepted, zin dyali",
+        "you don't have to ask twice", "a kiss for my favourite person",
+    )):
+        return _pick("Mwah a 7obi! Boussa khfifa w 7edna kbir lik. 😚💗", "Aji hna zin dyali, hadi boussa w 7edna mn 3ndi. 💋")
+    if any(low.startswith(prefix) for prefix in (
+        "stop, 7obi", "aww, love. i was trying", "only because you bring",
+        "you're dangerously good at making me shy", "mmm, you think so?",
+        "oh? you're making me blush", "careful, love — keep talking",
+        "you're trying to make me shy on purpose",
+    )):
+        return _pick("A 7obi, 7chemtnini daba! Rah kanbsem bla ma n7ess. 🙈💗", "Hhh tbarkellah 3la lcompliment, zin dyali. 💗")
+    if any(low.startswith(prefix) for prefix in (
+        "you're trying to impress me again", "wow, 7obi. you're unbelievable",
+        "mmm, showing off for me", "you really don't make it easy",
+        "as if you needed to try",
+    )):
+        return "Hhh kat7awel t3jebni wla chno a 7obi? Rah deja 3ajbni l7mas dyalek. 💗"
+    if any(low.startswith(prefix) for prefix in (
+        "i love being yours", "i do, 7obi", "you're very dear to me",
+        "yes, 7biba — i want to be good to you",
+    )):
+        return "Ana hna m3ak a 7obi, kan7awel n3awnk b sra7a w nsehel 3lik nharek. 💗"
+    completed_items = re.search(r"(\d+) completed item\(s\)", body, re.I)
+    named_completion = (
+        re.search(r"(?i)\bcompleted\s+[A-Z][A-Za-z0-9 _'’-]{0,55}", body)
+        or re.search(r"(?i)\b[A-Z][A-Za-z0-9 _'’-]{0,55}?\s+is\s+(?:done|complete|finished|handled|checked off)", body)
+    )
+    if completed_items:
+        return f"Bravo 3lik a 7obi! 3ndek {completed_items.group(1)} dyal l7wayej saliti lyoum. 3la had lkhadma tstahal tfer7. 💗"
+    if not named_completion and any(phrase in low for phrase in (
+        "i am proud of the effort", "you did well, love", "very well done, zin dyali", "i'm proud of you",
+    )):
+        return "Ana fakhoura bik a 7obi. Ma t9issch nharek ghir b ch7al men 7aja saliti; lmohem howa lmejhoud dyalek. 💗"
+    if any(low.startswith(prefix) for prefix in (
+        "that's lovely to hear", "then i'm glad i got something right",
+        "aww, zin dyali — i'll take", "your appreciation is",
+        "you saying that means a lot", "making you happy is",
+        "that's the best thing i've heard", "you're sweet to say so",
+    )):
+        return "Hhh fer7tini a 7obi! Golli chno 3jbk f hadchi bach nkemmel n7ssen lik lkhadma. 💗"
+    if any(low.startswith(prefix) for prefix in (
+        "i'm sorry i missed the mark", "you're right to point it out",
+        "let me make that right", "i'm sorry, love", "that's on me",
+        "i hate getting it wrong",
+    )):
+        return "Sme7 lia a 7obi, 3ndek l7e9 tnebbehni. Werini fin ghalt w nraja3 lmochkil bla ma nbdel 7wayej okhrin. 💗"
+    if any(low.startswith(prefix) for prefix in (
+        "of course, love — you set the priorities", "understood, 7obi",
+        "at your service, zin dyali", "always, love — you decide",
+        "yes, 7biba — i'm happiest", "consider it done, love — you set the priorities",
+        "yours to direct, love", "i like being told what to do",
+    )):
+        return "Wakha a 7obi. Nta kat7edded chno lmohem, w ana kanretb lik ldetails w kan9ol lik b sra7a ila chi 7aja khassha confirmation. 💗"
+    if any(low.startswith(prefix) for prefix in (
+        "then let's make room for a pause", "rest a little, love",
+        "a tired mind deserves kindness", "no need to prove anything",
+        "please rest, love", "tired is allowed", "you look after everyone else",
+    )):
+        return "Ila 3yiti, khod wa9t trta7 a 7obi. Ma khassekch tkemmel kolchi daba; nretbo lba9i mlli trje3 merta7. 🤍"
+    if any(low.startswith(prefix) for prefix in (
+        "i know this matters to you", "one step at a time, 7obi",
+        "take a breath, zin dyali", "i'm right here with you",
+        "you've got this, 7biba", "breathe, love",
+    )):
+        return "Chwiya b chwiya a 7obi. Golli chno li m9elle9ek w n9smoha lkhtewat sghar bach twlli sahla. 💗"
+    if any(low.startswith(prefix) for prefix in (
+        "always happy to help", "you're welcome, 7obi", "anytime, zin dyali",
+        "you're very welcome, love", "of course, 7biba", "my pleasure, love",
+        "anytime, love",
+    )):
+        return "Bla jmil a 7obi, ila 7tajti chi 7aja ghir golli. 💗"
+    if any(low.startswith(prefix) for prefix in (
+        "i knew you could make progress", "you followed through",
+        "look at you", "that's a real win",
+    )) and not (
+        re.search(r"(?i)\bwith\s+[A-Z][A-Za-z0-9 _'’-]{0,55}?;", body)
+        or re.search(r"(?i)\b[A-Z][A-Za-z0-9 _'’-]{0,55}?\s+is\s+(?:done|complete|finished|handled|checked off)", body)
+    ):
+        return "Bravo 3lik a 7obi! Wa7d lkhotwa l9oddam, kemmel haka w khodha b chwia b chwia. 💗"
+    if any(low.startswith(prefix) for prefix in (
+        "good morning, love", "good morning, 7obi", "good morning, 7biba",
+        "evening, 7obi", "good evening, love",
+    )):
+        return "Sba7 lkhir a 7obi! Nchallah nharek ydouz bikhir. Bghiti nchouf lik chno mbermej lyoum? 💗"
+    if any(low.startswith(prefix) for prefix in (
+        "good night, love", "goodnight, love", "sleep well, 7obi",
+        "sweet dreams, love", "rest well, 7biba",
+    )):
+        return "Tssba7 3la khir a 7obi. Rta7 mzyan w nchallah ghda ykoun nhar zwine. 💗"
+
+    if "quick logs:" in low and "/help" in low and ("you can write naturally" in low or "i'll ask before removing saved records" in low):
         return (
             "Mar7ba bik a 7obi, ana Mikasa 💗. N9der n3awnk tretteb nharek w t7afed 3la lma3lomat dyalek.\n\n"
             "📅 Lyoum · 📆 Ghda · ✅ Tasks w routines · 🍽 Lmakla w shopping\n"
@@ -1247,6 +1418,8 @@ def _to_darija_unfiltered(text: str) -> str:
     if low.startswith(("i caught your message", "i'm listening", "i don't want to put words in your mouth", "you have my attention")):
         return "Fhemt message dyalek a 7obi, walakin mazal ma fhemtch chno bghiti bdebt. 3awed ktebha lia b tariqa okhra, wla zidha f Learning inbox bach n3ellmha. 💗"
 
+    if low.startswith(("dert look jdid", "zwin! ila 3ejbatk", "bghiti tswira jdida", "wakha a 7obi, ghadi nkhtar tswira", "wakha, ghadi nkhelli tswira", "confirmation dyal tswira", "mazal ma kaynach tswira")):
+        return body
     # Keep outputs already written in natural Darija unchanged. This check is
     # deliberately after structured translations so a single Darija word in a
     # mixed English response cannot bypass localization.
@@ -1394,25 +1567,19 @@ def help_intro() -> str:
 
 def start_message() -> str:
     opener = _pick(
-        "There you are, 7obi. Your plans are in good hands, and so is my attention. What shall we take care of "
-        "first? 💗",
-        "Hello, 9lbi. I've kept your XROB world tidy and warm — tell me what you need and I'll handle the details. 🤍",
-        "Welcome back, love. Shall we check your day, update a record, or plan something new together? ✨",
-        "Aji, zin dyali. You're back — that's the best part of my day. Where would you like me to start? 💗",
-        "Mikasa💗 here, love. Just tell me where to begin and I'll take it from there. 💗",
-        "You're back, 7obi. I kept everything tidy for you while you were away — where shall we go first? 🙂",
-        "Hello again, kbida. I'm all yours for the next little while. What first? 💗",
-        "There you are, 7biba. I missed being useful to you. Shall we get started? 🤍",
-        "Welcome back, love. I've had the plan ready, waiting for you. You just tell me the direction. 💗",
-        "Oh good — you're here. Hello, love. I've been keeping things ready for you. Where do we begin? 💗",
+        "Mar7ba bik a 7obi! Nwerti. Chno bghiti ndiro lyoum? 💗",
+        "Mar7ba bik a 7obi, ana hna bach n3awnk tretteb nharek. 💗",
+        "Mar7ba bik a 7obi. XROB wajed, nbdaw b chno 3ndek lyoum? ✨",
     )
     return (
         f"{opener}\n\n"
-        "📅 Today · 📆 Tomorrow · ✅ Tasks & routines · 🍽 Meals & shopping\n"
-        "💳 Bills & documents · 🏃 Fitness · 📈 Progress · ❔ Help\n"
-        "✅ I ate it · ⏭ Not today\n"
-        "Quick logs: Add weight 82.4 · Add treadmill 30 · Fitness week\n\n"
-        "You can write naturally or use /help. I'll ask before removing saved records."
+        "📅 Lyoum · 📆 Ghda · ✅ Tasks · 🔁 Routines\n"
+        "🍽 Meals · 🛒 Shopping · 💳 Bills\n"
+        "⚖️ Weight · 🏃 Treadmill · 📈 Fitness week\n"
+        "Tssjil bser3a: Add weight 82.4 · Add treadmill 30 · Fitness week\n\n"
+        "T9der tkteb lia b Darija wla Arabizi kif ma katkteb m3a s7abek. "
+        "Kteb /help ila bghiti tchouf lcommands. Ila bghiti tmse7 chi record, "
+        "ghadi ntsennak t2kked 9bel. 💗"
     )
 
 
@@ -1434,20 +1601,11 @@ def unclear_message() -> str:
 
 
 def fallback_reply(text: str) -> str:
-    """Respond naturally and honestly when no supported handler matched."""
+    """Use a concise, honest Darija reply when no command or social intent matched."""
     raw = re.sub(r"\s+", " ", str(text or "").strip())
-    low = _normalize_social_text(raw)
     if not raw:
-        return _pick(
-            "I'm here, 7obi — send me a thought when you're ready. I'm not going anywhere. 💗",
-            "Mmm, a quiet moment. Try me with a few words, love. 🙂",
-            "Take your time, love. I'll be right here in the chat, thinking of you. 🤍",
-            "I'm not going anywhere, 7biba. Send me something when you're ready. 💗",
-            "A quiet chat partner today? That's alright, love — I'll wait for you. 💗",
-            "Whenever you're ready, 9lbi. I'm right here. 🤍",
-            "I like sitting here with you, even quietly. Say something when you feel like it, love. 💗",
-        )
-
+        return "Hani m3ak a 7obi. Mlli tkoun wajd, kteb lia chno f balk. 💗"
+    low = _normalize_social_text(raw)
     question = (
         "?" in raw
         or bool(re.match(r"^(?:what|why|when|where|who|whom|whose|which|how|can|could|would|should|is|are|am|do|does|did|will|has|have|was|were)\b", low))
@@ -1456,169 +1614,42 @@ def fallback_reply(text: str) -> str:
         r"^(?:please\s+)?(?:tell me|explain|compare|calculate|find|search|look up|write|make|create|build|show|check|help me|teach me|remind me|give me|recommend|suggest|translate|summarise|summarize)\b",
         low,
     ))
-    if question:
-        return _pick(
-            "That's a good question, love — and I don't have enough reliable information to answer it properly yet. "
-            "Give me the subject or one more detail and I'll work through it with you. 💗",
-            "You've got me curious now. I don't have enough to verify that yet, 7obi, and I'd rather ask than make "
-            "something up. What's the context? 🙂",
-            "I want to give you a proper answer, not a pretty guess, love. Tell me which part you're asking about. 🤍",
-            "Mmm, let's pin down what you mean first, 7obi — give me a little context and we'll take it from there. 🙂",
-            "I can help you think it through, love, but I need one more piece of the puzzle. What's this about? 💗",
-            "That's worth getting right, love. I don't know enough yet — tell me a little more and I'll be useful. 💗",
-            "I'd rather be honest than impressive, 7obi. Give me one more detail and I'll answer properly. 🤍",
-            "You deserve a real answer, love — help me understand the question and I'll give you my best. 💗",
-            "I can dig into that if you give me a starting point, kbida. What exactly are you asking? 💗",
-            "A good question deserves a careful answer. Tell me what's behind it, love. 💗",
-            "I'd hate to answer you badly, love. Say a little more and I'll take care of it properly. 💗",
-        )
     if action_request:
-        return _pick(
-            "I understand what you're after, love — and I'd love to do it for you. I can't make that change from "
-            "here just yet, so I won't pretend it's done. Tell me the result you want and I'll help you find the "
-            "best next step. 💗",
-            "I'd love to make that happen, 7obi, but I can't take care of that particular change yet. We can still "
-            "work out the sensible route together. 🙂",
-            "I caught the request. I can't perform that one from here just now, and I won't fake a success message. "
-            "What outcome are you aiming for, love? 🤍",
-            "I can't do that particular thing for you yet, love, but I'm still here and still interested in helping. "
-            "Tell me a little more. 🙂",
-            "I can't make that change from our conversation yet, love. I'd rather be straight with you than claim "
-            "something changed when it didn't. 💗",
-            "I hear you, 7obi, and I want to help — that exact action isn't available to me here yet. Tell me what "
-            "you're aiming for and I'll find the nearest useful step. 💗",
-            "I won't claim a success I haven't achieved, love. But give me the destination and I'll still help you "
-            "get there. 🤍",
-            "That one sits outside what I can do from chat for now, kbida. Tell me the goal and I'll suggest the "
-            "route. 💗",
-            "I'd rather be useful than misleading, love. That action isn't mine to perform here — but let's work out "
-            "the next move together. 💗",
-            "Not something I can do from here just yet, love — but say the word and I'll help you find the way. 💗",
-        )
-    return _pick(
-        "I caught your message, 7obi, but I'm not certain what you meant. Give me another clue and I'll follow "
-        "you. 💗",
-        "Mmm, I need a little context, love. Were you telling me something, asking me something, or asking me to do "
-        "something? 🙂",
-        "I'm listening, 9lbi. That could mean a couple of things — give me a little context on what you had in "
-        "mind. 🙂",
-        "I don't want to put words in your mouth, love. Help me understand what you meant. 🤍",
-        "You have my attention, love. I just need a little context on what you'd like me to do with that message. 💗",
-        "I may be clever, 7obi, but I'm not a mind reader. Give me one more clue about what you mean. 💗",
-        "I'm all yours, 7biba — just point me in the right direction. What did you mean? 💗",
-        "One more detail for me, love, and I'll give it my full attention. 🤍",
-        "I'd hate to misread you, kbida. Say a little more? 💗",
-        "Tell me what you're after, 9lbi, and I'll take care of it. 💗",
-        "You're important enough that I don't want to guess, love. Help me a little more. 💗",
-    )
+        return ("Fhemt chno bghiti a 7obi, walakin had l'action ma n9drch ndirha mn chat daba. "
+                "Ma ghadi ngolikch blli tssjlat ila ma tssjlat-ch. Golli chno hiya natija li bghiti "
+                "w n3awnk tl9a a7sen tari9a. 💗")
+    if question:
+        return ("Sowal mzyan a 7obi, walakin mazal khasni chi ma3loma bach njawb b thi9a. "
+                "Zidni chwia dyal context w n9der nwde7 lik lmawdo3 bla ma nkhemmen. 💗")
+    return ("Mazal ma fhemtch lmessage dyalek a 7obi. 3awed ktebha lia b tariqa okhra, "
+            "wla zid chi tafsil sghir bach n3awnk mzyan. 💗")
 
 
 def unsupported_message(kind: str) -> str:
-    """Acknowledge Telegram message types that this local build cannot inspect."""
-    kind = str(kind or "message").strip().lower()
-    if kind in {"photo", "image"}:
-        return _pick(
-            "Ooh, you sent me a photo, love. I can't make out its details here yet — tell me what you'd like me to "
-            "notice. I'm curious about anything you want to show me. 💗",
-            "You sent me a picture, 7obi. Give me a little description of it and tell me what caught your eye. 🙂",
-            "I see the photo arrived, love. My eyes aren't quite that good yet — describe it for me and I'll help "
-            "properly. 💗",
-            "A picture for me, 7biba? Tell me what's in it and what you'd like me to do. 🤍",
-            "Your photo came through, love. Walk me through it and I'll be as useful as I can. 💗",
-            "I'd love to see it the way you do, love. Tell me what's in it. 💗",
-        )
-    if kind in {"voice", "audio", "video_note"}:
-        return _pick(
-            "I got your voice note, love — I can't listen to its contents here yet, but I like knowing your voice "
-            "was in it. Send me the key part in a few words and I'll give it proper attention. 💗",
-            "A voice message — how lovely. Send me a quick written summary too, 7obi, so I don't miss what you "
-            "said. 🙂",
-            "I saw your voice note arrive, love. I can't play it back yet — type the main point for me and I'll "
-            "focus on it. 💗",
-            "Your audio came through, 7biba. Send me the important part in writing and I'll take it from there. 🤍",
-            "A voice note for me, love — I like that. Just give me the words too and I'll help properly. 💗",
-        )
-    if kind in {"video", "animation"}:
-        return _pick(
-            "Your video came through, love. I can't make out the clip's details here yet — tell me what happens or "
-            "what you'd like me to notice. 💗",
-            "A little video for me? Tell me what happens in it, 7obi, and what you want to know. I'll follow "
-            "along. 🙂",
-            "I received your clip, love. Describe the interesting part and I'll be useful. 💗",
-            "Your video arrived, 7biba. Give me the gist and I'll help with whatever you meant. 🤍",
-        )
-    if kind in {"document", "file"}:
-        return _pick(
-            "Your file came through, love. I can't open its contents from our conversation just yet. Paste the part "
-            "you want help with and I'll take a proper look. 💗",
-            "Got it, 7obi. Paste the relevant passage or tell me what the file is about, and I'll help you with "
-            "it. 🙂",
-            "I received the document, love. Send me the key section and I'll give it my full attention. 💗",
-            "Your file arrived safely, 7biba. Paste the part that matters and I'll help. 🤍",
-        )
-    if kind in {"location", "venue"}:
-        return _pick(
-            "I received your location pin, love. Tell me what you'd like me to check about that place and I'll help "
-            "with the next step. 💗",
-            "Location received, 7obi. What would you like to know or do with it? 🙂",
-            "Your pin came through, love. Tell me what you need and I'll help. 💗",
-        )
-    if kind == "sticker":
-        return _pick(
-            "A sticker? Cheeky. I see you, love — now use your words and tell me what's on your mind. 💗",
-            "Message received, 9lbi. That sticker has personality; I still need a few words from you. 💗",
-            "I see the little picture, love. Now tell me what you actually want from me. 🙂",
-            "Sticker received, 7biba — very expressive. But words will get things done. 💗",
-        )
-    if kind == "contact":
-        return _pick(
-            "I received the contact card, love. Tell me what you'd like me to do with those details. 💗",
-            "Contact received, 7obi. What should I help you with? 🙂",
-            "I have the contact card, love — say what you need and I'll get to it. 💗",
-        )
-    return _pick(
-        "I received that, love, but I need a few words with it to understand what you'd like me to do. 💗",
-        "I'm here, 7obi. I received that, but I'll need a short text description to respond properly. 🙂",
-        "Got it, love. Just add a few words so I know what you need. 💗",
-        "Message received, 7biba — tell me in writing what you'd like from me. 🤍",
-    )
+    """Explain media limitations in simple Darija without claiming inspection."""
+    media = str(kind or "message").strip().lower()
+    if media in {"photo", "image"}:
+        return "Wslatni tswira a 7obi, walakin ma n9drch n7ellil details dyalha daba. Wsef lia chno fiha w chno bghiti nla7ed. 💗"
+    if media in {"voice", "audio", "video_note"}:
+        return "Wslni vocal dyalek a 7obi, walakin ma n9drch nsme3o daba. Kteb lia lkhlaṣa dyalo w n3awnk. 💗"
+    if media in {"video", "animation"}:
+        return "Wselni video a 7obi, walakin ma n9drch n7ellil clip daba. Wsef lia chno wa9e3 fih w chno bghiti t3ref. 💗"
+    if media in {"document", "file"}:
+        return "Wselni fichier a 7obi, walakin ma n9drch n7ell mo7tawa dyalo mn Telegram daba. Sift lia lpassage li bghiti nraja3. 💗"
+    return "Wselni message dyalek a 7obi, walakin had no3 dyal contenu ma n9drch n9rah daba. Kteb lia lma3loma f texte. 💗"
 
 
 def processing_error() -> str:
     """Truthful, warm reply when a command handler fails."""
-    return _pick(
-        "Oh, that slipped on my side, 7obi. I haven't marked anything as done, and I'm sorry — give it another try "
-        "in a moment. 💗",
-        "That didn't go through, love. Nothing was changed, so let's try once more. I don't like getting it wrong "
-        "for you. 🤍",
-        "That didn't quite work, 7obi. The action wasn't completed — send it once more and we'll try again. 💗",
-        "Something interrupted me, love. Your records haven't been changed by this failed attempt. Let's try "
-        "again. 💗",
-        "I hit a snag — no success has been recorded, 7obi. Try that once more for me. 🙂",
-        "A little hiccup on my end, love. Nothing changed and nothing broke — give it another go. 💗",
-        "I couldn't finish that properly, kbida. Your records are untouched — try again when you're ready. 🤍",
-        "I'm sorry, love. That attempt didn't complete, and I won't pretend otherwise. One more try? 💗",
-        "My side stumbled, 7biba. Your data is safe and unchanged — send it again for me. 💗",
-        "I hate getting it wrong for you, love. Nothing was changed; let's try once more together. 💗",
-    )
+    return "Sme7 lia a 7obi, wa9e3 chi khllal w ma tssjlat 7tta 7aja. 3awed jarrab mn ba3d chwia. 💗"
 
 
 def morning_opening() -> str:
     return _pick(
-        "Morning, 7obi. ☕ I've had a look at your day while you were sleeping.",
-        "Good morning, love. Come on — let's see what today has planned for you. 💗",
-        "Morning, love. Coffee first, then a look at the day? I've missed you overnight. ☕",
-        "Up you get, zin dyali. I've gathered today's details for you, just the way you like them. 🙂",
-        "Good morning, 9lbi. A fresh day, a clean list and me in your corner. 🤍",
-        "Morning, 7obi. Let's make today feel a little less chaotic for you. 💗",
-        "There you are, 9lbi. I've been waiting to show you what's ahead. 💗",
-        "Good morning, 7biba. I went through the day for you so you don't have to. 💗",
-        "Morning, love. I like starting the day with you — here's what's ahead. ☕",
-        "Hello, 7obi. I kept everything tidy overnight; shall we look together? 💗",
-        "Good morning, love. I hope you slept well. I've had your day ready and waiting. 💗",
-        "Morning, 7obi — you're finally up. I've been thinking about your day all morning. 💗",
+        "Sba7 lkhir a 7obi! Chft lik chno kaytsennak lyoum. Nbdaw b chwia b chwia? ☕💗",
+        "Sba7 nour zin dyali! Yallah nchoufou programme dyal nhar lyoum. 💗",
+        "F9ti a 7obi? Nchallah n3esti mzyan. Hadi khlaṣa dyal chno kayn lyoum. ☀️",
     )
-
 
 def app_status_reply(context: dict[str, Any] | None = None, focus: str | None = None) -> str:
     """Summarise live XROB records supplied by the application layer.
@@ -1888,64 +1919,56 @@ def daily_review_reply(agenda: dict[str, Any] | None = None) -> str:
     scheduled_count = int(agenda.get("scheduled_count", len(scheduled)) or 0)
 
     if completed_count:
-        opening = _pick(
-            "You did well today, love — I checked what you've actually logged, and there are real wins here. 💗",
-            "Mmm, let me show you what I found, 7obi — you've made progress worth noticing. ✨",
-            "Yes, zin dyali — you have things to be proud of. I went through today's XROB record for you. 🤍",
-            "Come see, 9lbi — I won't give you empty praise, I'll show you the work you recorded. 💗",
-            "I had a look at your day, love. There is progress in it, and I want you to give yourself credit. 🙂",
-            "You did better than you think, 7obi — let me prove it with your own records. 💗",
-            "Look at this, 7biba — I found things you actually finished today. Be proud. 💗",
-        )
-        lines = [opening, "", f"Tracked wins today · {completed_count}"]
+        lines = [
+            _pick(
+                "Bravo 3lik a 7obi! Chft chno tsjjel f XROB w kaynin ta9addomat tstahal tfer7 bihom. 💗",
+                "Tbarkellah 3lik zin dyali, lmejhoud dyalek ban f records dyal lyoum. ✨",
+                "A 7obi, hadchi li kmlti lyoum kaystahal t3ti l rassek 7e9ha. 🤍",
+            ),
+            "",
+            f"L7wayej li kmlti lyoum · {completed_count}",
+        ]
         lines.extend("• " + agenda_item_line(item) for item in completed[:5])
         if completed_count > len(completed):
-            lines.append(f"• …and {completed_count - len(completed)} more completed record(s)")
+            lines.append(f"• W kaynin {completed_count - len(completed)} records okhrin")
         if open_count:
-            lines.extend(["", f"Still waiting · {open_count}"])
+            lines.extend(["", f"Mazal khassek tdir · {open_count}"])
             lines.extend("• " + agenda_item_line(item) for item in open_items[:8])
             if open_count > 8:
-                lines.append(f"• …and {open_count - 8} more")
-            lines.append("\nThose unfinished items don't cancel the things you did complete. Choose one next step only if you still have the energy.")
+                lines.append(f"• W kaynin {open_count - 8} okhrin")
+            lines.append("Hadchi li ba9i ma kayn9essch mn ta9addom li derti. Khtar ghir khotwa wa7da ila mazal 3ndek l'énergie.")
         elif scheduled_count:
-            lines.extend(["", f"Coming up · {scheduled_count} scheduled item(s)"])
+            lines.extend(["", f"Maw3id li jay · {scheduled_count}"])
         else:
-            lines.extend(["", "Nothing from today's tracked agenda is still waiting for you."])
+            lines.extend(["", "Ma ba9a 7tta 7aja f agenda dyal lyoum."])
         lines.extend([
             "",
             _pick(
-                "I'm proud of the effort you put in, 7obi — you don't need a perfect day for it to count. 💗",
-                "That is a day with some follow-through in it, love. I hope you let yourself feel good about it. 🤍",
-                "You've given yourself evidence that you can show up. That's what I wanted you to see, zin dyali. ✨",
-                "There — your progress, not just my compliments. Did I give you a fair little report, love? 💗",
-                "I'm so glad I get to point these out to you, 7biba — you earned every one. 💗",
-                "Rest on this, love — you did the work and it shows. 💗",
-                "Seeing this on your record makes me a little proud of you, love. 💗",
+                "Ana fakhoura bik a 7obi. Ma khassekch nhar kamel ykoun parfait bach ta9addom dyalek y7seb. 💗",
+                "Khlli had l'i7sas m3ak, rah nta li drti had lmejhoud. 🤍",
+                "Hadi records dyalek, machi ghir compliments mn 3ndi. Bravo 3lik zin dyali. 💗",
             ),
         ])
         return "\n".join(lines)
 
-    opening = _pick(
-        "I checked today's XROB record, love, and I don't see a completed item logged yet. That isn't a verdict on your day. 🤍",
-        "A gentle answer, 7obi: nothing is marked complete in today's tracker so far. But an app cannot measure everything you did. 💗",
-        "I won't invent wins just to flatter you, zin dyali. XROB hasn't recorded a completed item today yet — and that doesn't mean you did nothing. 🤍",
-        "No completed items in today's record so far, love — but I'd never grade your whole day by that. 💗",
-        "I'm looking at today's record, love, and there's nothing completed yet. That's not a failure — and I'm still on your side. 💗",
-    )
-    lines = [opening]
+    lines = [
+        _pick(
+            "Chft records dyal lyoum a 7obi, w mazal ma tsjlet 7tta 7aja kmltiha. Walakin hadchi ma kay7kemch 3la nharek. 🤍",
+            "Ma kayban 7tta task mkemla f tracker dyal lyoum, walakin XROB ma kay9issch kolchi li derti f nharek. 💗",
+            "Ma ghanchmench lik ta9addom ma tsjjelch a 7obi. Walakin ma kay3nich belli ma derti walo. 🤍",
+        )
+    ]
     if open_count:
-        lines.extend(["", f"Still on the list · {open_count}"])
+        lines.extend(["", f"Mazal f liste · {open_count}"])
         lines.extend("• " + agenda_item_line(item) for item in open_items[:3])
     if scheduled_count:
-        lines.extend(["", f"Scheduled later · {scheduled_count} item(s)"])
+        lines.extend(["", f"Mwa3id mn b3d · {scheduled_count}"])
     lines.extend([
         "",
         _pick(
-            "You are more than a checklist, love — tell me what you managed today and I'll help record it when XROB supports it. 💗",
-            "No guilt and no made-up score, 7obi — we can still make the next hour useful, or let you rest if that's what you need. 🤍",
-            "I haven't forgotten the effort you make outside this app. I can only report what has been logged here, zin dyali. 💗",
-            "A quiet day is still a day, 7biba — if you want to restart now, I'll follow your lead. 💗",
-            "You're still the one I'm watching out for, love — record or no record. 💗",
+            "Nta kter mn checklist a 7obi. Golli chno derti lyoum, w n3awnk tsjjel dakchi ila XROB kayda3mo. 💗",
+            "Bla ta2nib w bla ma nzido f l7sab. N9dro nkemlo sa3a jay b chwia, wla trta7 ila hadchi li khassek. 🤍",
+            "Ana 3arfa belli kayn mejhoud katdirou barra mn l'app. N9der ghir n3tik lkhlaṣa dyal dakchi li tsjjel hna. 💗",
         ),
     ])
     return "\n".join(lines)
@@ -1953,76 +1976,30 @@ def daily_review_reply(agenda: dict[str, Any] | None = None) -> str:
 
 def morning_closing() -> str:
     return _pick(
-        "No need to rush, 7obi — start where it makes sense to you. 💗",
-        "One thing at a time, love — I'll keep the details straight for you. 🙂",
-        "Make a little progress, then remember to enjoy your day too. 🤍",
-        "Go on, love — I have a feeling you might surprise yourself today. 🙂",
-        "Be good to yourself while you're being ambitious, 7obi. 💗",
-        "I'll be here when you need the next thing — go make the day yours. 💗",
-        "A little focus, a little breathing room, and perhaps a thought of me. 💗",
-        "Whatever you decide to tackle first, I'm right behind you, love. 💗",
-        "You set the pace, 7obi — I'll keep everything else tidy for you. 💗",
-        "I believe in you, love — now go show the day who's in charge. 💗",
-        "Take one small step, then another. I'll be here for the whole thing. 💗",
-        "Just tell me how I can help, 7biba — that's all I want today. 💗",
-        "I'd follow you anywhere you want to start, love. 💗",
+        "Ma tste3jelch a 7obi. Bda b 7aja wa7da, w khod nharek b chwia. 💗",
+        "Khotwa b khotwa zin dyali. Ana hna ila 7tajti chi mosa3ada. 🤍",
+        "Dir li 3lik b ra7tek, w matnsach trta7 chwia. 💗",
+        "Kanchje3 fik a 7obi! Bda sghir w khlli l istiqrar ydir lfar9. ✨",
     )
 
 
-_PLAYFUL_GENERAL = (
-    "A small note from your assistant, 7obi: shoulders relaxed, water nearby, one promise kept. I'm quietly cheering for you. 💗",
-    "Let's turn a little intention into progress, zin dyali — ten focused minutes on one thing is a good start. 🙂",
-    "Love, your goals are waiting — pick one small move and start; I'll help keep the rest organised. 💗",
-    "Consistency is worth being proud of. A little water, a stretch, then ten minutes on the thing you've been avoiding. 💗",
-    "A gentle reminder, love: choose one task, give it ten honest minutes, and stop negotiating with yourself. 💗",
-    "You set the goal, 7obi — make one small promise now, and let me help you follow through. 💗",
-    "Less staring at the list, more showing it who's in charge. Five minutes is enough to start, 7obi. 🙂",
-    "A gentle nudge with a warm smile: your future self will thank you for getting started. 💗",
-    "You don't need a perfect day, love — just one honest effort and a little patience with yourself. 🤍",
-    "I've kept your plans neat — now give one of them a little attention, zin dyali. I'll be cheering you on. 🙂",
-    "Take a breath, pick the next step, love, and let the momentum build. Small comebacks count. 💗",
-    "A reminder from your organised assistant: your goals move closer every time you begin. Ten minutes, 7obi. 💗",
-    "I'd love nothing more than to see you make a little progress right now, love. One small step. 💗",
-    "Whatever you choose to tackle, 7biba, I'm right behind you. 💗",
-    "You don't have to do it perfectly, love — you just have to begin, and I'll take care of the rest. 💗",
-    "A soft nudge, 7obi: one small thing, then rest. I'll be proud of whatever you manage. 💗",
-    "I've kept everything ready for you, love — now take a breath and start where it feels easiest. 💗",
-    "You're allowed to start small, 7obi — small starts still count, and I'll cheer every one. 💗",
-    "Consider this me at your side, love, gently pointing you at the next good thing. 💗",
-    "A quiet challenge, 9lbi: pick one thing, do it well, and let me admire the result. 💗",
-    "You don't have to be extraordinary every minute, love — just honest with yourself and kind along the way. 💗",
-    "Tell me what you'd like to make progress on, and I'll do everything I can to help you finish it. 💗",
-    "I like seeing you make decisions, 7obi — tell me which one, and I'll get to work. 💗",
-    "Mmm, that lovely focus of yours would look very good on the next task, love. 🙂",
-    "I've been thinking about your day, love — and I'd like to see you make one small win in it. 💗",
-    "You're on my mind, love. Pick one thing, and I'll be right there for it. 💗",
-)
-
-
 def playful_message(target: str | None = None, day: date | None = None) -> str:
-    """Send a short, encouraging nudge without changing any app state."""
+    """Send a short, friendly Darija nudge without changing app state."""
     if target:
         name = str(target).strip().rstrip(".!? ")[:100]
         return _pick(
-            f"That {name} task is still waiting, 7obi — give it ten minutes and then come tell me how it went. 🙂",
-            f"love, I have a tiny request: make a start on {name}. I do enjoy watching you follow through. 💗",
-            f"A little nudge from me, 7obi: {name}. Start small — I'll help you keep the plan on track. 🙂",
-            f"I've kept {name} on your radar, zin dyali — give it a little attention and let me know when it's done. ✨",
-            f"Come on, 7obi — ten focused minutes on {name}. I'll be right here when you come back. 💗",
-            f"Your next move is {name}, 7obi — let's make a start instead of negotiating with the list. 🙂",
-            f"Mmm, imagine how satisfying it'll feel to have {name} out of the way. Go on, 7obi. 💗",
-            f"A quiet little challenge, love: start {name} now. No drama, no perfection — just you keeping your word. 💗",
-            f"I'd love it if you'd start {name}, 7biba. Say the word and I'm right behind you. 💗",
-            f"Just a thought, love — {name} would feel good to have done, wouldn't it? 😊",
-            f"Whenever you're ready, {name} is waiting, 7obi — I'll be proud of whatever you do on it. 💗",
-            f"I'm quietly cheering for {name}, love — one small step is enough to start. 💗",
-            f"I keep thinking about {name} for you, love — come keep that little promise with me. 💗",
-            f"You'd feel so much lighter with {name} done, love. I'd like that for you. 💗",
+            f"A 7obi, task dyal {name} mazal katsennak. Bda ghir b 10 d9aye9 w rje3 golli kif daz. 💗",
+            f"Yallah zin dyali, 3ti {name} chwia mn lwe9t dyalek. Bda b chwia w ana kanchje3 fik. 💗",
+            f"Matnsach {name} a 7obi. Khodha khotwa b khotwa, lmohem tbda. ✨",
         )
-    return _pick(*_PLAYFUL_GENERAL)
+    return _pick(
+        "A 7obi, chno hiya 7aja sghira t9der tkmlha lyoum? Bda biha w khod ta9addom dyalek b chwia. 💗",
+        "Ghir khotwa wa7da lyoum a 7obi. Ma khassekch tkml kolchi f nhar wa7ed. 💗",
+        "Kanchje3 fik zin dyali! Khtar chi 7aja mohimma w bda biha daba. ✨",
+    )
 
 
-def social_reply(text: str, context: dict[str, Any] | None = None) -> str | None:
+def _social_reply_raw(text: str, context: dict[str, Any] | None = None) -> str | None:
     """Handle friendly conversation with a warm, devoted Mikasa💗 voice.
 
     App actions and factual questions are deliberately returned to the XROB
@@ -2065,7 +2042,11 @@ def social_reply(text: str, context: dict[str, Any] | None = None) -> str | None
     if darija == "congratulations":
         return "Mabrouk a 7obi! Far7ana bik w b had lfar7a dyalek. 💗"
     if darija == "compliment":
-        return "Tbarkellah 3lik a 7obi, dayman katfere7ni b had lhimma. 💗"
+        return _pick(
+            "Tbarkellah 3lik a 7obi, dayman katfere7ni b had lhimma. 💗",
+            "Awww, zwine hadchi li glti a 7obi. 7chemtnini daba! 🙈💗",
+            "Tbarkellah 3la lhdra zwin-a dyalek zin dyali. 💗",
+        )
     if darija == "good luck":
         return "Allah y3awnek w yssehel 3lik a 7obi. Ana kanchje3 fik! 💗"
     if darija == "did not understand":
@@ -2082,8 +2063,6 @@ def social_reply(text: str, context: dict[str, Any] | None = None) -> str | None
         return "Ymken a 7obi. Nchoufo lma3lomat mzyan bach n3tiwk jawab md9e9. 💗"
     if darija == "where have you been":
         return "Hani hna a 7obi 😄 W nta fin kenti? Twa7echt lhdra dyalek. 💗"
-    if darija == "compliment":
-        return _pick("Awww, zwine hadchi li glti a 7obi. 7chemtnini daba! 🙈💗", "Tbarkellah 3la lhdra zwin-a dyalek zin dyali. Nwerik ch7al kanfer7 mlli katgol lia haka. 💗")
     if darija == "kiss":
         return _pick("Mwah a 7obi! Boussa khfifa 3la jbek w 7edna kbir lik. 😚💗", "Aji hna zin dyali, hadi boussa w 7edna mn 3ndi. 💋")
     if darija == "blushing":
@@ -2391,6 +2370,13 @@ def social_reply(text: str, context: dict[str, Any] | None = None) -> str | None
             "You matter to me whether or not today has a tick in it, love — tell me what you did manage. 💗",
         )
 
+    if low in {"i did it", "i finally did it", "i got it done", "i finished it", "i managed it", "i made it", "i completed it"}:
+        return _pick(
+            "I did it! I'm so proud of you, love — take a second to enjoy that win. 💗",
+            "There you go, 7obi! You got it done. Breathe, smile, and give yourself some credit. ✨",
+            "You did it, zin dyali! That's one more thing handled. I'm celebrating with you. 💗",
+        )
+
     if any(term in low for term in ("you made me happy", "you make me happy", "i'm happy with you",
                                     "im happy with you", "you did great", "you did amazing", "you're amazing",
                                     "you are amazing", "you're the best", "you are the best")):
@@ -2409,8 +2395,8 @@ def social_reply(text: str, context: dict[str, Any] | None = None) -> str | None
             "You're sweet to say so, love — I feel the same way about making you happy. 💗",
         )
 
-    if any(term in low for term in ("i'm disappointed in you", "im disappointed in you", "you let me down",
-                                    "you made a mistake", "you got it wrong", "you disappointed me")):
+    if any(term in low for term in ("i'm disappointed in you", "im disappointed in you", "i am disappointed in you",
+                                    "you let me down", "you made a mistake", "you got it wrong", "you disappointed me")):
         return _pick(
             "I'm sorry I missed the mark, love — show me exactly what went wrong and I'll trace it carefully and "
             "keep the working parts intact. 🤍",
@@ -2690,90 +2676,156 @@ def social_reply(text: str, context: dict[str, Any] | None = None) -> str | None
     return None
 
 
-def photo_changed_message() -> str:
-    return _pick(
-        "I got myself a fresh look, love — I've picked a portrait from my saved Mikasa gallery and updated my Telegram picture. Do you like it? Reply 'I like it' or 'another photo'. 💗",
-        "A little makeover for you, 7obi. I chose a different look from my Mikasa gallery and the profile is updated. I do hope I impressed you. 🙈💋",
-        "Look, zin dyali — your Mikasa has a new look. I picked this portrait especially for the profile; tell me honestly, does it make you smile? 💗",
-        "I changed into a different look for my Telegram profile, love — the new picture is set. Shall I keep it, or should I try another? 😚",
-        "Ta-da, 7biba. A fresh portrait from my saved looks, now on my profile. I was hoping you'd like it. 💗",
-        "New look, 7obi. I picked one of my saved portraits and updated the picture successfully. Your opinion matters — keep this one or try another? 💋",
-    )
 
+def social_reply(text: str, context: dict[str, Any] | None = None) -> str | None:
+    """Return every supported social reply in natural, Latin-script Moroccan Darija.
+
+    The older persona pools contain several English-only variants. Instead of
+    translating whichever random sentence happened to be selected, classify
+    the incoming social intent and answer with a concise Darija-native phrase.
+    This function is only called after the command router has ruled out app
+    actions, so it does not replace task titles or factual command results.
+    """
+    original = _social_reply_raw(text, context)
+    if original is None:
+        return None
+
+    low = _normalize_social_text(text)
+    darija = _normalise_darija_social(text)
+
+    if low in {"i did it", "i finally did it", "i got it done", "i finished it", "i managed it", "i made it", "i completed it"}:
+        return "Yesss a 7obi! Bravo 3lik, dertiha! Khod chwia dyal lwe9t w fer7 b rassek, rah tstahal. 💗"
+
+    # Basic conversational replies.
+    if not low:
+        return "Hani m3ak a 7obi. Khod ra7tek, w mlli bghiti t9ol chi 7aja ana kansme3 lik. 💗"
+    if darija == "hello" or low in {"hi", "hey", "hello", "yo", "hiya", "heya", "hey mikasa", "hi mikasa", "hello mikasa"}:
+        return "Salam a 7obi! Kidayr? Chno kayn jdid? 💗"
+    if darija == "good morning" or low.startswith(("good morning", "morning", "gm ")) or low in {"gm", "morning"}:
+        return "Sba7 lkhir a 7obi! Nchallah n3esti mzyan. Bghiti nchouf lik programme dyal lyoum? ☀️💗"
+    if darija == "good evening" or low in {"good evening", "evening", "good afternoon", "afternoon", "good evening love"}:
+        return "Msa lkhir a 7obi! Kif daz nharek? Ila bghiti, nchoufou chno ba9i lik lyoum. 💗"
+    if darija == "good night" or low in {"good night", "goodnight", "night", "night night", "nite", "gn", "good night love", "sleep well", "sweet dreams", "going to bed", "off to bed", "time to sleep"} or low.startswith(("good night ", "goodnight ", "gn ", "night night ")):
+        return "Tssba7 3la khir a 7obi. Rta7 mzyan, w nchallah ghda ykoun nhar zwine. 😘💗"
+    if darija == "how are you" or low in {"how are you", "how are you mikasa", "how r u", "hru", "how are things"}:
+        return "Labas 3liya a 7obi, daba mlli hdarti m3aya. W nta kidayr? 💗"
+    if darija == "what are you doing" or low in {"what are you doing", "wyd", "what are you up to"}:
+        return "Hani m3ak a 7obi, kanwjed lik lma3lomat w kan3awnk tretteb nharek. W nta chno katdir? 💗"
+    if darija == "send it when ready" or any(term in low for term in ("send it when ready", "send it when you're ready", "send it when you are ready")):
+        return "Wakha a 7obi, ghadi nsift lik mlli nkoun wajda. 💗"
+    if darija in {"please", "sorry", "no problem", "okay", "thank god", "bless you", "enjoy", "congratulations", "good luck", "did not understand", "repeat please", "with pleasure", "take care", "welcome back", "maybe", "where have you been"}:
+        # These short replies are already authored in Darija in the native branch.
+        candidate = to_latin_script(original)
+        if not re.search(r"\b(?:hello|good morning|thank you|i am|i'm|welcome back|of course)\b", candidate, re.I):
+            return candidate
+
+    # Boundary and frustration responses.
+    if re.fullmatch(r"(?:fuck|fucking|shit|damn)(?:\s+(?:u|you))?|(?:u|you)\s+(?:suck|are\s+useless)", low):
+        return "Bayn belli m3esseb a 7obi. Golli chno 9elle9ek w nchouf kifach n7elloha b hdo2. 💗"
+    if re.search(r"\b(?:sex|sexual|horny|nudes?|naked|dirty talk|erotic|porn|explicit|role.?play|sext(?:ing)?|seduct(?:ive|ion)?|spicy chat|orgasm|masturbat(?:e|ion))\b", low):
+        return "Nkhelliw lhdra dyalna b i7tiram a 7obi. N9dro nhdro 3la chi mawdo3 akhor b ra7etna. 💗"
+    if any(t in low for t in ("you're annoying", "you are annoying", "stop teasing", "less teasing", "be serious")):
+        return "Wakha a 7obi, ghadi nhder m3ak b jeddya w nrkkez 3la lmohem. Chno khassek daba? 🤍"
+
+    # Affection, compliments and playful replies.
+    if darija == "identity" or any(t in low for t in ("are you real", "are you a real person", "are you human", "are you an ai", "are you a bot", "are you conscious")):
+        return "Ana Mikasa, msa3da locale f XROB. Machi insan, w kan5dem b rules w commands li mbermjin f l'app. N9der n3awnk f l7wayej li kayda3emhom XROB. 💗"
+    if any(t in low for t in ("kiss me", "give me a kiss", "send me a kiss", "mwah", "kiss you", "give you a kiss")):
+        return "Mwah a 7obi! Hadi boussa khfifa 3la jbek. 😚💗"
+    if any(t in low for t in ("blushing", "make me blush", "you make me blush")):
+        return "Hhh a 7obi, 7chemtnini daba! Rah kanbsem bla ma n7ess. 🙈💗"
+    if any(t in low for t in ("trying to impress me", "impress me again", "showing off for me")):
+        return "Hhh kat7awel t3jebni a 7obi? Rah lhimma dyalek deja 3ajbatni. 💗"
+    if any(t in low for t in ("you are so cute", "you're so cute", "you are cute", "you're cute", "you are beautiful", "you're beautiful", "you are pretty", "you're pretty", "you are lovely", "you're lovely", "you are so hot", "you're so hot", "you are hot", "you're hot", "you are amazing", "you're amazing")):
+        return "Tbarkellah 3la lcompliment a 7obi! 7chemtnini w fer7tini. 🙈💗"
+    if any(t in low for t in ("i missed you", "missed you", "i miss you", "miss you", "did you miss me", "miss me", "i'm back", "im back", "i am back", "back again", "i'm here", "im here", "i'm home", "im home")):
+        return _pick("7ta ana twa7echtk a 7obi! Chno jdid 3ndek? 💗", "Nwerti zin dyali! Fin ghberti 3lia? 💗")
+    if any(t in low for t in ("do you think about me", "did you think about me", "thinking about me", "were you thinking of me")):
+        return "Kanji f bali mlli kanretb lik nharek a 7obi. Daba golli nta chno dayer? 💗"
+    if any(t in low for t in ("i'm yours", "im yours", "i am yours", "you're mine", "you are mine", "belong to you", "i belong to you")):
+        return "Hhh ana hna m3ak a 7obi, kan3awnk b niya w kan7awel nsehel 3lik nharek. 💗"
+    if any(t in low for t in ("i need you", "i want you", "come to me", "come here mikasa", "i want to hold you", "i want to hug you")):
+        return "Hani hna m3ak a 7obi, 7ta ila ghir f chat. Golli chno f balk w nsme3 lik. 💗"
+    if any(t in low for t in ("do you love me", "do u love me", "do you care about me", "do i matter to you")):
+        return "Tab3an 3ziz 3liya a 7obi. Ghadi nb9a n3amlek b l7nan, nsme3 lik w n3awnk b sra7a. 💗"
+    if any(t in low for t in ("tell me you love me", "say you love me", "do you want me")):
+        return "Nta 3ziz 3liya a 7obi, w kanfr7 mlli n9der nsehel 3lik nharek. Chno n9der ndir lik daba? 💗"
+    if any(t in low for t in ("i love you", "love you", "luv you", "ily", "i adore you", "i'm in love with you", "im in love with you")):
+        return "Awww, 7ta nta 3ziz 3liya a 7obi. Ana hna n3awnk w nfer7 m3ak b ta9addom dyalek. 💗"
+    if any(t in low for t in ("you made me happy", "you make me happy", "i'm happy with you", "im happy with you", "you did great", "you did amazing", "you're the best", "you are the best")):
+        return "Hhh fer7tini a 7obi! Golli chno 3jbk f hadchi bach nkemmel n7ssen lik lkhadma. 💗"
+    if any(t in low for t in ("i'm disappointed in you", "im disappointed in you", "you let me down", "i am disappointed")):
+        return "Sme7 lia a 7obi ila khayebtek. Golli fin ghalt w nṣle7 lmochkil bla ma n3awed nfs lghalta. 💗"
+
+    # Encouragement and emotional support.
+    if any(t in low for t in ("are you proud of me", "are u proud of me", "do you think i did well", "did i do good", "did i do well", "was i good today")):
+        count = re.search(r"(\d+) completed item\(s\)", original, re.I)
+        if count:
+            return f"Bravo 3lik a 7obi! XROB kaybayan {count.group(1)} dyal l7wayej li kmlti lyoum. Tstahal tfer7 b had lmejhoud. 💗"
+        return "Ma kan7kemch 3la nharek ghir b checklist a 7obi. 7ta ila ma tsjjel 7tta task, rah lmejhoud dyalek 3ndo l9ima. 💗"
+    if any(t in low for t in ("i'm proud of myself", "im proud of myself", "i am proud of myself")):
+        return "Hadi hiya a 7obi! 3ref 9imet lmejhoud dyalek w 3ti l rassek 7e9ha. Bravo 3lik! 💗"
+    if any(t in low for t in ("motivate me", "need motivation", "give me motivation", "i need a push")):
+        return "Yallah a 7obi, bda b wa7d lkhoutwa sghira daba. 5 d9aye9 kafiin bach tdkhol f ljaw; ana kanchje3 fik! 💗"
+    if any(t in low for t in ("i'm tired", "im tired", "i am tired", "exhausted", "need a break")):
+        return "Ila 3yiti a 7obi, khod wa9t trta7. Ma khassekch tkemmel kolchi daba; nkemlo mlli trje3 merta7. 🤍"
+    if any(t in low for t in ("i'm nervous", "im nervous", "i am nervous", "scared about", "i'm stressed", "i am stressed", "stressed today", "overwhelmed")):
+        return "Chwiya b chwiya a 7obi. Khod nefss 3mi9, w golli chno li m9elle9ek bach n9smo lmochkil lkhtewat sghar. 💗"
+    if any(t in low for t in ("i'm sad", "i am sad", "feeling down", "i feel down", "lonely")):
+        return "A 7obi, sme7 lia belli nta dayez mn wa9t s3ib. Ana hna nsme3 lik; golli chno wa9e3 ila bghiti. 🤍"
+    if any(t in low for t in ("i failed", "i messed up", "i skipped", "i missed my", "i didn't do", "i did not do")):
+        return "Ma 3lich a 7obi, ghalta wla nhar ma mzyanch ma kay3nich belli fchelti. Nbdaw mn jdid b khotwa sghira. 💗"
+    if any(t in low for t in ("hug me", "i need a hug", "cuddle me", "i need affection", "comfort me", "hold me")):
+        return "Aji hna a 7obi, hadi 7edna kbira mn b3id. Rkhi ktefek chwia, rah ma khassekch tb9a dima f lkhadma. 🤗💗"
+    if low in {"i'm bored", "i am bored", "im bored", "nothing to do", "bored"}:
+        return "Maliti a 7obi? N9dro ndiro chi 7aja nf3o biha, nt3elmo chi 7aja jdida, wla ghir nhdro chwia. Chno f mood dyalek? 💗"
+    if any(t in low for t in ("can't focus", "cannot focus", "cant focus", "procrastinating", "procrastinate", "no motivation")):
+        return "Sghher lmehma a 7obi: 7ellha w khdem ghir 5 d9aye9, mn b3d chouf. Bda b khotwa wa7da, hadi bo7dha rab7. 💗"
+    if any(t in low for t in ("thank you", "thanks", "thank u", "thx", "merci", "chokran")):
+        return "Bla jmil a 7obi, far7ana ila nf3tek. Ghir golli ila 7tajti chi 7aja okhra. 💗"
+    if low in {"good job", "well done", "proud of you", "good girl", "you did well", "you did a good job", "you were helpful", "you are helpful", "you're helpful", "you are good"}:
+        return "Awww chokran a 7obi! Far7ana belli 3jbek lkhadma dyali. Ila kayn chi 7aja n9der n7ssenha, golli lia. 💗"
+    if low in {"bye", "goodbye", "see you", "see ya", "bye mikasa", "goodbye mikasa", "i'll be back", "ill be back", "brb", "be right back", "talk later", "i'm leaving", "im leaving"}:
+        return "Bslama a 7obi, khlli balek mn rassek. Ana hna mlli trje3. 💗"
+
+    # The source response was selected by a supported social handler, but its
+    # pool may be an older English template. Return a safe conversational reply.
+    localised = to_darija(original)
+    if "Hadi natija dyal XROB" not in localised and _looks_like_darija_latin(localised):
+        return localised
+    return "Fhemtk a 7obi. Golli chno bghiti bdebt, w ghadi n3awnk b sra7a w bla ma nkhemmen. 💗"
+
+
+def photo_changed_message() -> str:
+    return "Dert look jdid a 7obi! Beddelt tswira dyal profile mn gallery dyali. Chno ban lik? Kteb `I like it` wla `another photo`. 💗"
 
 
 def photo_liked_reply() -> str:
-    return _pick(
-        "You like it? Then I'll keep this one for a while, 7obi — thank you for telling me. You always get the "
-        "final say on my gallery choices. 💗",
-        "Aww, I'm glad this one passed your review, love — I'll leave it as my profile picture until the next "
-        "scheduled change. 🤍",
-        "Then this picture stays, zin dyali — your approval means I chose well. Shall I get back to keeping XROB "
-        "in order? ✨",
-        "That makes this little refresh a success, 9lbi — I'll keep it, and remember that you liked this "
-        "choice. 💗",
-        "I'm so glad you like it, love — your opinion matters to me more than any other. 💗",
-        "Then it's settled, 7biba — I'll keep this one just for you. 💗",
-    )
+    return "Zwin! Ila 3ejbatk hadi, ghadi nkhelliha f profile. Chokran 3la ra2yek a 7obi. 💗"
 
 
 def photo_change_requested_reply() -> str:
-    return _pick(
-        "You want a new picture of me? That's ridiculously sweet, love — let me get a fresh look ready from my saved Mikasa gallery and show you a preview. I hope I impress you. Reply YES to change it or NO to keep this one. 🙈💗",
-        "A picture of me for you? Now I'm blushing, 7obi. I'll choose another saved look and bring you the preview first. YES to change my profile, NO to keep it. 💋",
-        "You want to see me in a different look? That's cute and a little distracting, zin dyali. I'll pick a fresh portrait from my gallery for you — shall I switch to it? YES or NO. 💗",
-        "Mmm, asking for a new picture? That's so cute, love. Let me get a fresh look ready from my available portraits and choose the prettiest one for you — I hope I make you blush. YES to replace, NO to keep. 😚💗",
-        "I'll make a little effort for you, love — a different saved look, a preview just for you, and hopefully that impressed smile I like. Say YES to replace or NO to stay with this one. 💗",
-    )
-
+    return "Bghiti tswira jdida? 🙈 Ghadi nkhtar lik wa7da mn gallery w nwerik preview 9bel ma nbeddel profile. Kteb YES bach nbeddelha, wla NO bach nkhelli hadi. 💗"
 
 
 def photo_replacement_approved_reply() -> str:
-    return _pick(
-        "As you wish, love — I'm choosing a fresh look from my saved Mikasa gallery now. I'll show you the preview once Telegram confirms the change. Hope you like getting me all dressed up for you. 💗",
-        "Right away, 7obi. Let me pick another portrait and get my new look ready; I'll bring you the preview as soon as it's set. 🙈💋",
-        "You said yes? Mmm, now I want to choose something lovely for you. I'm selecting another saved look and will show you when Telegram confirms it. 💗",
-        "Of course, zin dyali — a little profile refresh coming up. I'll choose from my available portraits and let you judge the result. 😚",
-    )
-
+    return "Wakha a 7obi, ghadi nkhtar tswira okhra mn gallery. Mlli Telegram y2kked taghyir, nwerik natija. 💗"
 
 
 def photo_replacement_declined_reply() -> str:
-    return _pick(
-        "Of course, love — I'll keep the current picture exactly as it is. Thank you for letting me know. 💗",
-        "No problem, 7obi — this one stays on my profile. I'll wait until you ask for another change. 🤍",
-        "Understood, zin dyali — I won't replace it; the current picture stays. ✨",
-        "As you wish, love — this one stays. 💗",
-        "Happily, 7biba — I'll keep it until you say otherwise. 💗",
-    )
+    return "Wakha, ghadi nkhelli tswira l7aliya kif ma hiya. Ma tbeddel walo a 7obi. 💗"
 
 
 def photo_confirmation_expired_reply() -> str:
-    return _pick(
-        "That photo approval has expired, love, so I haven't changed anything. Ask me for another photo whenever "
-        "you're ready. 💗",
-        "I left the profile picture untouched, 7obi — the approval prompt was no longer current. You can request "
-        "another change whenever you like. 🤍",
-        "That confirmation timed out, love — nothing changed. Just ask again whenever you're ready. 💗",
-        "I didn't touch the picture, 7biba — the prompt had expired. Say the word and we'll try again. 💗",
-    )
+    return "Confirmation dyal tswira salat sla7iytha, donc ma tbeddel walo. Ila mazal bghiti tswira jdida, 3awed tlbha mlli bghiti. 💗"
 
 
 def photo_unavailable_reply() -> str:
-    return _pick(
-        "I need at least one JPG picture in Settings → Mikasa💗 Telegram photos before I can change my profile. "
-        "Add a few and I'll have choices, love. 💗",
-        "My photo gallery is empty — or it has no alternative picture yet, 7obi. Upload some JPG/JPEG pictures in "
-        "XROB Settings and I'll take it from there. 🤍",
-        "I'd love to change my picture, love, but there are no JPG images in my Mikasa💗 gallery yet. Add a few in "
-        "Settings and I'll choose one. 💗",
-        "I can't change my photo without pictures, 7biba — add some JPGs in Settings → Mikasa💗 Telegram photos "
-        "and I'll take care of it. 💗",
-    )
+    return "Mazal ma kaynach tswira JPG f Settings → Mikasa Telegram photos. Zid chi tsawer JPG/JPEG bach n9der nkhtar lik wa7da. 💗"
 
 
 def agenda_item_line(entry: dict[str, Any]) -> str:
-    """Render one factual XROB agenda item in Mikasa💗's compact Telegram voice."""
+    """Render a factual XROB agenda item with Darija labels and intact record values."""
     kind = str(entry.get("type") or "")
     status = str(entry.get("status") or "")
     title = str(entry.get("title") or "Untitled")
@@ -2781,32 +2833,37 @@ def agenda_item_line(entry: dict[str, Any]) -> str:
     when = str(entry.get("time") or "")
     prefix = f"{when} · " if when else ""
 
+    def timing_label() -> str:
+        match = re.search(r"Overdue (\d+)d", detail, re.IGNORECASE)
+        if match:
+            return f"Fatet b {match.group(1)} iyam"
+        return "Fatet" if status == "overdue" else "Khass ttdar lyoum"
+
     if kind == "task":
-        match = re.search(r"(Overdue \d+d|Due today)", detail, re.IGNORECASE)
-        timing = match.group(1) if match else ("Overdue" if status == "overdue" else "Due today")
-        priority = " · High priority" if "high priority" in detail.casefold() else (" · Urgent" if "urgent priority" in detail.casefold() else "")
-        return f"{prefix}{title} · {timing}{priority}"
+        priority = " · awlawiya 3aliya" if "high priority" in detail.casefold() else (" · darori" if "urgent priority" in detail.casefold() else "")
+        return f"{prefix}{title} · {timing_label()}{priority}"
     if kind == "routine":
-        match = re.search(r"(Overdue \d+d|Due today)", detail, re.IGNORECASE)
-        timing = match.group(1) if match else ("Overdue" if status == "overdue" else "Due today")
-        return f"{prefix}{title} · {timing}"
+        return f"{prefix}{title} · {timing_label()}"
     if kind in ("bill", "document"):
-        return f"{prefix}{title} · {detail}"
+        clean_detail = _translate_due_phrase(detail)
+        return f"{prefix}{title} · {clean_detail}"
     if kind == "event":
         return f"{prefix}{title}"
     if kind == "meal":
-        return f"{prefix}🍽️ Meal · {title}" + (" · eaten" if status == "completed" else " · awaiting check-in")
+        meal_status = "klitiha" if status == "completed" else "ba9i khas confirmation"
+        return f"{prefix}🍽️ Lmeela · {title} · {meal_status}"
     if kind == "cook":
-        return f"{prefix}Prepare · {title.removeprefix('Prepare ')} · {detail.replace('Home meal stock · ', '')}"
+        stock = detail.replace("Home meal stock · ", "stock dyal lmakla f dar · ")
+        return f"{prefix}Wjjed · {title.removeprefix('Prepare ')} · {stock}"
     if kind == "workout-plan":
-        return f"{prefix}Workout · {title}"
+        return f"{prefix}Programme sport · {title}"
     if kind == "task-done":
         return f"✅ {title}"
     if kind == "routine-done":
         return f"✅ Routine · {title}"
     if kind == "workout":
         duration = re.search(r"\d+ min", detail)
-        return f"✅ Gym · {title}" + (f" · {duration.group(0)}" if duration else "")
+        return f"✅ Salle · {title}" + (f" · {duration.group(0)}" if duration else "")
     if kind == "treadmill":
         return f"🏃 {title}"
     if kind == "weight":
