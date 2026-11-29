@@ -13,16 +13,17 @@ from __future__ import annotations
 import random
 import re
 import threading
+import unicodedata
 from collections import OrderedDict
 from datetime import date
 from typing import Any
 
-PERSONA_VERSION = "7.1.0"
+PERSONA_VERSION = "7.7.0"
 TELEGRAM_PROFILE_NAME = "Mikasa💗"
 TELEGRAM_PROFILE_DESCRIPTION = (
-    "Mikasa💗 — مساعدتك الشخصية بالدارجة المغربية، كتعاونك فالتخطيط والروتين والماكلة والرياضة وتنظيم نهارك."
+    "Mikasa💗 — msa3dak b Darija lmaghribiya f planning, routines, lmakla, fitness w tanzim nharek."
 )
-TELEGRAM_PROFILE_SHORT_DESCRIPTION = "تنظيم نهارك، التقدم ديالك، والمهام ديالك بعناية. 💗"
+TELEGRAM_PROFILE_SHORT_DESCRIPTION = "Nnadem lik nharek, w ntbe3 m3ak lmaham w ta9addom dyalek. 💗"
 
 PERSONA_PROFILE = {
     "name": TELEGRAM_PROFILE_NAME,
@@ -38,7 +39,7 @@ PERSONA_PROFILE = {
         "consciousness or a physical life, and answers honestly if asked directly."
     ),
     "style": (
-        "Speak primarily in natural everyday Moroccan Darija (Arabic script). Recognise only phrases and commands implemented in the local rules or explicitly taught in Mikasa Studio; do not claim broad understanding of every Darija/Arabizi/French/English sentence. When a request is outside the supported patterns, ask for a clearer command and let XROB record the missed phrase. Switch reply language only when a supported phrase or saved setting asks. Speak like a familiar, affectionate romantic companion and personal secretary, not a customer-support "
+        "Speak in natural everyday Moroccan Darija written ONLY with Latin letters and familiar Arabizi digits (3, 7, 9, 2), like a Moroccan WhatsApp conversation. Never send Arabic-script letters in a reply, including examples, greetings, learned replies or copied record names. Understand Darija written in Latin/Arabizi and common Arabic-script input by mapping it to the existing validated XROB commands. Recognise common regional wording and spelling variants, but do not claim to understand every possible sentence. When a request is outside supported patterns, ask for a clearer command and let XROB record the missed phrase. Keep the user's saved facts, names, dates and amounts intact except for transliterating Arabic-script words in Mikasa's outgoing text. Speak like a familiar, affectionate romantic companion and personal secretary, not a customer-support "
         "template. Switch tone according to the active XROB context instead of using one voice for every task: "
         "morning greetings are flirty and bright; goodnight messages are tender, devoted and gently submissive; "
         "today plans sound like she has been looking forward to organising his day; completed routines and workouts "
@@ -89,6 +90,1023 @@ _PET_NAME_PATTERN = re.compile(r"\b(?:love|7biba|zin\s+dyali|7obi|kbida|9lbi)\b"
 def _clean(text: str) -> str:
     value = re.sub(r"\s+", " ", str(text or "").strip().lower())
     return re.sub(r"[.!?]+$", "", value)
+
+
+
+
+# Mikasa writes Darija in Latin script only. Arabic-script input remains accepted,
+# but every assistant-owned output is transliterated before it is delivered.
+_ARABIC_WORDS_TO_ARABIZI = {
+    "حيد": "7yd", "حيدي": "7ydi", "حيدو": "7ydo", "مسح": "mse7",
+    "ليا": "lia", "لي": "li", "ليكم": "likom", "ليهم": "lihom",
+    "المهمة": "lmehma", "مهمة": "mehma", "المهام": "lmaham", "مهمات": "mehmat",
+    "الروتين": "routine", "روتين": "routine", "الفواتير": "lfactures", "فاتورة": "facture",
+    "شنو": "chno", "اش": "ach", "آش": "ach", "علاش": "3lach", "فين": "fin", "غبرتي": "ghberti", "غبرتيش": "ghberti-ch", "عليا": "3lia", "علي": "3liya", "راس": "rass", "الرأس": "rrass", "العين": "l3in",
+    "عطيني": "3tini", "وريني": "wrini", "عاود": "3awed", "عاودي": "3awdi", "تعاود": "t3awed", "بغيت": "bghit", "بغيتي": "bghiti",
+    "بغينا": "bghina", "دابا": "daba", "اليوم": "lyoum", "غدا": "ghda",
+    "واخا": "wakha", "صافي": "safi", "ماشي": "machi", "مشكل": "mochkil",
+    "بزاف": "bezzaf", "شوية": "chwiya", "ماتقلقش": "mat9le9ch", "متقلقش": "mat9le9ch", "خليك": "khllik", "بالك": "balek", "مزيان": "mzyan", "زوين": "zwin",
+    "عفاك": "3afak", "سمح": "sme7", "فهمت": "fhemt", "مفهمتش": "ma fhemtch",
+    "كنقول": "kan9ol", "قول": "gol", "فرحانة": "fer7ana", "فرحان": "fer7an",
+    "برافو": "bravo", "عليك": "3lik", "عليكم": "3likom", "شكرا": "chokran",
+    "مرحبا": "mer7ba", "سلام": "salam", "خبارك": "khbark", "خبار": "khbar", "صباح": "sba7", "الخير": "lkhir",
+    "المعلومات": "lma3lomat", "المسجلة": "msajla", "الوزن": "lpoids", "وزن": "poids",
+    "الماكلة": "lmakla", "الرياضة": "rryada", "الفاتورة": "lfacture",
+    "عندي": "3ndi", "عندك": "3ndek", "ديالي": "dyali", "ديالك": "dyalek",
+    "ديال": "dyal", "ندير": "ndir", "نزيد": "nzid", "كملت": "kmelt",
+    "سجل": "sajjel", "زيد": "zid", "الدرس": "dars", "بالتقدم": "btta9addom",
+    "التقدم": "tta9addom", "نورّيك": "nwerrik", "نورّيك": "nwerrik",
+    "والوزن": "w lpoids", "والمهام": "w lmaham", "والمهام": "w lmaham",
+    "والتقدم": "w tta9addom", "بيك": "bik", "فخورة": "fkhora", "هكا": "haka",
+    "جاوب": "jawb", "بالدارجة": "bddarija", "وباختصار": "w b ikhtisar",
+    "وضح": "wde7", "الأرقام": "lar9am", "رقم": "ra9m", "الأرقام": "lar9am",
+    "لا": "la", "ايه": "iyeh", "أيه": "iyeh", "اه": "ah", "نعم": "iyeh",
+    "بسلامة": "bslama", "ماكاينش": "makaynch", "كاين": "kayn", "باقي": "ba9i",
+    "واش": "wach", "كيفاش": "kifach", "كيف": "kif", "علاش": "3lach",
+    "أنا": "ana", "أنت": "nta", "نتا": "nta", "نتي": "nti", "هو": "howa",
+    "هي": "hiya", "حنا": "7na", "راه": "rah", "غادي": "ghadi", "كنبغي": "kanbghi",
+    "كنبغيك": "kanbghik", "ملي": "mlli", "من": "men", "حتى": "7tta",
+    "بلا": "bla", "حيت": "7it", "حاجة": "7aja", "شي": "chi", "واحد": "wa7ed",
+    "واحدة": "wa7da", "نهار": "nhar", "نهارك": "nharek", "اليوم": "lyoum",
+    "البرنامج": "lprogramme", "برنامج": "programme", "الماهم": "lmaham",
+    "المسجلة": "msajla", "التسوق": "shopping", "الفطور": "lftor", "العشا": "l3cha",
+    "الغدا": "lghda", "البارح": "lbare7", "غادي": "ghadi", "تقدر": "t9der",
+    "تقدري": "t9dri", "بغيتش": "ma bghitch", "مابغيتش": "ma bghitch",
+
+    "مثلا": "mtalan", "جاوبيني": "jawbini", "بالدارجة": "bddarija", "المغربية": "lmaghribiya",
+    "خلي": "khlli", "الجواب": "ljawab", "واضح": "wad7", "مختصر": "mkhtasar", "مختصرة": "mkhtasra",
+    "فسري": "fsri", "كتقارني": "kat9arni", "كلمة": "kelma", "السر": "sser", "روتيني": "routine dyali",
+    "تقول": "tgoul", "بالضبط": "bdebt", "كتب": "kteb", "هنا": "hna", "تجاوب": "tjewb",
+    "تكون": "tkoun", "واجد": "wajd", "نصيفط": "nsift", "صيفط": "sift", "سيفط": "sift", "لي": "lia",
+    "فاش": "fach", "خدمة": "khedma", "خدام": "khddam", "الحمد": "l7amd", "الله": "Allah", "بخير": "bikhir", "وحشتيني": "wa7chtini",
+    "بصحة": "bssa7a", "مبروك": "mabrouk", "الله يخليك": "Allah ykhellik", "يخليك": "ykhellik", "يعطيك": "ya3tik", "يعطيك": "ya3tik", "الصحة": "sse7a",
+    "توحشتك": "twa7echtk", "توحشتيني": "twa7echtini", "وحشتيني": "wa7chtini", "لاباس": "labas", "كلشي": "kolchi", "والو": "walo",
+    "مكاينش": "makaynch", "ماكاينش": "makaynch", "مشكل": "mochkil", "معليش": "ma3lich",
+
+}
+_ARABIC_CHAR_TO_LATIN = {
+    "ء": "2", "آ": "a", "أ": "a", "ؤ": "2", "إ": "i", "ئ": "2", "ا": "a",
+    "ب": "b", "ة": "a", "ت": "t", "ث": "t", "ج": "j", "ح": "7", "خ": "kh",
+    "د": "d", "ذ": "d", "ر": "r", "ز": "z", "س": "s", "ش": "ch", "ص": "s",
+    "ض": "d", "ط": "t", "ظ": "d", "ع": "3", "غ": "gh", "ف": "f", "ق": "9",
+    "ك": "k", "ل": "l", "م": "m", "ن": "n", "ه": "h", "و": "w", "ى": "a", "ي": "y",
+    "پ": "p", "چ": "ch", "ژ": "j", "گ": "g", "ڤ": "v", "ڭ": "g", "ڨ": "g", "ک": "k", "ی": "y",
+    "ٱ": "a", "ۀ": "a", "ہ": "h", "ھ": "h", "ے": "e",
+}
+_ARABIC_RUN_RE = re.compile(r"[\u0621-\u064a\u066e-\u06d3\u06fa-\u06fc\u0750-\u077f\u08a0-\u08ff\ufb50-\ufdff\ufe70-\ufeff]+")
+_ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+_ARABIC_PUNCTUATION = str.maketrans({"،": ",", "؛": ";", "؟": "?", "٪": "%", "٫": ".", "٬": ","})
+
+
+def _transliterate_arabic_token(token: str) -> str:
+    normalized = unicodedata.normalize("NFKC", str(token or ""))
+    normalized = "".join(ch for ch in normalized if unicodedata.category(ch) not in {"Mn", "Me"} and ch != "ـ")
+    if normalized in _ARABIC_WORDS_TO_ARABIZI:
+        return _ARABIC_WORDS_TO_ARABIZI[normalized]
+    output: list[str] = []
+    for index, char in enumerate(normalized):
+        if char in _ARABIC_CHAR_TO_LATIN:
+            mapped = _ARABIC_CHAR_TO_LATIN[char]
+            if char == "ة" and index == len(normalized) - 1:
+                mapped = "a"
+            output.append(mapped)
+        elif unicodedata.category(char).startswith("L"):
+            # A conservative visible fallback for less common Arabic-derived letters.
+            name = unicodedata.name(char, "")
+            if "ARABIC" in name:
+                output.append("a")
+        # Arabic combining marks and formatting marks are intentionally omitted.
+    return "".join(output)
+
+
+def to_latin_script(text: str) -> str:
+    """Return text with Arabic-script characters transliterated to Latin/Arabizi.
+
+    The function is deliberately script-only: it never changes English, French,
+    saved numeric facts, dates, commands, emojis, or punctuation except Arabic punctuation.
+    """
+    value = unicodedata.normalize("NFKC", str(text or ""))
+    value = value.translate(_ARABIC_DIGITS).translate(_ARABIC_PUNCTUATION)
+    value = re.sub(r"[\u064b-\u065f\u0670\u06d6-\u06ed\u0640]", "", value)
+    value = _ARABIC_RUN_RE.sub(lambda match: _transliterate_arabic_token(match.group(0)), value)
+    # Remove any residual Arabic presentation/control characters without allowing
+    # an Arabic glyph to leak into Telegram, the web chat, or stored assistant replies.
+    cleaned: list[str] = []
+    for char in value:
+        code = ord(char)
+        if (0x0600 <= code <= 0x06FF or 0x0750 <= code <= 0x077F or
+                0x08A0 <= code <= 0x08FF or 0xFB50 <= code <= 0xFDFF or
+                0xFE70 <= code <= 0xFEFF):
+            continue
+        cleaned.append(char)
+    value = "".join(cleaned)
+    # Use the user's preferred spelling for the common delete verb everywhere
+    # Mikasa speaks or stores assistant-authored text: 7yd (not 7yed/7ayd/etc.).
+    value = re.sub(r"(?i)\b(?:7yed|7yyd|7ayd|7ayad|7ayyed|7id)\b", "7yd", value)
+    value = re.sub(r"[ \t]+([,.;!?])", r"\1", value)
+    value = re.sub(r" {2,}", " ", value)
+    return value.strip()
+
+
+def contains_arabic_script(text: str) -> bool:
+    """Used by tests and safeguards to assert that Mikasa's output is Latin-script only."""
+    return bool(re.search(r"[\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb50-\ufdff\ufe70-\ufeff]", str(text or "")))
+
+
+def _normalise_darija_text(text: str) -> str:
+    """Normalise common Moroccan Arabic spelling variants for local matching."""
+    value = str(text or "").strip().casefold()
+    value = re.sub(r"[ًٌٍَُِّْـ]", "", value)
+    value = value.translate(str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ى": "ي", "ة": "ه", "ؤ": "و", "ئ": "ي"}))
+    value = re.sub(r"[!?؟،,;]+", " ", value)
+    return re.sub(r"\s+", " ", value).strip()
+
+
+def normalize_darija_command(text: str) -> str:
+    """Map explicit Darija/Arabizi commands to XROB's existing validated router."""
+    value = _normalise_darija_text(text)
+    if not value:
+        return str(text or "")
+    exact = {
+        "السلام عليكم": "hello", "سلام عليكم": "hello", "سلام": "hello", "salam": "hello", "salam 3likom": "hello",
+        "صباح الخير": "good morning", "sba7 lkhir": "good morning", "sbah lkhir": "good morning",
+        "مساء الخير": "good evening", "msa lkhir": "good evening",
+        "تصبح على خير": "good night", "tsba7 3la khir": "good night", "tssb7 3la khir": "good night",
+        "لاباس": "how are you", "labas": "how are you", "labas 3lik": "how are you", "labas 3likom": "how are you", "kidayr": "how are you", "kidayra": "how are you", "kif dayr": "how are you", "kif dayra": "how are you", "kif dayrek": "how are you",
+        "شكرا": "thanks", "chokran": "thanks", "choukran": "thanks", "merci": "thanks",
+        "كنبغيك": "i love you", "kanbghik": "i love you", "kan7mek": "i love you",
+        "بسلامة": "bye", "bslama": "bye",
+        "ايه": "yes", "اه": "yes", "واخا": "yes", "iyeh": "yes", "wakha": "yes", "ah": "yes", "نعم": "yes",
+        "لا": "no", "la": "no", "nn": "no", "ماشي": "no",
+        "حبس": "cancel", "بطل": "cancel", "الغاء": "cancel", "batal": "cancel", "7bes": "cancel", "safi": "cancel", "baraka": "cancel",
+        "اليوم": "today", "lyoum": "today", "غدا": "tomorrow", "gheda": "tomorrow", "ghda": "tomorrow",
+        "المهام": "tasks", "les taches": "tasks", "taches": "tasks", "tasks dyali": "tasks",
+        "الفواتير": "bills", "les factures": "bills", "factures": "bills",
+        "الروتين": "routines", "routines dyali": "routines", "التسوق": "shopping", "liste dyal chri": "shopping",
+        "الماكلة": "meals", "الوجبات": "meals", "chno nakol": "meals", "chno ghadi nakol": "meals",
+        "الرياضة": "fitness", "sport dyali": "fitness", "fitness dyali": "fitness",
+        "شنو عندي اليوم": "today", "اش عندي اليوم": "today", "عطيني برنامج اليوم": "today",
+        "شنو عندي غدا": "tomorrow", "اش عندي غدا": "tomorrow",
+        "وريني المهام": "tasks", "عطيني المهام": "tasks", "شنو عندي من مهام": "tasks",
+        "وريني الفواتير": "bills", "عطيني الفواتير": "bills",
+        "وريني الروتين": "routines", "وريني التسوق": "shopping",
+        "شنو ناكل": "meals", "عطيني الماكلة": "meals",
+        "واش زدت فالوزن": "has my weight increased or decreased?",
+        "واش نقصت فالوزن": "has my weight increased or decreased?",
+        "واش تبدل الوزن ديالي": "has my weight increased or decreased?",
+        "شنو كتقدري ديري": "what can you do", "اش كتقدري ديري": "what can you do",
+        "شنو كتعرفي عليا": "what do you know about me", "اش كتعرفي عليا": "what do you know about me",
+        "chno kat3refi 3lia": "what do you know about me", "shno kat3refi 3lia": "what do you know about me",
+        "ach kat3refi 3lia": "what do you know about me", "ash kat3refi 3lia": "what do you know about me",
+        "شنو باقي ليا اليوم": "what is left today", "اش باقي ليا اليوم": "what is left today",
+        "شنو خاصني ندير دابا": "what should i do next", "شنو ندير دابا": "what should i do next",
+    }
+    if value in exact:
+        return exact[value]
+
+    # Accept the spelling drift common in Moroccan messages without making
+    # destructive actions ambiguous: a record type and a target name are required.
+    value = re.sub(r"\b(?:7ayd|7yyd|7id|7ayyed|7ayad)\b", "7yed", value)
+    value = re.sub(r"\b(7yed|7yd|7ayd|7id)li\b", r"\1 lia", value)
+    value = re.sub(r"\b(?:liya|liyya|liyaaa)\b", "lia", value)
+    value = re.sub(r"\b(?:shno|chnou|achno|ashno)\b", "chno", value)
+    value = re.sub(r"\b(?:wash|wachh)\b", "wach", value)
+    value = re.sub(r"\b(?:mlii|mlli|mely)\b", "mli", value)
+
+    # Weight questions and logging always use the same saved-data handlers.
+    if re.search(r"(?:واش|هل)", value) and re.search(r"(?:وزن|الوزن)", value) and re.search(r"(?:تزاد|زاد|نقص|تبدل|طلع|هبط)", value):
+        return "has my weight increased or decreased?"
+    if re.search(r"(?:poids|lpoids|weight|wzn|وزن|الوزن)", value) and re.search(
+        r"(?:wach|ch7al|chhal|zdt|tzadt|n9st|n9esti|tbedel|tbdel|progress|historique|trend|شحال|واش|زدت|نقصت|تبدل|فالوزن)", value
+    ):
+        return "has my weight increased or decreased?"
+    weight_entry = re.match(r"^(?:sjel|sajjel|sajjil|sift|zid|3tini)\s+(?:lia\s+)?(?:l\s*)?(?:poids|lpoids|weight|wzn)\s+([0-9]+(?:[.,][0-9]+)?)(?:\s+(.+))?$", value)
+    if not weight_entry:
+        weight_entry = re.match(r"^(?:سجل|زيد|عطيني)\s+(?:لي\s+)?(?:الوزن|وزن)\s+([0-9]+(?:[.,][0-9]+)?)(?:\s+(.+))?$", value)
+    if weight_entry:
+        return f"weight {weight_entry.group(1).replace(',', '.')}{(' ' + weight_entry.group(2)) if weight_entry.group(2) else ''}"
+
+    if re.search(r"(?:شنو|اش|آش)\s+(?:كاين|عندي|باقي)\s+(?:(?:عندي|ليا)\s+)?(?:اليوم|نهار اليوم)", value):
+        return "today"
+    if re.search(r"(?:شنو|اش|آش)\s+(?:كاين|عندي)\s+(?:غدا|غدًا)", value):
+        return "tomorrow"
+    if (re.search(r"\b(?:chno|shno|ach|ash)\b", value) and re.search(r"\b(?:3ndi|3andi|kayn|kaynin)\b", value) and re.search(r"\b(?:lyoum|nhar)\b", value)) or value in {"شنو عندي اليوم", "اش عندي اليوم"}:
+        return "today"
+    if re.search(r"\b(?:3tini|warini|wrini|werrini|وريني|عطيني)\b", value) and re.search(r"\b(?:l?programme|plan|agenda|program|البرنامج)\b", value) and re.search(r"\b(?:lyoum|اليوم)\b", value):
+        return "today"
+    if (re.search(r"\b(?:chno|shno|ach|ash)\b", value) and re.search(r"\b(?:3ndi|3andi|kayn|kaynin)\b", value) and re.search(r"\b(?:ghda|gheda|غدا)\b", value)) or value in {"شنو عندي غدا", "اش عندي غدا"}:
+        return "tomorrow"
+    if re.search(r"\b(?:chno|shno|ach|ash)\b", value) and re.search(r"\b(?:khasni|khassni)\b", value) and re.search(r"\b(?:ndir|ndiru)\b", value) and re.search(r"\b(?:daba|db)\b", value):
+        return "what should i do next"
+    if re.search(r"\b(?:chno|shno|ach|ash)\b", value) and re.search(r"\b(?:b9a|ba9i)\b", value):
+        return "what is left today"
+    if re.search(r"\b(?:warini|wrini|3tini|bghit nchof|bghit nshof|chno 3ndi|ach 3ndi)\b", value) and re.search(r"\b(?:tasks?|taches|tache|lmaham|المهام)\b", value): return "tasks"
+    if re.search(r"\b(?:warini|wrini|3tini|bghit nchof|bghit nshof|chno 3ndi|ach 3ndi)\b", value) and re.search(r"\b(?:bills?|factures|lfawatir|الفواتير)\b", value): return "bills"
+    if re.search(r"\b(?:warini|wrini|3tini|bghit nchof|bghit nshof|chno 3ndi|ach 3ndi)\b", value) and re.search(r"\b(?:routines?|rroutine|l3adat|الروتين)\b", value): return "routines"
+    if re.search(r"\b(?:warini|wrini|3tini|bghit nchof|bghit nshof)\b", value) and re.search(r"\b(?:shopping|chri|liste)\b", value): return "shopping"
+    if re.search(r"\b(?:chno|ach)\b", value) and re.search(r"\b(?:nakol|ghadi nakol|lmakla)\b", value): return "meals"
+
+    match = re.match(r"^(?:3afak\s+)?(?:zid|zid lia|bghit nzid|sjel lia|sajjel lia|sajjil lia|ktb lia)\s+(?:lia\s+)?(?:task|tache|tâche|mehma|mahma|مهمة)\s+(.+)$", value)
+    if match: return "task " + match.group(1).strip()
+    match = re.match(r"^(?:zid|zid lia|bghit nzid|sjel lia|sajjel lia|sajjil lia)\s+(?:routine|روتين)\s+(.+)$", value)
+    if match: return "add routine " + match.group(1).strip()
+    match = re.match(r"^(?:zid|zid lia|bghit nzid|sjel lia|sajjil lia)\s+(?:bill|facture|فاتورة)\s+(.+)$", value)
+    if match: return "add bill " + match.group(1).strip()
+    match = re.match(r"^(?:زيد|زيد ليا|بغيت نزيد|سجل ليا|كتب ليا)\s+(?:مهمة|مهمه|تاسك|تاسكات|task)\s+(.+)$", value)
+    if match: return "task " + match.group(1).strip()
+    match = re.match(r"^(?:زيد|زيد ليا|بغيت نزيد|سجل ليا|كتب ليا)\s+(?:روتين|routine)\s+(.+)$", value)
+    if match: return "add routine " + match.group(1).strip()
+    match = re.match(r"^(?:زيد|زيد ليا|بغيت نزيد|سجل ليا)\s+(?:فاتورة|الفاتورة|bill)\s+(.+)$", value)
+    if match: return "add bill " + match.group(1).strip()
+    match = re.match(r"^(?:كملت|سليت|درت)\s+(?:(?:ال)?روتين|routine)\s+(?:ديال\s+)?(.+)$", value)
+    if match: return match.group(1).strip() + " done"
+    match = re.match(r"^(?:كملت|سليت|درت)\s+(?:المهمه|مهمه|المهمة|مهمة|task)\s+(.+)$", value)
+    if match: return "task done " + match.group(1).strip()
+    match = re.match(r"^(?:khllst|khlest|khlast|خلصت)\s+(.+)$", value)
+    if match: return "paid " + match.group(1).strip()
+    # Moroccan texting varies the spelling of 7yed/7id/7ayd and often inserts
+    # "lia/liya" before the record type. Accept the natural "7yd lia lmehma X"
+    # form, but require a type and a name so deletion never guesses its target.
+    match = re.match(
+        r"^(?:7yed|7yd|7yyd|7ayd|7ayad|7ayyed|7id|7iyed)(?:\s+(?:lia|liya|li))?\s+"
+        r"(?:l|la|les)?\s*(task|tasks|tache|taches|mehma|mahma|mahma|routine|bill|facture|event|document|recipe|meal|shopping item)\s+(.+)$",
+        value,
+    )
+    if match:
+        kind = match.group(1)
+        kind = 'task' if kind in {'tache', 'taches', 'mehma', 'mahma'} else kind
+        return f"delete {kind} {match.group(2).strip()}"
+    match = re.match(r"^(?:حيد|حيد ليا|مسح|مسح ليا)\s+(?:المهمه|مهمه|المهمة|مهمة|task)\s+(.+)$", value)
+    if match: return "delete task " + match.group(1).strip()
+    match = re.match(r"^(?:حيد|حيد ليا|مسح|مسح ليا)\s+(?:الروتين|روتين|routine)\s+(.+)$", value)
+    if match: return "delete routine " + match.group(1).strip()
+    match = re.match(r"^(?:حيد|حيد ليا|مسح|مسح ليا)\s+(?:الفاتوره|فاتوره|الفاتورة|فاتورة|bill)\s+(.+)$", value)
+    if match: return "delete bill " + match.group(1).strip()
+    match = re.match(r"^(?:kmlt|kmelt|sali|salit|drt|dert|درت|كملت|سليت)\s+(.+)$", value)
+    if match:
+        name = match.group(1).strip()
+        return "task done " + name[5:].strip() if name.startswith("task ") else name + " done"
+    if value in {"iyeh", "iyyeh", "wa5a", "ايوا", "ايوه"}: return "yes"
+    if value in {"lla", "mabghitch", "ma bghitch", "مابغيتش"}: return "no"
+
+    # Arabic-script action patterns above run first so the saved title/name is
+    # preserved verbatim. Then reuse the same Latin/Arabizi rules for other input.
+    latin_value = _normalise_darija_text(to_latin_script(value))
+    if latin_value and latin_value != value:
+        value = latin_value
+        if value in exact:
+            return exact[value]
+
+    # Common conversational spelling variants seen in Moroccan chats.
+    value = re.sub(r"\b(?:shno|chnou|achno|ashno)\b", "chno", value)
+    value = re.sub(r"\b(?:wash|wachh)\b", "wach", value)
+    value = re.sub(r"\b(?:mlii|mlli)\b", "mli", value)
+    value = re.sub(r"\b(?:liya|liyya)\b", "lia", value)
+    value = re.sub(r"\b(?:7ayd|7yyd|7id|7ayyed)\b", "7yed", value)
+
+    # Natural agenda/status phrasings.
+    if re.search(r"\b(?:ach|chno)\b", value) and re.search(r"\b(?:kayn|kayna|kaynin)\b", value) and re.search(r"\b(?:lyoum|nhar lyoum|db|daba)\b", value):
+        return "today"
+    if re.search(r"\b(?:ach|chno)\b", value) and re.search(r"\b(?:kayn|kayna|kaynin)\b", value) and re.search(r"\b(?:ghda|gheda)\b", value):
+        return "tomorrow"
+    if re.search(r"\b(?:3tini|wrini|warini|bghit nchof|bghit nshof)\b", value) and re.search(r"\b(?:lmaham|maham|tasks?|taches)\b", value):
+        return "tasks"
+    if re.search(r"\b(?:qaren|9aren|compare)\b", value) and re.search(r"\b(?:lpoids|poids|weight)\b", value):
+        return "has my weight increased or decreased?"
+    if re.search(r"\b(?:wach|chno)\b", value) and re.search(r"\b(?:tzad|zadt|tzed|n9es|n9st|tbedel)\b", value) and re.search(r"\b(?:poids|lpoids|weight)\b", value):
+        return "has my weight increased or decreased?"
+    return str(text or "").strip()
+
+
+def _normalise_darija_social(text: str) -> str:
+    value = _normalise_darija_text(text)
+    aliases = {
+        "salam": "hello", "salam 3likom": "hello", "salam 3likom": "hello", "wa 3likom salam": "hello", "ach kayn": "hello", "kayn chi khbar": "hello", "سلام": "hello",
+        "sba7 lkhir": "good morning", "sbah lkhir": "good morning", "صباح الخير": "good morning",
+        "msa lkhir": "good evening", "مساء الخير": "good evening",
+        "tssb7 3la khir": "good night", "tsba7 3la khir": "good night", "تصبح على خير": "good night",
+        "labas": "how are you", "labas 3lik": "how are you", "labas 3likom": "how are you", "kidayr": "how are you", "kidayra": "how are you", "kif dayr": "how are you", "kif dayra": "how are you", "kif dayrek": "how are you",
+        "kanbghik": "i love you", "kan7mek": "i love you", "كنبغيك": "i love you",
+        "chokran": "thanks", "choukran": "thanks", "shokran": "thanks", "3afak": "please", "smeh lia": "sorry", "ma3lich": "no problem", "machi mochkil": "no problem", "safi": "okay", "wakha": "okay", "شكرا": "thanks", "bslama": "bye", "بسلامة": "bye",
+        "ach khbar": "hello", "ach khbark": "hello", "chno khbar": "hello", "chno khbark": "hello", "ach lkhbar": "hello", "chno lkhbar": "hello", "kif dayr m3a s7a": "how are you", "kif dayra m3a s7a": "how are you", "labas bikhir": "how are you", "chno jdid": "hello", "kayn chi jdid": "hello", "فين غبرتي": "where have you been", "فين غبرتي عليا": "where have you been",
+        "hamdullah": "thank god", "lhamdullah": "thank god", "alhamdulillah": "thank god",
+        "lah y3tik se7a": "bless you", "llah y3tik se7a": "bless you", "bssa7a": "enjoy",
+        "mabrouk": "congratulations", "tbarklah": "compliment", "tbarklah 3lik": "compliment",
+        "lah y3awnek": "good luck", "allah y3awnek": "good luck", "lah yssehel": "good luck",
+        "fin ghberti": "where have you been", "fin ghberti 3lia": "where have you been", "fin ghberti 3lina": "where have you been", "فين غبرتي": "where have you been", "فين غبرتي عليا": "where have you been", "twa7echtk": "i miss you", "twa7chtk": "i miss you", "wa7chtini": "i miss you",
+        "wa7chtini": "i miss you", "wa7chtk": "i miss you", "twhchtk": "i miss you",
+        "hanya": "okay", "hania": "okay", "mzyan": "great", "wa3er": "great", "zwine": "great",
+        "chno katdir": "what are you doing", "ach katdir": "what are you doing", "wach labas": "how are you",
+        "kif dayz": "how are you", "labas w nta": "how are you", "matkhafch": "dont worry", "ma tkhafch": "dont worry",
+        "ma3lich": "no problem", "bla mzya": "no problem", "bslama": "bye",
+        "ma fhemtch": "did not understand", "mafhemtch": "did not understand", "ma fhamtch": "did not understand",
+        "3awed 3afak": "repeat please", "3awed afak": "repeat please", "3awdi 3afak": "repeat please",
+        "3la rassi w l3in": "with pleasure", "3la rass w l3in": "with pleasure", "3la rassi wl3in": "with pleasure",
+        "lah ykhellik": "thank you", "allah ykhellik": "thank you", "baraka allah fik": "thank you", "barak allah fik": "thank you",
+        "khlli balek": "take care", "khli balek": "take care", "rdd balek": "take care", "rd balk": "take care",
+        "3la slamtek": "welcome back", "3la slamtk": "welcome back", "mar7ba bik": "welcome back",
+        "wa9ila": "maybe", "w9ila": "maybe", "ymken": "maybe", "momkin": "maybe",
+    }
+    if value in aliases:
+        return aliases[value]
+    # Arabic-script messages are accepted, but replies are always Latin/Arabizi.
+    latin_value = _normalise_darija_text(to_latin_script(value))
+    return aliases.get(latin_value, latin_value)
+
+
+def _looks_like_darija_latin(text: str) -> bool:
+    return bool(re.search(
+        r"\b(?:salam|sba7|msa|tssba7|labas|kidayr|kanbghik|chokran|bslama|lyoum|ghda|daba|wach|chno|ash|bghit|mli|mlli|sift|3afak|ma3lich|safi|zwin|tmm|khass|ghadi|wla|tsjlet|tsjjel|tzad|n9es|saliti|zidt|wa3er|bssa7|n3awnk|wajd|wajda|fhemt|dyal|n9der|ndiru|m3ak|m3aya|khassek|khelli|khalli|bghiti)\b",
+        str(text or "").casefold(),
+    ))
+
+
+def _translate_due_phrase(text: str) -> str:
+    value = str(text or "").strip()
+    if not value:
+        return value
+    if re.fullmatch(r"(?i)tomorrow", value):
+        return "ghda"
+    if re.fullmatch(r"(?i)today", value):
+        return "lyoum"
+    if re.fullmatch(r"(?i)no reminder attached\.?", value):
+        return "Mazal ma kayn ta tanbih."
+    value = re.sub(r"(?i)^due\s+", "khassha ttdar nhar ", value)
+    value = re.sub(r"(?i)^there’s no reminder attached yet; add a date and time in the app whenever you like\.?$", "Mazal ma kayn ta tanbih; t9der tzid date w sa3a mn l'app.", value)
+    value = re.sub(r"(?i)^there's no reminder attached yet; add a date and time in the app whenever you like\.?$", "Mazal ma kayn ta tanbih; t9der tzid date w sa3a mn l'app.", value)
+    value = re.sub(r"(?i)^due today", "khassha ttdar lyoum", value)
+    value = re.sub(r"(?i)\btomorrow\b", "ghda", value)
+    value = re.sub(r"(?i)\btoday\b", "lyoum", value)
+    value = re.sub(r"(?i)\bat\s+(\d{1,2}:\d{2})", r"m3a \1", value)
+    return value
+
+
+def _darija_report(text: str) -> str | None:
+    """Render agenda/review summaries in Darija while retaining all record facts."""
+    lines = str(text or "").strip().splitlines()
+    if not lines:
+        return None
+    joined = "\n".join(lines).casefold()
+    if "quick logs:" in joined and "/help" in joined:
+        return None
+    if not any(marker in joined for marker in (
+        "📅 today", "📅 tomorrow", "tracked wins today", "still open ·",
+        "still waiting ·", "still on the list ·", "completed today ·", "scheduled later ·", "coming up ·",
+        "today's xrob record",
+    )):
+        return None
+
+    output: list[str] = []
+    first_content = True
+    for line in lines:
+        stripped = line.strip()
+        if not stripped:
+            output.append("")
+            continue
+        if stripped.startswith("📅 TODAY"):
+            output.append(stripped.replace("📅 TODAY", "📅 LYOUM", 1))
+            continue
+        if stripped.startswith("📅 TOMORROW"):
+            output.append(stripped.replace("📅 TOMORROW", "📅 GHDA", 1))
+            continue
+        if stripped.startswith("Tracked wins today"):
+            output.append(re.sub(r"^Tracked wins today", "L7wayej li kmlti lyoum", stripped, flags=re.I))
+            continue
+        if stripped.startswith("Still open"):
+            output.append(re.sub(r"^Still open", "Mazal khassek t9di", stripped, flags=re.I))
+            continue
+        if stripped.startswith("Completed today"):
+            output.append(re.sub(r"^Completed today", "Tssalaw lyoum", stripped, flags=re.I))
+            continue
+        if stripped.startswith("Still waiting"):
+            output.append(re.sub(r"^Still waiting", "Mazal kaytsennaw", stripped, flags=re.I))
+            continue
+        if stripped.startswith("Still on the list"):
+            output.append(re.sub(r"^Still on the list", "Mazal f liste", stripped, flags=re.I))
+            continue
+        if stripped.startswith("Coming up"):
+            output.append(re.sub(r"^Coming up", "Jayin mn ba3d", stripped, flags=re.I))
+            continue
+        if stripped.startswith("Scheduled later"):
+            output.append(re.sub(r"^Scheduled later", "Mbermjin mn ba3d", stripped, flags=re.I))
+            continue
+        if stripped.startswith("Scheduled"):
+            output.append(re.sub(r"^Scheduled", "Mbermej", stripped, flags=re.I))
+            continue
+        if stripped.startswith("• …and"):
+            # Keep the numeric count and only translate the descriptive tail.
+            tail = re.sub(r"(?i)more (?:in /today|completed record\(s\)|item\(s\))", "zaydin", stripped)
+            output.append(tail)
+            continue
+        if stripped.startswith("•") or stripped.startswith("✅") or stripped.startswith("🏃") or stripped.startswith("⚖️"):
+            value = stripped
+            value = re.sub(r"(?i)Overdue (\d+)d", r"Fat l-wa9t b \1 iyam", value)
+            value = re.sub(r"(?i)Due today", "Khass ttdar lyoum", value)
+            value = value.replace("High priority", "awlawiya 3aliya").replace("Urgent", "mosta3jel")
+            value = value.replace("Meal", "lmakla").replace("awaiting check-in", "kattsenna confirmation")
+            value = value.replace("eaten", "tklat").replace("Prepare", "Wjjed")
+            value = value.replace("Workout", "Sport").replace("Routine", "Routine")
+            output.append(value)
+            continue
+        if re.search(r"\d+ to handle", stripped, re.I):
+            value = re.sub(r"to handle", "khassek t9dihom", stripped, flags=re.I)
+            value = re.sub(r"\bdone\b", "tsalaw", value, flags=re.I)
+            output.append(value)
+            continue
+        if re.fullmatch(r"\d+ scheduled\.?", stripped, re.I):
+            output.append(re.sub(r"scheduled", "mbermjin", stripped, flags=re.I))
+            continue
+        if re.fullmatch(r"\d+ done\.?", stripped, re.I):
+            output.append(re.sub(r"done", "tsalaw", stripped, flags=re.I))
+            continue
+        if stripped.lower().startswith(("nothing from today's tracked agenda", "nothing here right now", "no plans waiting")):
+            output.append("Ma kayn 7tta chi haja zayda msajla f had lprogramme daba.")
+            continue
+        if stripped.startswith("Those unfinished items"):
+            output.append("L7wayej li mazal ma tsalawch ma kayn9soch mn dakchi li kmlti. Khtar ghir khatwa wa7da ila ba9a 3ndek l'énergie.")
+            continue
+        if stripped.lower().startswith(("one at a time", "you've got this", "i'm right here", "start with the one", "go on,", "keep your pace", "that's the plan", "whatever you pick", "nicely done", "proud of that progress", "that's effort", "give yourself credit", "mmm, i do like", "keep that little win", "i'm quietly glowing", "there we are", "nothing to solve tonight", "now you know", "a plan, not pressure", "go enjoy", "sleep on it", "rest easy", "enjoy the breathing room", "i'll keep the details straight", "you focus on living the day", "i'm right here when you need me", "there you are. no judgement", "all laid out for you", "you want the full picture?", "here's the full view", "you are more than a checklist", "no guilt and no made-up score", "i haven't forgotten the effort", "a quiet day is still a day", "you're still the one i'm watching out for")):
+            output.append("Khallik ghir khatwa b khatwa a 7obi. Ana hna ila 7tejti chi mosa3ada. 💗")
+            continue
+        if first_content:
+            output.append("Hadi hiya lkhlaṣa dyal programme dyalek a 7obi:")
+            first_content = False
+        else:
+            # Do not discard content that is not a known heading or label.
+            output.append(stripped)
+    # Keep every original item title, date, time and numeric count in the result.
+    return "\n".join(output).strip()
+
+
+def _darija_status_report(text: str) -> str | None:
+    """Translate XROB's compact overview labels without changing factual values."""
+    lines = str(text or "").strip().splitlines()
+    joined = "\n".join(lines).casefold()
+    dashboard_summary = all(label in joined for label in ("• today", "• tasks", "• routines due"))
+    if "today's saved agenda records" not in joined and not dashboard_summary and not (
+        "life-management report" in joined and "·" in joined
+    ):
+        return None
+
+    out: list[str] = ["Hadi hiya lkhlaṣa dyal XROB a 7obi:"]
+    for line in lines:
+        value = line.strip()
+        if not value:
+            if out and out[-1] != "":
+                out.append("")
+            continue
+        low = value.casefold()
+        if low.startswith(("of course, love", "here's the full picture", "you want the full picture", "i've checked everything you asked me to keep track of", "i've gathered", "your little life-management report", "i like laying things out for you", "i've kept the details", "all laid out for you", "i like being the one who has this ready", "n9der nchouf lma3lomat li msajel f xrob")):
+            continue
+        if low.startswith("• today ·"):
+            value = re.sub(r"(?i)^• Today", "• Lyoum", value).replace(" open · ", " mazal · ").replace(" done", " tsala")
+        elif low.startswith("• tasks ·"):
+            value = re.sub(r"(?i)^• Tasks", "• Lmaham", value).replace(" open", " mazal")
+        elif low.startswith("• routines due ·"):
+            value = re.sub(r"(?i)^• Routines due", "• Routines li khas ttdar", value)
+        elif low.startswith("• events today ·"):
+            value = re.sub(r"(?i)^• Events today", "• Mawa3id lyoum", value)
+        elif low.startswith("• home meal stock ·"):
+            value = re.sub(r"(?i)^• Home meal stock", "• Stock dyal lmakla f dar", value).replace(" ready plate(s)", " plat wajdin")
+        elif low.startswith("• bills ·"):
+            value = re.sub(r"(?i)^• Bills", "• Factures", value).replace(" unpaid", " mazal ma tkhllsouch")
+        elif low.startswith("• documents"):
+            value = re.sub(r"(?i)^• Documents", "• Lwra9", value)
+        elif low.startswith("today's saved agenda records"):
+            out.append("Lma3lomat dyal agenda li msajlin lyoum:")
+            continue
+        elif value.startswith("•") or value.startswith("✅") or value.startswith("🏃") or value.startswith("⚖️"):
+            value = re.sub(r"(?i)Overdue (\d+)d", r"Fat l-wa9t b \1 iyam", value)
+            value = re.sub(r"(?i)Due today", "Khass ttdar lyoum", value)
+            value = value.replace("High priority", "awlawiya 3aliya").replace("Urgent", "mosta3jel")
+            value = value.replace("Routine", "Routine").replace("Meal", "lmakla")
+        elif low.startswith(("all laid out for you", "now we're informed", "that's the picture", "just tell me where to help next", "whatever you'd like to tackle", "i like being the one who has this ready")):
+            out.append("Haka katban lik lma3lomat li msajlin daba. Golli fin n3awnk mn ba3d. 💗")
+            continue
+        elif "your records say" in low:
+            continue
+        out.append(value)
+    return "\n".join(out).strip()
+
+
+def _darija_help_or_tour(text: str) -> str | None:
+    """Localise Mikasa's help/tour guides without modifying executable examples."""
+    lines = str(text or "").strip().splitlines()
+    if not lines:
+        return None
+    joined = "\n".join(lines).casefold()
+    is_help = "mikasa — your xrob assistant." in joined or "📅 your day" in joined
+    is_tour = "here is a guided tour of what i can actually manage inside xrob" in joined
+    if not (is_help or is_tour):
+        return None
+
+    result: list[str] = []
+    for line in lines:
+        value = line.strip()
+        if not value:
+            result.append("")
+            continue
+        low = value.casefold()
+        if low == "mikasa — your xrob assistant.":
+            result.append("Mikasa 💗 — msa3dtk f XROB.")
+        elif low.startswith(("i'm mikasa", "mikasa💗 here", "hello, 7obi", "at your service", "your assistant", "i'm here, zin dyali", "mikasa💗, 7biba")):
+            result.append("Salam a 7obi, ana Mikasa 💗. N9der nretteb lik nharek, w ntbe3 m3ak lmaham, routines, lmakla, sport, factures w lmawa3id. Golli chno bghiti ndir. 💗")
+        elif low.startswith("for a guided tour"):
+            result.append("Ila bghiti tour b amtila w khlaṣa dyal records dyalek, kteb /tour. Ila bghiti nbdel tswira dyali, kteb /photo.")
+        elif low.startswith("here is a guided tour"):
+            result.append("Hadi dawra sghira bach tchouf chno n9der ndir f XROB. Hadi ghir amtila; ma bedelt 7tta 7aja.")
+        elif low in ("📅 your day", "📅 your day & planner"):
+            result.append("📅 NHARK W PLANNING")
+        elif low == "🔁 routines & habits":
+            result.append("🔁 ROUTINES W L3ADAT")
+        elif low == "💳 bills & documents":
+            result.append("💳 FACTURES W LWRA9")
+        elif low in ("🍽️ meals & shopping", "🍽 meals & shopping"):
+            result.append("🍽️ LMAKLA W CHRI")
+        elif low == "🖼️ mikasa photo gallery":
+            result.append("🖼️ GALLERY DYAL TSWAWER MIKASA")
+        elif low == "💪 your wellbeing" or low == "💪 fitness & progress":
+            result.append("💪 SPORT W TTA9ADDOM")
+        elif low == "🛠 saved-record management":
+            result.append("🛠 TDBIR F LES RECORDS")
+        elif low == "🧠 app knowledge & learning":
+            result.append("🧠 LMA3LOMAT W T3LIM MIKASA")
+        elif value.startswith("📅 YOUR DAY"):
+            result.append("📅 NHARK W PLANNING")
+        elif value.startswith("LIVE SNAPSHOT ·"):
+            snapshot = value.split("·", 1)[1].strip()
+            snapshot = re.sub(r"tracked win\(s\)", "haja kmlti", snapshot)
+            snapshot = re.sub(r"open item\(s\)", "maham mazal", snapshot)
+            snapshot = re.sub(r"scheduled item\(s\)", "mawa3id mbermjin", snapshot)
+            result.append("LKHLAṢA DABA · " + snapshot)
+        elif low.startswith("• completed today ·"):
+            snapshot_item = value.split("·", 1)[1].strip()
+            snapshot_item = re.sub(r"(?i)\bDue today\b", "Khass ttdar lyoum", snapshot_item)
+            result.append("• Tsala lyoum · " + snapshot_item)
+        elif low.startswith("• still open ·"):
+            snapshot_item = value.split("·", 1)[1].strip()
+            snapshot_item = re.sub(r"(?i)\bDue today\b", "Khass ttdar lyoum", snapshot_item)
+            snapshot_item = re.sub(r"(?i)\bOverdue (\d+)d\b", r"Fat l-wa9t b \1 iyam", snapshot_item)
+            result.append("• Mazal khassek t9di · " + snapshot_item)
+        elif low.startswith("• /today"):
+            result.append(value.split("—", 1)[0].rstrip() + " — chof programme dyalek, lmawa3id, sport, lmakla, tanbihat factures w lwra9, w chno kmlti.")
+        elif low.startswith("• /tomorrow"):
+            result.append(value.split("—", 1)[0].rstrip() + " — chof agenda dyal ghda, tta9addom dyalek, fitness, stock dyal lmakla w factures.")
+        elif low.startswith("• /tasks"):
+            result.append(value.split("—", 1)[0].rstrip() + " — chof les listes dyalek w tawarikh salahiya.")
+        elif low.startswith("• ask naturally:"):
+            result.append("• Sowlni b tariqa 3adiya: chno 3ndi mn maham, chno khasni nkhlles, chno ba9i lyoum, w chno kmlt.")
+        elif low.startswith("• task "):
+            command = value.split(" — ", 1)[0].rstrip()
+            done_match = re.search(r"(?i);\s*(task done .+?)\s*[—–-]\s*finish it\.?$", value)
+            done_command = done_match.group(1).strip() if done_match else "task done " + command[7:].split(" tomorrow", 1)[0].strip()
+            result.append(command + " — zid task; " + done_command + " — kml task.")
+        elif low.startswith("• done "):
+            command = value.split(" — ", 1)[0].rstrip()
+            result.append(command + " — kml routine; ila bghiti t2jjelha, sta3mel Tomorrow f page dyal Routines.")
+        elif low.startswith("• /event") or low.startswith("• add event "):
+            command = value.split(" — ", 1)[0].rstrip()
+            result.append(command + " — zid maw3id f agenda.")
+        elif low.startswith("• add routine "):
+            command = value.split(" — ", 1)[0].rstrip()
+            result.append(command + " — zid routine kat3awed b nafs linterval.")
+        elif low.startswith("• add bill "):
+            command = value.split(" — ", 1)[0].rstrip()
+            result.append(command + " — sajjel facture kat3awed.")
+        elif low.startswith("• paid "):
+            command = value.split(" — ", 1)[0].rstrip()
+            result.append(command + " — bdel status dyal facture f XROB l paid; ma kan7welch flous w ma kan5lessch facture.")
+        elif low.startswith("• add document "):
+            command = value.split(" — ", 1)[0].rstrip()
+            result.append(command + " — tb3 date d'expiration w tanbihat.")
+        elif low.startswith("• add records:"):
+            result.append("• Zid records: " + value.split(":", 1)[1].strip())
+        elif low.startswith("• edit saved records"):
+            result.append("• Bdel records li msajlin b fields wad7in; smiyat fields khas-hom ykouno kif ma kaybano f XROB.")
+        elif low.startswith("• edit/delete supported records"):
+            result.append("• T9der tbdl wla t7yed records li XROB kayda3em: tasks, events, routines, bills, documents, recipes, shopping, workouts, weights w treadmill. Delete kaytsenna YES/NO.")
+        elif low.startswith("• /meals"):
+            result.append(value.split("—", 1)[0].rstrip() + " — chof lmakla w khtar chno bghiti.")
+        elif low.startswith("• yes / no"):
+            result.append(value.split("—", 1)[0].rstrip() + " — 2kked wach kliti, 2jjel plan, wla rje3 confirmation li t3mlet b ghalat.")
+        elif low.startswith("• /addrecipe"):
+            result.append(value.split("—", 1)[0].rstrip() + " — dber recipes, lmakla w shopping.")
+        elif low.startswith("• upload jpg/jpeg"):
+            result.append("• Upload tsawer JPG/JPEG mn XROB Settings → Mikasa Telegram photos. Ila rotation automatique khdama, kanbdel tswira mn gallery f wa9t li khtarti w kansift lik preview bach tgol lia ra2yek.")
+        elif low.startswith("• /photo"):
+            result.append(value.split("—", 1)[0].rstrip() + " — tlb meni nkhtar tswira okhra mn gallery.")
+        elif low.startswith("• send 82.4"):
+            result.append("• Sift 82.4 wla weight 82.4 20/11/26 — sajjel poids. Sift 30 wla treadmill 30 yesterday — sajjel minutes dyal tapis (5 km/h, incline 0%).")
+        elif low.startswith("• send 30 or treadmill"):
+            result.append("• Sift 30 wla treadmill 30 yesterday — sajjel minutes dyal tapis (5 km/h, incline 0%).")
+        elif low.startswith("• use the tomorrow button"):
+            result.append("• Sta3mel bouton Tomorrow f page Routines bach t2jjel routine lghda.")
+        elif low.startswith("• edit task "):
+            result.append("• Bdel task li msajla b fields li kayda3emhom XROB; matbdelch smiyat fields.")
+        elif low.startswith("• delete task "):
+            result.append("• Tleb delete task; ghadi nwerik task b smiyto w ntsenna YES/NO 9bel ma n7yedha.")
+        elif low.startswith("• ask “did i do well today?”"):
+            result.append("• Sowlni “did I do well today?” bach n3tik recap 3la l7wayej li kmlti w li mazal khassek tdir.")
+        elif low.startswith("• /fitness"):
+            result.append(value.split("—", 1)[0].rstrip() + " — chof poids, treadmill w workouts li msajlin.")
+        elif low.startswith("• reply yes to confirm a plate"):
+            result.append("• Jawb YES bach t2kked lmeela, wla NO bach t2jjel lplan w lmawa3id li mn b3d b nhar.")
+        elif low.startswith("• /shopping"):
+            result.append(value.split("—", 1)[0].rstrip() + " — dber shopping dyalek.")
+        elif low.startswith("• weight "):
+            result.append(value.split("—", 1)[0].rstrip() + " — sajjel lma3lomat dyal fitness w plan dyalek.")
+        elif low.startswith("• /cancel") or low.startswith("send /cancel"):
+            result.append("Kteb /cancel bach t7bes had l'étape.")
+        elif low.startswith("• supported record types"):
+            result.append("• XROB kayda3em lmaham, events, routines, factures, lwra9, recipes, shopping, workouts, workout plans, weights w treadmill.")
+        elif low.startswith("ask me how meal scheduling works"):
+            result.append("Sowlni kifach kaykhdem planning dyal lmakla, fin kaynin les données locales w backups, chno khassek tdir, w chno kaybano les records dyalek.")
+        elif low.startswith("ask “what do you know about me?”"):
+            result.append("Sowlni “what do you know about me?” bach n3tik khlaṣa ghir mn records dyalek f XROB. Les messages li ma fhemtch t9der tchoufhom f missed-message log ila logging khdama.")
+        elif low.startswith(("a quick boundary note", "a little housekeeping", "one practical note", "just so we're clear")):
+            result.append("Ghir bach nkouno wad7in: n9der nbdl records f XROB, walakin ma kan7welch flous w ma kan5lessch factures. Ila 3llmti facture blli tkhllsat, ghi status dyal record li kaytbdel.")
+        elif low.startswith("i can manage the xrob functions above"):
+            result.append("N9der ndber les fonctions li lfo9 f XROB, walakin ma kan5lessch factures, ma kanbdelch Settings dyal Home Assistant, ma kanwselch lcomptes li ma mconnectyinch, w ma kandirch chi fonction li l'app ma katda3emhach.")
+        elif low.startswith("choose any example and send it as a message"):
+            result.append("Khtar ay exemple w sifto lia f message. Ghadi nverifyi details 9bel ma nbdl chi record dyalek. 💗")
+        else:
+            # Keep command snippets and user-defined titles intact; translate only
+            # common prose labels that can be safely mapped without guessing.
+            value = value.replace("YOUR DAY", "NHARK").replace("YOUR WELLBEING", "SPORT W SA7A")
+            result.append(value)
+    return "\n".join(result).strip()
+
+
+def _to_darija_unfiltered(text: str) -> str:
+    """Translate supported Mikasa response families into natural Latin-script Darija.
+
+    Factual values, dates, names and counts are retained. Unknown outputs are
+    deliberately preserved rather than replaced with a guessed translation.
+    """
+    body = str(text or "").strip()
+    if not body:
+        return body
+    guide = _darija_help_or_tour(body)
+    if guide is not None:
+        return guide
+    status_report = _darija_status_report(body)
+    if status_report is not None:
+        return status_report
+    report = _darija_report(body)
+    if report is not None:
+        return report
+    # Mixed Arabic/Latin strings are not considered localised: known phrases
+    # below are rendered in Latin-script Darija for consistent WhatsApp-style text.
+    low = body.casefold()
+
+    if "quick logs:" in low and "/help" in low:
+        return (
+            "Mar7ba bik a 7obi, ana Mikasa 💗. N9der n3awnk tretteb nharek w t7afed 3la lma3lomat dyalek.\n\n"
+            "📅 Lyoum · 📆 Ghda · ✅ Tasks w routines · 🍽 Lmakla w shopping\n"
+            "💳 Factures w documents · 🏃 Sport · 📈 Tta9addom · ❔ Mosa3ada\n"
+            "✅ Klit lmeela · ⏭ Machi daba\n"
+            "Tssjil bser3a: Add weight 82.4 · Add treadmill 30 · Fitness week\n\n"
+            "Kteb lia b Darija, Arabizi, wla English. Ila bghiti t3ref lcommands, kteb /help. W ay 7aja bghiti tmse7ha, ghadi ntsennak t2kked 9bel. 💗"
+        )
+    if low.startswith(("i'm mikasa", "mikasa💗 here", "hello, 7obi. i'm mikasa", "at your service, love", "your assistant, 9lbi", "mikasa💗, 7biba")) or low.startswith("i'm here, zin dyali"):
+        return "Salam a 7obi, ana Mikasa 💗. N9der nretteb lik lmaham, routines, lmakla, sport, lpoids, factures w lmawa3id. Golli chno bghiti ndir, w ghadi ntbe3 ghir lma3lomat li msajlin f XROB. 💗"
+    if low.startswith(("mmm, i know there's a request", "i'm paying full attention", "you have all my attention", "i'm not quite following", "that one escaped me", "almost with you", "i'd rather ask than guess", "say it a little differently", "my cleverness has limits", "i want to be useful to you")):
+        return "Mazal ma fhemtch chno bghiti bdebt a 7obi. 3awed ktebha lia b tariqa okhra, w ma ghadi nchmench bach ma ndirch lik chi 7aja ghalta. 💗"
+
+    if "there isn't a weigh-in saved yet" in low:
+        return "Chft les pesées dyalek f XROB a 7obi, mazal ma kayn 7tta poids msajel. Sift lia `weight 89.5` wla zid lpoids mn Fitness, w ghadi nbda ntbe3 m3ak ttaghyirat. 🤍"
+    one_weight = re.search(r"Your latest recorded weight is (.+?), 7obi\.", body, re.I)
+    if one_weight and "only have one weigh-in" in low:
+        return f"Akher poids msajel 3ndek howa {one_weight.group(1)} a 7obi. Mazal 3ndi ghir mesure wa7da, donc ma n9drch n9ol wach tzad wla n9es. Sjel poids akhor f nhar akhor w ghadi nqarenhom lik. 💗"
+    if "• latest:" in low and "previous weigh-in" in low:
+        latest = re.search(r"• Latest:\s*(.+)", body)
+        comp = re.search(r"• (Your weight .+?)(?:\n|$)", body)
+        if latest and comp:
+            line = comp.group(1)
+            change = re.search(r"(increased|decreased) by ([0-9.]+ kg).*?\((.+?)\)", line, re.I)
+            same = re.search(r"unchanged compared with your previous weigh-in \((.+?)\)", line, re.I)
+            if change:
+                direction = "tzad" if change.group(1).lower() == "increased" else "n9es"
+                phrase = f"poids dyalek {direction} b {change.group(2)} mn mesure li 9bel ({change.group(3)})"
+            elif same: phrase = f"poids dyalek b9a kif kif m3a mesure li 9bel ({same.group(1)})"
+            else: phrase = "poids dyalek t9aren m3a mesure li fatet"
+            return f"Hadi hiya lkhlaṣa dyal poids dyalek a 7obi:\n\n• Akher mesure: {latest.group(1)}\n• {phrase}.\n\nHad l7sab mabni ghir 3la les mesures li msajel, machi ta9dir. 💗"
+
+    if low.startswith("weight saved"):
+        weight = re.search(r"weight saved\s*·\s*([0-9]+(?:[.,][0-9]+)?)\s*kg", body, re.I)
+        if weight: return f"Tmm a 7obi, poids dyalek {weight.group(1)} kg tsjjel. Khlli focus 3la l3adat mzyana. ⚖️💗"
+    treadmill_saved = re.search(r"(?is)^✅\s*Treadmill saved\s*·\s*([0-9]+(?:[.,][0-9]+)?)\s*min(?:\n(.*))?$", body)
+    if treadmill_saved:
+        minutes = treadmill_saved.group(1)
+        details = treadmill_saved.group(2).strip() if treadmill_saved.group(2) else ""
+        return f"Bravo a 7obi! Tsjlat séance dyal tapis: {minutes} min. Lmohim howa l istiqrar. 💪💗" + ("\n" + details if details else "")
+
+    if "meal marked as eaten" in low or "plate is recorded as eaten" in low or "meal is logged" in low:
+        return "Tmm a 7obi, tsjlet belli kliti lmeela. Bssa7a! 💗"
+    if "undone the confirmation" in low or "back to pending" in low or "undone the eaten mark" in low:
+        return "Ma kayn mochkil a 7obi, rje3t lmeela l pending w ma bdelna walo akhor. 💗"
+    if "no eaten confirmation" in low or "no eaten mark to undo" in low:
+        return "Ma kayn 7tta confirmation dyal lmeela bach nrj3oha a 7obi. Kolchi ba9i kif ma howa. 💗"
+
+    # Task create and completion responses retain the stored title and due-date fragment.
+    task_done_patterns = (
+        r"(?i)^Beautiful\s*[—–-]\s*(.+?) is checked off",
+        r"(?i)^There it is\s*[—–-]\s*(.+?), done and dusted",
+        r"(?i)^One less thing on your mind:\s*(.+?) is complete",
+        r"(?i)^Look at that follow-through\s*[—–-]\s*(.+?) is finished",
+        r"(?i)^You handled it\s*[—–-]\s*(.+?) is off the list",
+        r"(?i)^Mmm, another promise kept\s*[—–-]\s*(.+?) is done",
+        r"(?i)^Nicely done, 7obi\s*[—–-]\s*(.+?) is complete",
+        r"(?i)^One tick closer to a lighter day:\s*(.+?) is finished",
+        r"(?i)^There we are\s*[—–-]\s*(.+?) is no longer waiting",
+        r"(?i)^Consider me impressed, love\s*[—–-]\s*(.+?) is done",
+        r"(?i)^That's wonderful, 7biba\s*[—–-]\s*(.+?) is complete",
+        r"(?i)^I love this for you, love\s*[—–-]\s*(.+?) is done",
+    )
+    completed_title = next((match.group(1).strip() for pattern in task_done_patterns if (match := re.search(pattern, body))), None)
+    if completed_title:
+        return f"Bravo 3lik a 7obi! {completed_title} salitiha. Wa3er, kemmel haka! 💗"
+
+    routine_done = (
+        re.search(r"(?i)(?:—\s*|[.!?]\s+|\n)([A-Z][^.!?\n]{1,70}?) is (?:done|handled|complete|checked off|recorded|saved)(?:,|\.|;)", body)
+        # Some of Mikasa's natural routine acknowledgements put the routine
+        # after "with" rather than using an explicit "is done" construction.
+        or re.search(r"(?i)\bwith\s+([A-Z][A-Za-z0-9 _'’-]{0,55}?);(?:\s|$)", body)
+        or re.search(r"(?i)\bcompleted\s+([A-Z][A-Za-z0-9 _'’-]{0,55}?)(?:[.!?,]|$)", body)
+    )
+    if routine_done:
+        due_match = re.search(r"(?i)(?:Next due: |next one on our calendar for |next check-in is |remind you again on |next time is )(\d{1,2}/\d{1,2}/\d{2,4})", body)
+        due = due_match.group(1).strip() if due_match else ""
+        routine_name = routine_done.group(1).strip().rstrip(";,. ")
+        return f"Bravo a 7obi, routine dyal {routine_name} tssjlat w tkemlat. 💗" + (f"\nLmarra jaya: {due}." if due else "")
+    task_create_patterns = (
+        r"(?im)^I've added\s+(.+?),\s*love\.",
+        r"(?im)^On the list it goes, love:\s*(.+?)\.\s*Consider it neatly arranged\.",
+        r"(?im)^Done, love\s*[—–-]\s*(.+?)\s+is safely on your list\.",
+        r"(?im)^Filed and ready, love:\s*(.+?)\.",
+        r"(?im)^There\s*[—–-]\s*(.+?)\s+is on your list, exactly as requested, love\.",
+        r"(?im)^Added, love:\s*(.+?)\.",
+        r"(?im)^All set, love\s*[—–-]\s*I've put\s+(.+?)\s+on your list\.",
+        r"(?im)^Your task is saved, love:\s*(.+?)\.",
+        r"(?im)^Consider it done, love:\s*(.+?)\s+is on the list\.",
+        r"(?im)^Nicely arranged, 7biba:\s*(.+?)\.",
+    )
+    task_title = next((match.group(1).strip() for pattern in task_create_patterns if (match := re.search(pattern, body))), None)
+    if task_title:
+        detail_lines = [
+            _translate_due_phrase(line.strip())
+            for line in body.splitlines()[1:]
+            if line.strip()
+        ]
+        return f"Zedt lik had task: {task_title}, a 7obi. Tssjlat f liste dyalek. 💗" + (
+            "\n" + "\n".join(detail_lines) if detail_lines else ""
+        )
+
+    task_done = re.search(r"(?i)(?:Task: |task )(.*?) (?:is checked off|is complete|is finished|is done)", body)
+    if task_done:
+        return f"Bravo 3lik a 7obi! {task_done.group(1).strip()} salitiha. Wa3er, kemmel haka! 💗"
+
+    bill_paid_patterns = (
+        r"(?i)^All taken care of, love\s*[—–-]\s*(.+?) is marked as paid",
+        r"(?i)^Nicely handled, 7obi\s*[—–-]\s*(.+?) is recorded as paid",
+        r"(?i)^One less admin task, zin dyali:\s*(.+?) is marked paid",
+        r"(?i)^There we are, love\s*[—–-]\s*I've updated (.+?) to paid",
+        r"(?i)^Money admin, handled\s*[—–-]\s*(.+?) is recorded as paid",
+        r"(?i)^Good\s*[—–-]\s*one less bill to keep in your head:\s*(.+?) is paid",
+        r"(?i)^Record updated, love\s*[—–-]\s*(.+?) is marked as paid",
+        r"(?i)^Nicely done, 7biba\s*[—–-]\s*(.+?) is recorded as paid",
+    )
+    bill_paid = next((match for pattern in bill_paid_patterns if (match := re.search(pattern, body))), None)
+    if bill_paid:
+        return f"Tmm a 7obi, facture dyal {bill_paid.group(1).strip()} tsjlet khlssatiha. Wa7d lham t7yed mn 3lik. 💗"
+    routine_added = re.search(r"(?i)✅\s*Added routine\s*·\s*(.+?)\.\s*It is saved in XROB", body)
+    if routine_added:
+        return f"Zedt lik routine: {routine_added.group(1).strip()}. Tsjlet f XROB a 7obi. 💗"
+
+    routine_moved = re.search(r"✅\s*(.+?)\s*·\s*moved to\s*(.+?)(?:\n|$)", body, re.I)
+    if routine_moved:
+        return f"Tmm a 7obi, 7ettit {routine_moved.group(1)} l {routine_moved.group(2)}. Ma kayn la stress la walo, nkemlo ghda. 💗"
+
+    # Routine/task reminders retain the saved item name and the exact reply shortcut.
+    task_shortcut = re.search(r"(?i)Reply:\s*task done\s+(.+)$", body, re.M)
+    if task_shortcut:
+        shortcut = task_shortcut.group(1).strip()
+        first_line = body.splitlines()[0] if body.splitlines() else ""
+        due_match = re.search(r"(?i)\bdue\s+([^.!?\n]+)", first_line)
+        due = due_match.group(1).strip() if due_match else ""
+        due = re.split(r"(?i)\s+(?:on your radar|sneak up|—|–|-)", due)[0].strip(" ,:;")
+        due = _translate_due_phrase(due)
+        suffix = f" (wa9t: {due})" if due else ""
+        return f"Matnssach task dyal {shortcut}{suffix} a 7obi. Mlli tkmlha, kteb: `task done {shortcut}`. 💗"
+    routine_reminder = re.search(r"(?is)(?:Your reminder, love:\s*|A little time for\s*|Your routine is calling:\s*|A little nudge, love:\s*)(.+?)(?: is due| —|\.)(?:.*?Reply:\s*done\s+(.+?)\s*·\s*\"not now\"\s*=\s*tomorrow)", body)
+    if routine_reminder:
+        name = routine_reminder.group(1).strip().rstrip(",:;—–- ")
+        shortcut = routine_reminder.group(2).strip()
+        return f"Wa9t routine dyal {name} a 7obi. Mlli tkmlha, kteb: `done {shortcut}`. Ila ma 9dertich daba, kteb `not now` bach n7ettoha lghda. 💗"
+    if "reply: done " in low and "not now" in low:
+        shortcut = re.search(r"(?i)Reply:\s*done\s+(.+?)\s*·", body)
+        name = shortcut.group(1).strip() if shortcut else "routine"
+        return f"Wa9t routine dyal {name} a 7obi. Kteb `done {name}` mlli tkmlha, wla `not now` bach n7ettoha lghda. 💗"
+    if "reply: paid " in low and ("is due" in low or "on your radar" in low or "due in" in low):
+        shortcut_match = re.search(r"(?i)Reply:\s*paid\s+(.+)$", body, re.M)
+        bill = shortcut_match.group(1).strip() if shortcut_match else "had la facture"
+        first_line = body.splitlines()[0] if body.splitlines() else body
+        date_text = re.search(r"\(([^)]+)\)", first_line)
+        due_days = re.search(r"(?i)\bis due in\s+(\d+)\s+days?", first_line)
+        amount = re.search(r"·\s*([0-9][0-9,.]*\s*MAD)", first_line, re.I)
+        details = []
+        if amount:
+            details.append(amount.group(1))
+        if due_days:
+            details.append(f"ba9i {due_days.group(1)} iyam")
+        elif date_text:
+            details.append(_translate_due_phrase(date_text.group(1).strip()))
+        suffix = f" ({' · '.join(details)})" if details else ""
+        return f"Facture dyal {bill}{suffix} qrbat tkhless. Ila khllstiha, kteb `paid {bill}` bach nsajelha f XROB. 💗"
+    event = re.search(r"(?is)📅\s*(.+?)\s+is in\s+(\d+)\s+days?\s*·\s*([^\n.]+)", body)
+    if event:
+        title, days, date_text = (part.strip() for part in event.groups())
+        return f"📅 {title}: ba9i {days} nhar ({date_text}). Retteb m3aya chno khassek twjjed 9bel lmaw3id. 💗"
+    if "i couldn't find" in low and "calendar" in low:
+        missing = re.search(r"find ['’](.+?)['’] in your calendar", body, re.I)
+        title = missing.group(1) if missing else "had lmaw3id"
+        return f"Ma l9itch {title} f calendar dyalek a 7obi. Zid date dyal lmaw3id w n7seb lik ch7al ba9i bdebt. 💗"
+    if "already" in low and ("tomorrow" in low or re.search(r"\d{1,2}/\d{1,2}/\d{2,4}", body)) and "routine" not in low:
+        date_match = re.search(r"\d{1,2}/\d{1,2}/\d{2,4}", body)
+        date_label = date_match.group(0) if date_match else "ghda"
+        item_match = (
+            re.search(r"(?i)I already have (.+?) set for", body)
+            or re.search(r"(?i)—\s*(.+?) is on ", body)
+            or re.search(r"(?i),\s*(.+?) is already on tomorrow", body)
+            or re.search(r"(?i)—\s*(.+?) is already waiting", body)
+        )
+        if item_match:
+            return f"Ma t9le9ch a 7obi, routine dyal {item_match.group(1).strip()} deja mbermja nhar {date_label}. 💗"
+    if low.startswith("no need to worry") and "already set for" in low:
+        found = re.search(r"No need to worry, [^—–-]+[—–-]?\s*(.+?) is already set for (.+?)[.!]", body, re.I)
+        if found:
+            return f"Ma t9le9ch a 7obi, routine dyal {found.group(1).strip()} deja mbermja nhar {found.group(2).strip()}. 💗"
+    if "nothing to do" in low and "perfectly fine" in low:
+        return "Ma 3ndek 7tta chi haja khassek tdir daba, w hadchi mzyan a 7obi. Khod ra7tek. 💗"
+    count_match = re.search(r"(?i)(?:that's )?(\d+) (?:things altogether|little things to get through|things to handle|on the radar)", body)
+    if count_match:
+        return f"Ba9i 3ndek {count_match.group(1)} 7wayej f liste a 7obi. Khodha wa7da b wa7da, bla stress. 💗"
+    if low.startswith(("just so we're clear", "a little housekeeping", "a quick boundary note", "one practical note")):
+        return ("Ghir bach nkouno wad7in a 7obi: n9der nbdl les records f XROB, walakin ma kan7rrekch flous w ma kan5lessch factures. "
+                "Ila 3llmti facture blli khlssat, ghi record li kaytbdel; paiement khassek dirou nta. Tanzimat w backups kaynin f l'app. 💗")
+    if re.match(r"^\d+ on the radar", low) or re.match(r"^\d+ things? to get through", low):
+        count = re.search(r"^\d+", body).group(0)
+        return f"Ba9i 3ndek {count} 7wayej f liste a 7obi. Khodha wa7da b wa7da, bla stress. 💗"
+    if "today's plate" in low or "plate is moved to" in low or "meal is moved to" in low or "with the rest shifted by" in low:
+        moved = re.search(r"(?i)(?:plate|meal) is moved to\s+([^;,]+)(?:[;,].*?moved by\s+(\d+)\s+day\(s\))?", body)
+        if moved:
+            delay = moved.group(2)
+            return f"Tmm a 7obi, lmeela t7ettat nhar {moved.group(1).strip()}" + (f" w lmawa3id li mn ba3d tzado b {delay} nhar." if delay else ".") + " 💗"
+        shifted = re.search(r"(?i)[—–-]\s*(\d{1,2}/\d{1,2}/\d{2,4}), with the rest shifted by\s+(\d+)\s+day", body)
+        if shifted:
+            return f"Tmm a 7obi, lmeela t7ettat nhar {shifted.group(1)} w lmawa3id li mn ba3d tzado b {shifted.group(2)} nhar. 💗"
+    # Keep the exact saved meal title and calorie string while localizing only
+    # the meal-specific prompts. Do not treat every YES/NO confirmation (such
+    # as deleting a task) as a meal check-in.
+    food_patterns = (
+        r"(?i)did you have (.+?)\s*,?\s*7obi\?",
+        r"(?i)A quick kitchen check, love\s*[—–-]\s*was it (.+?)\?",
+        r"(?i)Tell me how the plate went, zin dyali\s*[—–-]\s*(.+?)\.\s*YES or NO",
+        r"(?i)Have you eaten (.+?)\s+yet, love\?",
+        r"(?i)Checking in on your meal, 7obi\s*[—–-]\s*was (.+?) eaten\?",
+        r"(?i)Come tell me about the food, love\s*[—–-]\s*did you have (.+?)\?",
+        r"(?i)did that plate happen, love\?\s*(.+?)\s+Reply YES",
+        r"(?i)Quick question, love:\s*(.+?)\s*[—–-]\s*eaten or not",
+        r"(?i)Was it (.+?) for you today, 7biba\?",
+        r"(?i)I've been thinking about your meal, love\s*[—–-]\s*(.+?)\. Have you had it",
+    )
+    food_match = next((match for pattern in food_patterns if (match := re.search(pattern, body))), None)
+    if food_match:
+        food = food_match.group(1).strip()
+        return f"Wach kliti {food}? Jawbni YES wla NO bach nsajjel lma3loma f XROB. Ma kayn la jugement la walo a 7obi. 💗"
+
+    confirmation_prompt = (
+        "yes or no" in low
+        or ("reply yes" in low and re.search(r"\bor no\b", low))
+        or ("shall i switch" in low and "no" in low)
+    )
+    if confirmation_prompt and any(marker in low for marker in (
+        "reply yes to confirm", "reply yes to remove", "reply yes to save",
+        "reply yes to move", "reply yes to change it", "shall i switch", "reply yes or no",
+    )):
+        # Confirmation prompts remain explicit; YES and NO still go through
+        # the existing state machine unchanged.
+        deletion = re.search(r"(?i)should i remove (.+?) '(.+?)'\?(.*?)(?:\n|$)", body)
+        if deletion:
+            kind, title, extra = deletion.group(1), deletion.group(2), deletion.group(3).strip()
+            extra_text = ""
+            if "other history" in extra.casefold():
+                extra_text = " Ghir had l occurrence dyal facture li ghadi t7yed; l'historique lokhor ghadi yb9a."
+            elif "history is preserved" in extra.casefold():
+                extra_text = " Historique dyal lmeals li tklat ghadi yb9a kif ma howa."
+            return f"N7yed {kind} '{title}' a 7obi?{extra_text} Jawb YES bach n7yedha wla NO bach nkhelliha. Ma t7yed walo 7tta t2kked. 💗"
+        if "confirm the removal" in low or "remove this meal" in low:
+            return "3afak jawb YES bach n2kked l7ed, wla NO bach nkhelli record kif ma howa. Mazal ma t7yed walo. Kteb /cancel ila bghiti t7bes. 💗"
+        if "save this meal" in low or "save or no to cancel" in low:
+            return "N7afdo 3la had lmeela a 7obi? Jawb YES bach nsajloha wla NO bach nlaghiw had l'étape. Kteb /cancel ila bghiti. 💗"
+        if "move this meal" in low:
+            return "N7etto had lmeela lyoum w n3awdo nrettbo les répétitions li jayyin? Jawb YES bach nbdlo plan wla NO bach nkhelliw kolchi kif ma howa. 💗"
+        if "shall i switch" in low or "reply yes to change it" in low:
+            return "Bghiti nbdel lik tswira dyali? Jawb YES bach nbdlha wla NO bach nkhelli hadi. 🙈💗"
+
+    if low.startswith("of course, love. i kept the record exactly as it was"):
+        return "Wakha a 7obi, khllit record kif ma howa. Ma tbdel walo. 💗"
+    removed = re.search(r"(?i)^Done, (?:love|7obi)\. (.+?) was removed from your active meals; its confirmed history is safe\.", body)
+    if removed:
+        return f"Tmm a 7obi, {removed.group(1)} t7yed mn lmawakil li active, walakin historique dyal lmeals li tklat mazal ma dya3ch. 💗"
+    removed = re.search(r"(?i)^Done, 7obi\. (.+?) '(.+?)' has been removed from XROB\.", body)
+    if removed:
+        return f"Tmm a 7obi, {removed.group(1)} dyal '{removed.group(2)}' t7yed mn XROB. 💗"
+
+    if (low.startswith("confirmed") and any(word in low for word in ("meal", "plate", "food"))) or low.startswith(("confirmed — your food record", "all recorded, 7biba", "confirmed, 7obi", "confirmed, love", "confirmed, zin dyali")):
+        return "Tmm a 7obi, tsjlet belli kliti lmeela. Lba9i dyal programme b9a kif ma howa. Bssa7a! 💗"
+    if (any(word in low for word in ("meal", "plate")) and any(word in low for word in ("back to pending", "undone", "reverted"))) or low.startswith(("all reverted, love", "consider it undone, 7biba")):
+        return "Ma kayn mochkil a 7obi, rje3t lmeela l pending w ma bdelna walo akhor. 💗"
+    if "no eaten mark to undo" in low or ("plate isn't marked as eaten" in low):
+        return "Ma kayn 7tta confirmation dyal lmeela bach nrj3oha a 7obi. Kolchi ba9i kif ma howa. 💗"
+    if any(marker in low for marker in ("your pantry has a request", "needs restocking", "needs a fresh batch", "running low on", "is running out", "is running low")):
+        restock = (
+            re.search(r"(?i)Your pantry has a request:\s*(.+?)\s+needs restocking", body)
+            or re.search(r"(?i)Kitchen note, 7obi:\s*(.+?)\s+needs a fresh batch", body)
+            or re.search(r"(?i)running low on\s+(.+?)[.!?]", body)
+            or re.search(r"(?i)A gentle nudge from the kitchen, love:\s*(.+?)\s+is running out", body)
+            or re.search(r"(?i)I'd look after this for you if I could, love\s*[—–-]\s*(.+?)\s+is running low", body)
+        )
+        stock_cmd = re.search(r"Stock:\s*(.+)$", body, re.I | re.S)
+        item = restock.group(1).strip() if restock else "had lproduit"
+        return f"Stock dyal dar kaygol belli {item} khassek tzido a 7obi. Ila bghiti, had lcommande kat3awnk: `{stock_cmd.group(1).strip()}`. 💗" if stock_cmd else f"Stock dyal dar kaygol belli {item} khassek tzido a 7obi. 💗"
+
+    meal_name_patterns = (
+        r"(?i)Today's plate is (.+?)(?: —|\.|,|\s+simple)",
+        r"(?i)I've picked your plate:\s*(.+?)(?:\.|,|$)",
+        r"(?i)A little food plan for you:\s*(.+?)(?:\.|,|$)",
+        r"(?i)Your plate is ready, zin dyali:\s*(.+?)(?:\.|,|$)",
+        r"(?i)Today's menu, love:\s*(.+?)(?:\.|,|$)",
+        r"(?i)I've got your meal sorted:\s*(.+?)(?:\.|,|$)",
+        r"(?i)Your next plate is (.+?)(?: —|\.|,|$)",
+        r"(?i)Something good for you today, love:\s*(.+?)(?: —|\.|,|$)",
+        r"(?i)I picked (.+?)(?: —|\.|,|$)",
+        r"(?i)On the menu, love:\s*(.+?)(?: —|\.|,|$)",
+        r"(?i)There you go, 7obi:\s*(.+?)(?:\.|,|$)",
+        r"(?i)Mmm,\s*(.+?)(?: —|\.|,|$)",
+    )
+    meal_name = next((match for pattern in meal_name_patterns if (match := re.search(pattern, body))) , None)
+    if meal_name and ("plate" in low or "menu" in low or "meal" in low or "food plan" in low or "kcal" in low or "on the plan today" in low):
+        return f"Plate dyal lyoum hiya {meal_name.group(1).strip()}. Bssa7a w ra7a a 7obi! 💗"
+    if meal_name and ("plate" in low or "menu" in low): return f"Plate dyal lyoum hiya {meal_name.group(1).strip()}. Bssa7a w ra7a a 7obi! 💗"
+
+    exact = {
+        "Cancelled. Nothing was saved.": "Tlgat a 7obi. Ma tsjjel 7tta chi haja.",
+        "No open tasks to complete.": "Ma 3ndek 7tta task mazel ma kmeltihach.",
+        "✅ No unpaid bills.": "✅ Ma 3ndek 7tta facture ma khllastihach.",
+        "No documents are saved yet. Add expiry dates in the Documents section of XROB Assistant.": "Mazal ma kayn 7tta document msajel. Zid dates d'expiration f Documents f XROB.",
+        "No routines yet. Add them in XROB Assistant.": "Mazal ma zidti 7tta routine. Zidhom mn XROB.",
+    }
+    if body in exact: return exact[body]
+    if low.startswith("mikasa — your xrob assistant"):
+        return ("Ana Mikasa, l'assistante dyalek f XROB a 7obi. Hadi lqa2ima dyal les commandes li kaynin f l'app. "
+                "Khellit asami les commandes w les exemples kif ma homa bach t9der testa3melhom bla ma nbdl chi syntaxe. 💗\n\n" + body)
+    if low.startswith(("that's a good question", "you've got me curious", "i want to give you a proper answer", "i'd rather be honest")):
+        return "Had su2al zwin a 7obi. Bghit n3tik jawab s7i7, machi ghir nkhmem. 3tini chwiya dyal contexte w nweDDe7 lik. 💗"
+    if low.startswith(("i understand what you're after", "i caught the request", "i can't do that", "i'd love to make that happen")):
+        return "Fhemt chno bghiti a 7obi, walakin had l'action mazal ma mbermjach 3ndi. Ma ghadich n9ol lik tdarat w hiya ma tdarat. N9dro nchoufo tari9a okhra. 💗"
+    if low.startswith(("i caught your message", "i'm listening", "i don't want to put words in your mouth", "you have my attention")):
+        return "Fhemt message dyalek a 7obi, walakin mazal ma fhemtch chno bghiti bdebt. 3awed ktebha lia b tariqa okhra, wla 3ellmni chno khasni njawb f Learning inbox. 💗"
+    if low.startswith(("please reply", "please choose", "please send", "please enter", "enter a ", "send the ")):
+        return "3afak 3tini lma3loma li talab XROB bach nkemlo had l'étape. T9der testa3mel /cancel ila bghiti t7bes. 💗"
+    if low.startswith(("i couldn't", "i could not", "i can't find", "nothing matched", "no match")):
+        return "Ma l9itch had lma3loma f les données dyalek a 7obi. T2kked mn smiya w 3awed sift-ha lia. 💗"
+    if low.startswith(("which task?", "which bill?", "which routine?", "which item?", "which one")):
+        remainder = body.split("?", 1)[1].strip() if "?" in body else ""
+        return "Achmen wa7da kat9sed a 7obi? " + remainder + (" 3afak khtar wa7da." if remainder else "3tini smiya bdebt.")
+    if low.startswith(("i'm here", "mmm, a quiet moment", "take your time")):
+        return "Ana hna m3ak a 7obi. Mlli tkoun wajd, sift lia chno bghiti w n3awnk. 💗"
+
+    if low.startswith(("i caught your message", "i'm listening", "i don't want to put words in your mouth", "you have my attention")):
+        return "Fhemt message dyalek a 7obi, walakin mazal ma fhemtch chno bghiti bdebt. 3awed ktebha lia b tariqa okhra, wla zidha f Learning inbox bach n3ellmha. 💗"
+
+    # Keep outputs already written in natural Darija unchanged. This check is
+    # deliberately after structured translations so a single Darija word in a
+    # mixed English response cannot bypass localization.
+    if _looks_like_darija_latin(body):
+        return body
+
+    # Preserve unfamiliar factual output verbatim. This is safer than replacing
+    # an app result with a generic phrase and losing amounts, dates or statuses.
+    if re.search(r"[A-Za-z]{3,}", body):
+        return "Hadi natija dyal XROB a 7obi (khellit lma3lomat kif ma tsjlat bach ma nbdlch chi valeur):\n" + body
+    return body
+
+
+def to_darija(text: str) -> str:
+    """Localise a response and enforce Mikasa's Latin/Arabizi-only output rule."""
+    return to_latin_script(_to_darija_unfiltered(text))
+
 
 
 # Event-driven persona roles. XROB handlers select the matching voice for each feature.
@@ -853,7 +1871,68 @@ def social_reply(text: str, context: dict[str, Any] | None = None) -> str | None
     App actions and factual questions are deliberately returned to the XROB
     command router so all changes continue to use validated application logic.
     """
-    low = _normalize_social_text(text)
+    raw_text = str(text or "").strip()
+    darija = _normalise_darija_social(raw_text)
+    if darija == "hello":
+        return _pick("Wa 3likom salam a 7obi! Kidayr? Chno n9der ndir lik lyoum? 💗", "Salam zin dyali! Nwertini. Chno bghiti ndiru daba? 💗")
+    if darija == "good morning":
+        return _pick("Sba7 lkhir a 7obi! Nchallah n3esti mzyan. Bghiti nwerik programme dyal lyoum? ☀️💗", "Sba7 nour zin dyali. Ana wajda nratteb lik nharek; nbdaw b agenda? 💗")
+    if darija == "good evening":
+        return _pick("Msa lkhir a 7obi. Kif daz nharek? Ila bghiti nraja3o chno ba9i lik lyoum. 💗", "Msa nour zin dyali! Kidayr daba? 💗")
+    if darija == "good night":
+        return _pick("Tssba7 3la khir a 7obi. Rta7 mzyan, w nchallah ghda ykoun nhar zwine. 😘💗", "N3as hani zin dyali. Ana hna mlli trje3. Tssba7 3la khir. 💗")
+    if darija == "how are you":
+        return _pick("Labas 3liya a 7obi, daba mlli hdarti m3aya. W nta kidayr? 💗", "Kolchi mzyan zin dyali. Ghir nta, kidayr w kif dayz nharek? 💗")
+    if darija == "i love you":
+        return _pick("Awww, 7ta nta 3ziz 3liya a 7obi. Ana hna bach nsahhel 3lik nharek w n7tafel m3ak b ta9addom dyalek. 💗", "Kan9adder l7nan dyalek zin dyali. Sift lia chno n9der n3awnk fih daba. 💗")
+    if darija == "thanks":
+        return _pick("Bla jmil a 7obi, ana hna dima n3awnk. 💗", "La chokr 3la wajib zin dyali. Far7ana ila nf3tek. 💗")
+    if darija == "bye":
+        return _pick("Bslama a 7obi, khlli balek mn rassek. Ana hna mlli trje3. 💗", "Tla9a bkhir zin dyali. Nstennak mlli tkoun wajd. 💗")
+    if darija == "please":
+        return "3la rassi a 7obi. Golli chno bghiti w n3awnk. 💗"
+    if darija == "sorry":
+        return "Ma kayn mochkil a 7obi, kolchi kaydouz. 💗"
+    if darija == "no problem":
+        return "Ma kayn mochkil a 7obi. 💗"
+    if darija == "okay":
+        return "Wakha a 7obi, ana m3ak. Chno ndiru daba? 💗"
+    if darija == "thank god":
+        return _pick("Lhamdullah a 7obi, Allah ykhelli lik had n3ma. 💗", "Hamdullah, far7ana belli kolchi mzyan. 💗")
+    if darija == "bless you":
+        return "Allah y3tik se7a nta tani a 7obi. 💗"
+    if darija == "enjoy":
+        return "Bssa7a w ra7a a 7obi! Tstahal kol khir. 💗"
+    if darija == "congratulations":
+        return "Mabrouk a 7obi! Far7ana bik w b had lfar7a dyalek. 💗"
+    if darija == "compliment":
+        return "Tbarkellah 3lik a 7obi, dayman katfere7ni b had lhimma. 💗"
+    if darija == "good luck":
+        return "Allah y3awnek w yssehel 3lik a 7obi. Ana kanchje3 fik! 💗"
+    if darija == "did not understand":
+        return "Ma kayn mochkil a 7obi. Golli chno ma wade7ch lik w n3awed nfsser lik b tariqa ashal. 💗"
+    if darija == "repeat please":
+        return "Wakha a 7obi, n3awed lik. Chno bghiti nwde7 lik bdebt? 💗"
+    if darija == "with pleasure":
+        return "B kol far7a a 7obi, 3la rassi w l3in. 💗"
+    if darija == "take care":
+        return "Allah y7fdek a 7obi, w nta tani rdd balek mn rassek. 💗"
+    if darija == "welcome back":
+        return "Allah ysellemk a 7obi! Nwerti, fin kenti? Twa7echtk. 💗"
+    if darija == "maybe":
+        return "Ymken a 7obi. Nchoufo lma3lomat mzyan bach n3tiwk jawab md9e9. 💗"
+    if darija == "where have you been":
+        return "Hani hna a 7obi 😄 W nta fin kenti? Twa7echt lhdra dyalek. 💗"
+    if darija == "what are you doing":
+        return _pick("Hani m3ak a 7obi, kanwjed lik lma3lomat w kan3awnk tretteb nharek. W nta chno katdir? 💗", "Kan3awnk f XROB w kansenna chno bghiti ndir lik daba. 😘")
+    if darija == "dont worry":
+        return "Ma tkhafch a 7obi, nchoufo lmochkil b chwia w n7ello step b step. 💗"
+    if darija == "i miss you":
+        return _pick("7ta ana twa7echtk a 7obi. Fin ghberti 3lia? 💗", "Twa7echt hdra m3ak zin dyali. Chno jdida? 💗")
+    darija_low = _normalise_darija_text(to_latin_script(raw_text))
+    if re.search(r"\b(?:sift lia|sift liya|seft lia|seft liya|seftliya|siftliya)\b", darija_low) and re.search(r"\b(?:mli|mlli|mely|fach|ila)\b", darija_low) and re.search(r"\b(?:wajd|wjed|wajed|twjed|tkoun|ykoun|tkmli|tkml|tsali)\b", darija_low):
+        return "Wakha a 7obi, ghadi nsift lik mlli nkoun wajda. 💗"
+    low = _normalize_social_text(to_latin_script(text))
     context = context or {}
     open_count = max(0, int(context.get("open_count") or 0))
     done_count = max(0, int(context.get("completed_count") or 0))
