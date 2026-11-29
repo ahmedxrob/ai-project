@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '1.4.0'
+APP_VERSION = '1.5.0'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -37,7 +37,7 @@ DATABASE_BACKUP_RETENTION = 14
 _MIKASA_REQUIRED_API = (
     'PERSONA_VERSION', 'TELEGRAM_PROFILE_DESCRIPTION', 'TELEGRAM_PROFILE_SHORT_DESCRIPTION',
     'start_message', 'unclear_message', 'morning_opening', 'morning_closing', 'playful_message',
-    'social_reply', 'command_prefix', 'help_intro', 'help_boundary', 'reminder_task',
+    'social_reply', 'normalize_darija_command', 'to_darija', 'command_prefix', 'help_intro', 'help_boundary', 'reminder_task',
     'reminder_routine', 'routine_moved_to_tomorrow', 'routine_already_tomorrow', 'event_countdown_reply', 'event_not_found_reply', 'reminder_bill', 'reminder_bill_early', 'reminder_cook',
     'meal_suggestion', 'meal_checkin', 'meal_confirmed', 'meal_unconfirmed', 'meal_undo_unavailable', 'meal_moved', 'task_created',
     'fallback_reply', 'unsupported_message', 'processing_error',
@@ -439,6 +439,73 @@ def init_db():
         c.execute("DELETE FROM telegram_state WHERE key IN ("
                   "'setting:mikasa_ai_enabled','setting:mikasa_ai_model',"
                   "'setting:mikasa_ai_timeout','setting:mikasa_cloud_data_enabled')")
+        # One-time Latin/Arabizi-only migration for Mikasa-owned response text.
+        # User messages, command phrases, app records and task titles are left untouched.
+        latin_script_migration = c.execute(
+            "SELECT 1 FROM app_migrations WHERE name='mikasa_latin_script_only_v1'"
+        ).fetchone()
+        if not latin_script_migration:
+            for table, id_column, text_column in (
+                ('mikasa_knowledge', 'id', 'reply'),
+                ('mikasa_learning_log', 'id', 'teaching_reply'),
+                ('mikasa_conversation_log', 'id', 'reply_text'),
+                ('mikasa_activity_log', 'id', 'response_text'),
+                ('telegram_inbox', 'update_id', 'reply'),
+            ):
+                if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                    saved = c.execute(f'SELECT {id_column},{text_column} FROM {table}').fetchall()
+                    for saved_row in saved:
+                        original = str(saved_row[text_column] or '')
+                        latin = mikasa_persona.to_latin_script(original)
+                        if latin != original:
+                            c.execute(f'UPDATE {table} SET {text_column}=? WHERE {id_column}=?', (latin, saved_row[id_column]))
+            custom_notes = c.execute("SELECT value FROM telegram_state WHERE key='setting:mikasa_custom_instructions'").fetchone()
+            if custom_notes:
+                latin_notes = mikasa_persona.to_latin_script(str(custom_notes['value'] or ''))
+                c.execute("UPDATE telegram_state SET value=? WHERE key='setting:mikasa_custom_instructions'", (latin_notes,))
+            c.execute("INSERT INTO app_migrations(name) VALUES('mikasa_latin_script_only_v1')")
+        # Normalize common delete-verb spelling variants in Mikasa-owned text to
+        # the user's preferred "7yd" form. User messages, phrases and record titles
+        # are intentionally untouched so they remain searchable exactly as entered.
+        arabizi_spelling_migration = c.execute(
+            "SELECT 1 FROM app_migrations WHERE name='mikasa_darija_arabizi_spelling_v1'"
+        ).fetchone()
+        if not arabizi_spelling_migration:
+            for table, id_column, text_column in (
+                ('mikasa_knowledge', 'id', 'reply'),
+                ('mikasa_learning_log', 'id', 'teaching_reply'),
+                ('mikasa_conversation_log', 'id', 'reply_text'),
+                ('mikasa_activity_log', 'id', 'response_text'),
+                ('telegram_inbox', 'update_id', 'reply'),
+            ):
+                if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                    saved = c.execute(f'SELECT {id_column},{text_column} FROM {table}').fetchall()
+                    for saved_row in saved:
+                        original = str(saved_row[text_column] or '')
+                        preferred = mikasa_persona.to_latin_script(original)
+                        if preferred != original:
+                            c.execute(f'UPDATE {table} SET {text_column}=? WHERE {id_column}=?', (preferred, saved_row[id_column]))
+            custom_notes = c.execute("SELECT value FROM telegram_state WHERE key='setting:mikasa_custom_instructions'").fetchone()
+            if custom_notes:
+                preferred_notes = mikasa_persona.to_latin_script(str(custom_notes['value'] or ''))
+                c.execute("UPDATE telegram_state SET value=? WHERE key='setting:mikasa_custom_instructions'", (preferred_notes,))
+            c.execute("INSERT INTO app_migrations(name) VALUES('mikasa_darija_arabizi_spelling_v1')")
+        darija_default_migration = c.execute(
+            "SELECT 1 FROM app_migrations WHERE name='mikasa_default_darija_latin_v1'"
+        ).fetchone()
+        if not darija_default_migration:
+            c.execute("INSERT INTO telegram_state(key,value) VALUES('setting:mikasa_language','darija') "
+                      "ON CONFLICT(key) DO UPDATE SET value='darija'")
+            c.execute("INSERT INTO app_migrations(name) VALUES('mikasa_default_darija_latin_v1')")
+        # Native-language lock: old installations may have saved English or French.
+        # Mikasa 8.0 is Darija-only; migrate that preference once without touching user data.
+        native_darija_migration = c.execute(
+            "SELECT 1 FROM app_migrations WHERE name='mikasa_native_darija_lock_v1'"
+        ).fetchone()
+        if not native_darija_migration:
+            c.execute("INSERT INTO telegram_state(key,value) VALUES('setting:mikasa_language','darija') "
+                      "ON CONFLICT(key) DO UPDATE SET value='darija'")
+            c.execute("INSERT INTO app_migrations(name) VALUES('mikasa_native_darija_lock_v1')")
         # Preserve task completion dates going forward. Older databases keep their
         # existing status values; we do not guess when historic tasks were done.
         task_columns = {r['name'] for r in c.execute('PRAGMA table_info(tasks)').fetchall()}
@@ -1117,6 +1184,15 @@ MIKASA_ATTACHMENT_CAPABILITIES = [
 
 
 def _normalize_mikasa_learning_text(value: str) -> str:
+    # Canonicalise Arabic-script and Latin/Arabizi spellings to the same key.
+    # Original incoming text is stored separately and never rewritten.
+    text = mikasa_persona.to_latin_script(unicodedata.normalize('NFKC', str(value or '')))
+    text = re.sub(r'\s+', ' ', text.strip().casefold())
+    return text.strip(' .!?؛،')[:MIKASA_LEARNING_MAX_TEXT]
+
+
+def _normalize_mikasa_learning_text_legacy(value: str) -> str:
+    """Pre-canonicalization normalizer used only to read existing saved phrases safely."""
     text = unicodedata.normalize('NFKC', str(value or ''))
     text = re.sub(r'\s+', ' ', text.strip().casefold())
     return text.strip(' .!?؛،')[:MIKASA_LEARNING_MAX_TEXT]
@@ -1134,17 +1210,28 @@ def _record_mikasa_unhandled_message(raw: str) -> int | None:
     if len(normalized) < 2:
         return None
     fingerprint = hashlib.sha256(normalized.encode('utf-8')).hexdigest()
+    legacy_normalized = _normalize_mikasa_learning_text_legacy(sample)
     with connect() as c:
-        c.execute('''
-            INSERT INTO mikasa_learning_log(fingerprint,sample_text,normalized_text)
-            VALUES(?,?,?)
-            ON CONFLICT(fingerprint) DO UPDATE SET
-                occurrences=MIN(mikasa_learning_log.occurrences+1,999999),
-                last_seen_at=CURRENT_TIMESTAMP,
-                sample_text=CASE WHEN length(excluded.sample_text)>length(mikasa_learning_log.sample_text)
-                                 THEN excluded.sample_text ELSE mikasa_learning_log.sample_text END
-        ''', (fingerprint, sample, normalized))
-        row = c.execute('SELECT id FROM mikasa_learning_log WHERE fingerprint=?', (fingerprint,)).fetchone()
+        existing = c.execute('SELECT id FROM mikasa_learning_log WHERE normalized_text IN (?,?) ORDER BY id DESC LIMIT 1',
+                             (normalized, legacy_normalized)).fetchone()
+        if existing:
+            c.execute("""UPDATE mikasa_learning_log
+                         SET normalized_text=?,occurrences=MIN(occurrences+1,999999),
+                             last_seen_at=CURRENT_TIMESTAMP,
+                             sample_text=CASE WHEN length(?)>length(sample_text) THEN ? ELSE sample_text END
+                         WHERE id=?""", (normalized, sample, sample, existing['id']))
+        else:
+            c.execute("""
+                INSERT INTO mikasa_learning_log(fingerprint,sample_text,normalized_text)
+                VALUES(?,?,?)
+                ON CONFLICT(fingerprint) DO UPDATE SET
+                    occurrences=MIN(mikasa_learning_log.occurrences+1,999999),
+                    last_seen_at=CURRENT_TIMESTAMP,
+                    sample_text=CASE WHEN length(excluded.sample_text)>length(mikasa_learning_log.sample_text)
+                                     THEN excluded.sample_text ELSE mikasa_learning_log.sample_text END
+            """, (fingerprint, sample, normalized))
+        row = c.execute('SELECT id FROM mikasa_learning_log WHERE normalized_text IN (?,?) ORDER BY id DESC LIMIT 1',
+                        (normalized, legacy_normalized)).fetchone()
         # Keep the inbox bounded. Taught phrases are never purged automatically.
         c.execute('''DELETE FROM mikasa_learning_log
                      WHERE status IN ('new','ignored') AND id NOT IN (
@@ -1157,12 +1244,19 @@ def _record_mikasa_unhandled_message(raw: str) -> int | None:
 def _mikasa_learned_reply(raw: str) -> str | None:
     # Use a taught exact phrase only after the command engine gets first refusal.
     normalized = _normalize_mikasa_learning_text(raw)
+    legacy = _normalize_mikasa_learning_text_legacy(raw)
     if len(normalized) < 2:
         return None
-    row = one('''SELECT teaching_reply FROM mikasa_learning_log
-                 WHERE status='learned' AND normalized_text=? AND teaching_reply<>''
-                 ORDER BY updated_at DESC,id DESC LIMIT 1''', (normalized,))
-    return str(row['teaching_reply']).strip() if row and str(row['teaching_reply']).strip() else None
+    row = one("""SELECT teaching_reply FROM mikasa_learning_log
+                 WHERE status='learned' AND normalized_text IN (?,?) AND teaching_reply<>''
+                 ORDER BY updated_at DESC,id DESC LIMIT 1""", (normalized, legacy))
+    if not row:
+        # Cross-script fallback for phrases taught before the Latin-only update.
+        for candidate in rows("SELECT sample_text,teaching_reply FROM mikasa_learning_log WHERE status='learned' AND teaching_reply<>'' ORDER BY updated_at DESC,id DESC LIMIT 500"):
+            if _normalize_mikasa_learning_text(candidate.get('sample_text') or '') == normalized:
+                row = candidate
+                break
+    return mikasa_persona.to_latin_script(str(row['teaching_reply']).strip()) if row and str(row['teaching_reply']).strip() else None
 
 
 def _mikasa_learning_counts() -> dict[str, int]:
@@ -1202,6 +1296,8 @@ def list_mikasa_learning(status: str = 'open', limit: int = Query(100, ge=1, le=
                      FROM mikasa_learning_log WHERE {where}
                      ORDER BY CASE status WHEN 'new' THEN 0 WHEN 'learned' THEN 1 ELSE 2 END,
                               last_seen_at DESC,id DESC LIMIT ?''', (*params, limit))
+    for item in items:
+        item['teaching_reply'] = mikasa_persona.to_latin_script(item.get('teaching_reply') or '')
     counts = _mikasa_learning_counts()
     return {'items': items, 'counts': counts, 'total': sum(counts.values()), 'capture_enabled': _telegram_setting_get('mikasa_learning_enabled', '1') == '1'}
 
@@ -1299,7 +1395,7 @@ def export_mikasa_coverage_report():
     ])
     return PlainTextResponse(
         '\n'.join(lines).rstrip() + '\n',
-        headers={'Content-Disposition': 'attachment; filename="mikasa-message-coverage-v1.4.0.txt"'},
+        headers={'Content-Disposition': 'attachment; filename="mikasa-message-coverage-v1.5.0.txt"'},
     )
 
 
@@ -1312,7 +1408,7 @@ def update_mikasa_learning(item_id: int, payload: Payload):
     status = str(data.get('status', current['status']) or current['status']).strip().lower()
     if status not in ('new', 'learned', 'ignored'):
         raise HTTPException(400, 'Status must be new, learned or ignored.')
-    reply = str(data.get('teaching_reply', current['teaching_reply']) or '').strip()
+    reply = mikasa_persona.to_latin_script(str(data.get('teaching_reply', current['teaching_reply']) or '').strip())
     note = str(data.get('intent_note', current['intent_note']) or '').strip()
     if len(reply) > 1200:
         raise HTTPException(400, 'Mikasa’s learned reply must be 1,200 characters or fewer.')
@@ -1355,11 +1451,14 @@ MIKASA_LOCAL_DEFAULTS = {
 def get_mikasa_brain_settings() -> dict[str, Any]:
     """Backward-compatible settings shape; all intelligence is deterministic and local."""
     values = {key: _telegram_setting_get(key, default) for key, default in MIKASA_LOCAL_DEFAULTS.items()}
+    # Persist the native language lock as well, so older UI clients cannot switch Mikasa back.
+    if values.get('mikasa_language') != 'darija':
+        _telegram_setting_set('mikasa_language', 'darija')
     return {
         'runtime': 'deterministic_local',
-        'language': values['mikasa_language'],
+        'language': 'darija',
         'tone': values['mikasa_tone'],
-        'custom_instructions': values['mikasa_custom_instructions'],
+        'custom_instructions': mikasa_persona.to_latin_script(values['mikasa_custom_instructions']),
         'activity_logging_enabled': values['mikasa_activity_logging_enabled'] == '1',
         'learning_enabled': _telegram_setting_get('mikasa_learning_enabled', '1') == '1',
     }
@@ -1381,10 +1480,8 @@ def save_mikasa_brain_settings(payload: Payload):
     data = payload.data
     updates: dict[str, str] = {}
     if 'language' in data:
-        language = str(data['language'] or '').strip().lower()
-        if language not in ('darija', 'english', 'french'):
-            raise HTTPException(400, 'Language must be darija, english or french.')
-        updates['mikasa_language'] = language
+        # Backward-compatible endpoint: accept old clients but keep Darija native.
+        updates['mikasa_language'] = 'darija'
     if 'tone' in data:
         tone = str(data['tone'] or '').strip().lower()
         if tone not in ('warm', 'balanced', 'direct'):
@@ -1394,7 +1491,7 @@ def save_mikasa_brain_settings(payload: Payload):
         instructions = str(data['custom_instructions'] or '').strip()
         if len(instructions) > 1800:
             raise HTTPException(400, 'Training notes must be 1,800 characters or fewer.')
-        updates['mikasa_custom_instructions'] = instructions
+        updates['mikasa_custom_instructions'] = mikasa_persona.to_latin_script(instructions)
     for field, setting_key in (
         ('activity_logging_enabled', 'mikasa_activity_logging_enabled'),
         ('learning_enabled', 'mikasa_learning_enabled'),
@@ -1409,11 +1506,13 @@ def save_mikasa_brain_settings(payload: Payload):
 
 
 async def _mikasa_localize_for_delivery(message: str) -> str:
-    """No external translation: return the locally generated persona text unchanged."""
+    """Apply local Darija wording, then enforce Latin/Arabizi-only assistant output."""
     text = str(message or '').strip()
     if text.startswith(MIKASA_LOCALIZED_PREFIX):
-        return text[len(MIKASA_LOCALIZED_PREFIX):].strip()
-    return text
+        text = text[len(MIKASA_LOCALIZED_PREFIX):].strip()
+    # Darija is Mikasa's only response language, regardless of old saved preferences.
+    text = mikasa_persona.to_darija(text)
+    return mikasa_persona.to_latin_script(text)
 
 
 def _normalize_mikasa_knowledge_phrase(value: str) -> str:
@@ -1422,15 +1521,25 @@ def _normalize_mikasa_knowledge_phrase(value: str) -> str:
 
 def _mikasa_custom_knowledge_reply(raw: str) -> str | None:
     normalized = _normalize_mikasa_knowledge_phrase(raw)
+    legacy = _normalize_mikasa_learning_text_legacy(raw)
     if len(normalized) < 2:
         return None
-    item = one('SELECT reply FROM mikasa_knowledge WHERE normalized_phrase=? AND enabled=1', (normalized,))
-    return str(item['reply']).strip() if item and str(item.get('reply') or '').strip() else None
+    item = one('SELECT reply FROM mikasa_knowledge WHERE normalized_phrase IN (?,?) AND enabled=1 ORDER BY id DESC LIMIT 1', (normalized, legacy))
+    if not item:
+        # Old rows may still have an Arabic-script normalized_phrase. Compare
+        # their original trigger phrase in canonical Arabizi without rewriting it.
+        for candidate in rows('SELECT phrase,reply FROM mikasa_knowledge WHERE enabled=1 ORDER BY id DESC LIMIT 1000'):
+            if _normalize_mikasa_knowledge_phrase(candidate.get('phrase') or '') == normalized:
+                item = candidate
+                break
+    return mikasa_persona.to_latin_script(str(item['reply']).strip()) if item and str(item.get('reply') or '').strip() else None
 
 
 @app.get('/api/mikasa/knowledge')
 def list_mikasa_knowledge(limit: int = Query(300, ge=1, le=1000)):
     items = rows('SELECT id,phrase,normalized_phrase,reply,locale,category,enabled,notes,created_at,updated_at FROM mikasa_knowledge ORDER BY category,phrase COLLATE NOCASE LIMIT ?', (limit,))
+    for item in items:
+        item['reply'] = mikasa_persona.to_latin_script(item.get('reply') or '')
     return {'items': items, 'total': len(items)}
 
 
@@ -1438,7 +1547,7 @@ def list_mikasa_knowledge(limit: int = Query(300, ge=1, le=1000)):
 def create_mikasa_knowledge(payload: Payload):
     data = payload.data
     phrase = str(data.get('phrase') or '').strip()
-    reply = str(data.get('reply') or '').strip()
+    reply = mikasa_persona.to_latin_script(str(data.get('reply') or '').strip())
     normalized = _normalize_mikasa_knowledge_phrase(phrase)
     if not normalized:
         raise HTTPException(400, 'Add a phrase that Mikasa should recognise.')
@@ -1471,7 +1580,7 @@ def update_mikasa_knowledge(item_id: int, payload: Payload):
         raise HTTPException(404, 'Knowledge entry not found.')
     data = payload.data
     phrase = str(data.get('phrase', current['phrase']) or '').strip()
-    reply = str(data.get('reply', current['reply']) or '').strip()
+    reply = mikasa_persona.to_latin_script(str(data.get('reply', current['reply']) or '').strip())
     normalized = _normalize_mikasa_knowledge_phrase(phrase)
     locale = str(data.get('locale', current['locale']) or current['locale']).lower()
     category = str(data.get('category', current['category']) or current['category']).strip()[:60]
@@ -1588,7 +1697,7 @@ def _record_mikasa_activity(
             ''', (
                 str(source or 'telegram')[:20], str(event_type or 'conversation')[:24],
                 str(intent or '')[:80], str(operation or '')[:80], str(outcome or 'processed')[:32],
-                str(user_text or '')[:1200], str(response_text or '')[:4000],
+                str(user_text or '')[:1200], mikasa_persona.to_latin_script(str(response_text or ''))[:4000],
                 str(error_type or '')[:120], str(getattr(mikasa_persona, 'PERSONA_VERSION', 'unknown'))[:40],
             ))
             c.execute('''DELETE FROM mikasa_activity_log WHERE id NOT IN (
@@ -1619,7 +1728,7 @@ def export_mikasa_activity_log():
             f'Source: {item.get("source")} · Intent: {item.get("intent")} · Operation: {item.get("operation")}',
             f'Persona: {item.get("persona_version")}',
             'User: ' + str(item.get('user_text') or '').replace('\n', '\n  '),
-            'Mikasa: ' + str(item.get('response_text') or '').replace('\n', '\n  '),
+            'Mikasa: ' + mikasa_persona.to_latin_script(str(item.get('response_text') or '')).replace('\n', '\n  '),
             ('Error type: ' + str(item.get('error_type'))) if item.get('error_type') else '',
             '',
         ])
@@ -1652,6 +1761,8 @@ def list_mikasa_activity(
     total = int(one(f'SELECT COUNT(*) AS n FROM mikasa_activity_log{where}', tuple(params))['n'])
     items = rows(f'''SELECT id,source,event_type,intent,operation,outcome,user_text,response_text,error_type,persona_version,created_at
                      FROM mikasa_activity_log{where} ORDER BY id DESC LIMIT ? OFFSET ?''', (*params, limit, offset))
+    for item in items:
+        item['response_text'] = mikasa_persona.to_latin_script(item.get('response_text') or '')
     counts = {kind: int(one('SELECT COUNT(*) AS n FROM mikasa_activity_log WHERE event_type=?', (kind,))['n'])
               for kind in ('action', 'command', 'conversation', 'missed', 'error')}
     return {'items': items, 'total': total, 'counts': counts, 'limit': limit, 'offset': offset,
@@ -1678,7 +1789,10 @@ def clear_mikasa_activity(payload: Payload):
 
 @app.get('/api/mikasa/conversations')
 def list_mikasa_conversations(limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0, le=1000)):
-    return rows('SELECT id,source,user_text,reply_text,intent,created_at FROM mikasa_conversation_log ORDER BY id DESC LIMIT ? OFFSET ?', (limit, offset))
+    items = rows('SELECT id,source,user_text,reply_text,intent,created_at FROM mikasa_conversation_log ORDER BY id DESC LIMIT ? OFFSET ?', (limit, offset))
+    for item in items:
+        item['reply_text'] = mikasa_persona.to_latin_script(item.get('reply_text') or '')
+    return items
 
 
 @app.delete('/api/mikasa/conversations/{item_id}')
@@ -1694,9 +1808,12 @@ def _record_mikasa_conversation(source: str, user_text: str, reply_text: str, in
     try:
         with connect() as c:
             c.execute('INSERT INTO mikasa_conversation_log(source,user_text,reply_text,intent) VALUES(?,?,?,?)',
-                      (str(source or 'telegram')[:20], str(user_text or '')[:1200], str(reply_text or '')[:4000], str(intent or '')[:80]))
+                      (str(source or 'telegram')[:20], str(user_text or '')[:1200], mikasa_persona.to_latin_script(str(reply_text or ''))[:4000], str(intent or '')[:80]))
             c.execute('DELETE FROM mikasa_conversation_log WHERE id NOT IN (SELECT id FROM mikasa_conversation_log ORDER BY id DESC LIMIT 1000)')
-        event_type, operation = _mikasa_activity_operation(user_text, intent)
+        # Classify the operation using the same normalisation as execution,
+        # while storing the user's exact original words in the journal.
+        normalized_text = mikasa_persona.normalize_darija_command(user_text)
+        event_type, operation = _mikasa_activity_operation(normalized_text, intent)
         outcome = _mikasa_activity_outcome(intent, reply_text)
         _record_mikasa_activity(source, event_type, intent, operation, outcome, user_text, reply_text)
     except Exception as exc:
@@ -3991,7 +4108,7 @@ async def _send_telegram_text(client, message: str, *, chat_id: str | None = Non
     language = get_mikasa_brain_settings()['language']
     payload = {
         'chat_id': chat_id or ALLOWED_CHAT,
-        'text': localized if language != 'english' else mikasa_persona.ensure_voice(localized, context=context),
+        'text': mikasa_persona.to_latin_script(localized if language != 'english' else mikasa_persona.ensure_voice(localized, context=context)),
         'disable_web_page_preview': True,
     }
     if reply_markup is not None:
@@ -5514,8 +5631,9 @@ def _is_tomorrow_agenda_request(low: str) -> bool:
 
 
 async def _telegram_command_core(text: str) -> str:
-    """Rules-based Telegram actions; the persona layer never changes these operations."""
-    raw = text.strip()
+    """Rules-based Telegram actions; Darija is normalised into existing validated commands."""
+    incoming = str(text or '').strip()
+    raw = mikasa_persona.normalize_darija_command(incoming)
     low = _normalize_telegram_command_text(raw)
     low = re.sub(r'(?m)^(\/[a-z0-9_]+)@[a-z0-9_]+', r'\1', low)
     today = date.today()
@@ -6212,110 +6330,54 @@ async def _telegram_command_core(text: str) -> str:
 
 
 def _telegram_capabilities_message() -> str:
-    """Describe only actions the current Telegram implementation really supports."""
+    """A short, Darija-first command menu focused on everyday actions."""
     return (
-        'Mikasa — your XROB assistant.\n' +
-        mikasa_persona.help_intro() + '\n\n' +
-        'For a guided tour with live examples and a snapshot of your records, send /tour. To ask me to choose a different profile picture, send /photo.\n\n' +
-        '📅 YOUR DAY\n'
-        '• /today — tasks, routines, events, workouts, meals, bill and document alerts, and completed activity.\n'
-        '• /tomorrow — tomorrow’s agenda; /status — app progress, latest fitness records, meal stock and bills.\n'
-        '• /tasks, /bills, /routines, /documents, /agenda — see your saved lists and expiry dates.\n'
-        '• Ask naturally: what are my tasks, what do I owe, what is left today, or what did I finish today.\n'
-        '• task Study tomorrow at 18:00 — add a task; task done Study — finish it.\n'
-        '• /event Dentist|25/11/26 10:00 or add event Dentist|25/11/26 10:00 — add an appointment.\n'
-        '• Add records: add routine Stretching every 2 days at 08:00; add bill Internet|299|30/11/26|monthly; add document Passport|31/12/27; log workout Upper body; add workout plan Monday|Upper body.\n'
-        '• Edit saved records with explicit fields: edit task Study | due_date=tomorrow,priority=high. Fields must use the names shown by XROB.\n'
-        '• Edit/delete supported records: tasks, events, routines, bills, documents, recipes, shopping items, workouts, workout plans, weights and treadmill logs. Delete always asks YES/NO.\n'
-        '• done Shower or shower done — complete a routine; paid Electricity — mark a bill paid.\n'
-        '• Use the Tomorrow button on a routine to move its next due date to tomorrow.\n\n'
-        '🍽️ MEALS & SHOPPING\n'
-        '• /meals, /choosemeal, /mealplan — view or choose plates.\n'
-        '• YES / NO — confirm eating or safely move the pending meal plan.\n'
-        '• /addrecipe, /stock, /homemeals, /outsidemeals, /deletemeal — manage meals and Home stock.\n'
-        '• /shopping, /additem, add shopping item tomatoes, bought tomatoes — manage shopping.\n\n'
-        '🖼️ MIKASA PHOTO GALLERY\n'
-        '• Upload JPG/JPEG pictures in XROB Settings → Mikasa Telegram photos. If automatic rotation is enabled, I choose a different gallery photo on your selected schedule and send you a preview asking what you think.\n'
-        '• /photo — ask me to choose another uploaded picture now.\n\n'
-        '💪 YOUR WELLBEING\n'
-        '• Send 82.4 or weight 82.4 20/11/26 — record weight.\n'
-        '• Send 30 or treadmill 30 yesterday — record treadmill minutes (5 km/h, 0% incline estimates).\n'
-        '• /fitness, /fitnessweek — review recent fitness records.\n\n' +
-        mikasa_persona.help_boundary() + '\n\n' +
-        'Send /cancel to stop a guided entry.'
+        "Mikasa 💗 · Hadi lcommands lmohemmin f XROB. Kteb b Darija kif ma katkteb m3a s7abek.\n\n"
+        "📅 NHARK\n"
+        "• /today — chno 3ndi lyoum?\n"
+        "• /tomorrow — chno 3ndi ghda?\n"
+        "• /tasks — warini lmaham dyali.\n"
+        "• chno khasni ndir daba? — nretteb lik chno khas ytdar daba.\n\n"
+        "⚖️ POIDS W SPORT\n"
+        "• wach lpoids dyali tla3 wla hbat? — nqaren akher l9yassat.\n"
+        "• 3tini kholasa dyal tta9addom dyali — nwarik tta9addom dyalek.\n"
+        "• /fitness w /fitnessweek — poids, tapis w sport.\n"
+        "• weight 88.2 — sajjel poids; treadmill 30 — sajjel 30 d9i9a.\n\n"
+        "✅ MAHAM W ROUTINES\n"
+        "• zid task nqra cours — zid task jdida.\n"
+        "• kmlt task Study — kml task.\n"
+        "• kmlt shower — kml routine.\n"
+        "• 7yd lia task Study — talab l7edaf, w ghadi ntsennak t2kked YES/NO.\n\n"
+        "🍽 LMAKLA W CHRI\n"
+        "• /meals — chof meal plan.\n"
+        "• /shopping — chof liste dyal chri.\n"
+        "• zid shopping item tomatoes — zid chi 7aja f liste.\n\n"
+        "Ila ma fhemtch chi jomla, ghadi n7fedha f Learning bach t3ellemni chno kat9sed. /cancel kay7bes ay guided step. 💗"
     )
 
 
 
 def _telegram_feature_tour_message() -> str:
-    """Show verified XROB actions and a live read-only snapshot; perform no mutations."""
+    """Give a short Darija guide; examples are read-only until the user asks."""
     context = _mikasa_app_status_context()
     agenda = context.get('agenda_items') or []
-    completed = [item for item in agenda if item.get('status') == 'completed']
-    open_items = [item for item in agenda if item.get('status') in {'overdue', 'due', 'pending'}]
-    scheduled = [item for item in agenda if item.get('status') in {'scheduled', 'upcoming'}]
-    lines = [
-        mikasa_persona.help_intro(),
-        '',
-        'Here is a guided tour of what I can actually manage inside XROB. These are examples only; I have not changed anything.',
-        '',
-        '📅 YOUR DAY & PLANNER',
-        '• /today · /tomorrow · /agenda · /status — review your day, upcoming events and overall progress.',
-        '• /tasks · /routines · /bills · /documents — inspect each saved list directly.',
-        '• task Revise biology tomorrow at 18:00 — create a task; task done Revise biology — complete it.',
-        '• add event Dentist|25/11/26 10:00 — add an appointment.',
-        '',
-        '🔁 ROUTINES & HABITS',
-        '• done Shower or shower done — complete a routine; use Tomorrow in the Routines page to reschedule one.',
-        '• add routine Stretching every 2 days at 08:00 — create a repeating routine.',
-        '',
-        '💳 BILLS & DOCUMENTS',
-        '• add bill Internet|299|30/11/26|monthly — save a recurring bill.',
-        '• paid Electricity — mark its XROB record as paid; I never transfer money or make the payment.',
-        '• add document Passport|31/12/27 — track an expiry date and reminders.',
-        '',
-        '🍽 MEALS & SHOPPING',
-        '• /meals · /mealplan · /choosemeal · /homemeals · /outsidemeals — inspect and choose meals.',
-        '• YES / NO · /undo_eaten — confirm a meal, move a pending plan or undo an accidental confirmation.',
-        '• /addrecipe · /stock · /shopping · /additem · add shopping item tomatoes · bought tomatoes — manage recipes, plates and shopping.',
-        '',
-        '💪 FITNESS & PROGRESS',
-        '• weight 82.4 · treadmill 30 · log workout Upper body · add workout plan Monday|Upper body — save fitness entries and a weekly plan.',
-        '• /fitness · /fitnessweek — review your recorded weight, treadmill and workouts.',
-        "• Ask “did I do well today?” for a kind recap based on today's recorded wins and unfinished items.",
-        '',
-        '🛠 SAVED-RECORD MANAGEMENT',
-        '• edit task Revise biology | due_date=tomorrow,priority=high — update a supported record through XROB validation.',
-        '• delete task Revise biology — I show the exact item and wait for YES or NO before removing it.',
-        '• Supported record types include tasks, events, routines, bills, documents, recipes, shopping items, workouts, workout plans, weights and treadmill logs.',
-        '',
-        '🧠 APP KNOWLEDGE & LEARNING',
-        'Ask me how meal scheduling works, where local data and backups are stored, what is due, what your records show, or how to use a feature.',
-        'Ask “what do you know about me?” for a snapshot based only on your saved XROB records. Unrecognised text can be reviewed in the dashboard missed-message log when that setting is enabled.',
-        '',
-        f"LIVE SNAPSHOT · {len(completed)} tracked win(s) · {len(open_items)} open item(s) · {len(scheduled)} scheduled item(s)",
-    ]
-    for item in completed[:3]:
-        lines.append('• Completed today · ' + mikasa_persona.agenda_item_line(item))
-    for item in open_items[:8]:
-        lines.append('• Still open · ' + mikasa_persona.agenda_item_line(item))
-    for item in scheduled[:2]:
-        lines.append('• Scheduled · ' + mikasa_persona.agenda_item_line(item))
-    if context.get('today_meal') and context['today_meal'].get('recipe_name'):
-        meal = context['today_meal']
-        lines.append(f"Today's plate · {meal['recipe_name']} · {meal.get('status', 'planned')}")
-    if context.get('latest_weight') and context['latest_weight'].get('kg') is not None:
-        weight = context['latest_weight']
-        lines.append(f"Latest weight on record · {float(weight['kg']):g} kg · {weight.get('date', 'date not set')}")
-    if context.get('recent_treadmill') and context['recent_treadmill'].get('duration_min') is not None:
-        treadmill = context['recent_treadmill']
-        lines.append(f"Latest treadmill entry · {float(treadmill['duration_min']):g} min · {treadmill.get('date', 'date not set')}")
-    lines.extend([
-        '',
-        'I can manage the XROB functions above, but I cannot make payments, change Home Assistant settings, access unconnected accounts or operate features the app does not expose.',
-        'Choose any example and send it as a message, love. I will check the details before changing your records. 💗',
-    ])
-    return '\n'.join(lines)
+    done = sum(1 for item in agenda if item.get('status') == 'completed')
+    open_items = sum(1 for item in agenda if item.get('status') in {'overdue', 'due', 'pending'})
+    weight = context.get('latest_weight') or {}
+    weight_line = (
+        f"Akher poids: {float(weight['kg']):.2f} kg · {weight.get('date') or 'date ma msajlach'}"
+        if weight.get('kg') is not None else "Mazal ma kayn 7tta poids msajel."
+    )
+    return (
+        "Hadi dawra sghira f XROB a 7obi 💗\n\n"
+        "📅 Nharek: /today · /tomorrow · /tasks\n"
+        "⚖️ Sport: /fitness · /fitnessweek · weight 88.2 · treadmill 30\n"
+        "✅ Lmaham: zid task Study · task Study tomorrow at 18:00 · kmlt task Study · 7yd lia task Study\n"
+        "🔁 Routines: kmlt shower\n"
+        "🍽 Lmakla: /meals · /shopping · zid shopping item tomatoes\n\n"
+        f"Lyoum: {open_items} ba9yin w {done} tsalaw.\n{weight_line}\n\n"
+        "Ila bghiti n3tik chi kholasa, kteb: 3tini kholasa dyal tta9addom dyali."
+    )
 
 
 
@@ -6368,7 +6430,7 @@ def _mikasa_app_status_focus(raw: str) -> str | None:
     focus_aliases['fitness'] = {
         'fitness', 'my fitness', 'show me fitness', 'show my fitness', 'fitness status',
         'fitness progress', 'show my fitness progress', 'how is my fitness',
-        'how is my workout progress', 'workout progress', 'my fitness records',
+        'how is my workout progress', 'workout progress', 'my fitness records', 'show me fitness', 'fitness check',
     }
     for focus, aliases in focus_aliases.items():
         if low in aliases:
@@ -6382,8 +6444,9 @@ def _is_mikasa_status_request(raw: str) -> bool:
         '/status', 'status', 'app status', 'xrob status', 'my progress', 'progress',
         'how am i doing', 'how am i doing today', 'give me my status',
         'show my progress', 'show me my progress', 'app overview', 'my app overview',
-        'how am i doing with everything', 'how are things going', 'give me an overview',
+        'how am i doing with everything', 'how are things going', 'give me an overview', 'my progress', 'show my progress', 'progress summary',
         'show me my app status', 'how are my meals', 'meal stock', 'how much food do i have',
+        'my progress', 'progress summary', 'show my progress',
     }
     return low in aliases
 
@@ -6431,12 +6494,12 @@ def _is_mikasa_daily_review_request(raw: str) -> bool:
     ))
 
 def _mikasa_weight_progress_reply(raw: str) -> str | None:
-    """Answer weight trend questions strictly from saved XROB weigh-ins."""
-    low = _normalize_telegram_command_text(raw)
-    # Keep numeric logging commands in the normal command handler.
+    """Answer weight trend questions in Darija using only saved XROB weigh-ins."""
+    normalized = mikasa_persona.normalize_darija_command(raw)
+    low = _normalize_telegram_command_text(normalized)
     if re.match(r'^(?:/)?(?:log\s+)?weight\s+\d', low):
         return None
-    has_weight = bool(re.search(r'\b(?:weight|weigh|weighing|kg|kilo|kilos)\b', low))
+    has_weight = bool(re.search(r'\b(?:weight|weigh|weighing|kg|kilo|kilos|poids)\b', low))
     direct_alias = low in {
         'how much do i weigh', 'what do i weigh', 'what is my weight',
         'what is my current weight', 'current weight', 'my weight',
@@ -6459,51 +6522,66 @@ def _mikasa_weight_progress_reply(raw: str) -> str | None:
     latest = progress.get('latest')
     if not latest:
         return (
-            "I checked your XROB weight records, love, and there isn't a weigh-in saved yet. "
-            "Send `weight 89.5` or add a weight in Fitness, and I'll start tracking the changes. 🤍"
+            "Chft les pesées dyalek f XROB a 7obi, mazal ma kayn 7tta poids msajel. "
+            "Sjel poids dyalek mn Fitness w ghadi nbda ntbe3 m3ak ttaghyirat. 🤍"
         )
 
     current = f"{float(latest['kg']):.2f} kg ({_telegram_date_label(latest['date'])})"
     previous = progress.get('previous')
     if not previous:
         return (
-            f"Your latest recorded weight is {current}, 7obi. I only have one weigh-in so far, "
-            "so I can't honestly say whether it has increased or decreased yet. Add another entry "
-            "on a different day and I'll compare them. 💗"
+            f"Akher poids msajel 3ndek howa {current} a 7obi. 3ndi ghir mesure wa7da daba, "
+            "donc mazal ma n9drch n7kem wach tla3 wla hbat. Sjel mesure khra f nhar akhor "
+            "w ghadi nqarenhom lik. 💗"
         )
 
     change = float(progress['change_kg'] or 0)
     amount = f"{abs(change):.2f} kg"
     previous_label = f"{float(previous['kg']):.2f} kg ({_telegram_date_label(previous['date'])})"
     days = int(progress.get('days_between') or 0)
-    interval = f" over {days} day{'s' if days != 1 else ''}" if days > 0 else ''
+    interval = f" f {days} nhar" if days > 0 else ''
     if progress['direction'] == 'increased':
-        comparison = f"Your weight has increased by {amount}{interval} since your previous weigh-in ({previous_label})."
+        comparison = f"Poids dyalek tla3 b {amount}{interval} 3la l9yas li fat ({previous_label})."
     elif progress['direction'] == 'decreased':
-        comparison = f"Your weight has decreased by {amount}{interval} since your previous weigh-in ({previous_label})."
+        comparison = f"Poids dyalek hbat b {amount}{interval} 3la l9yas li fat ({previous_label})."
     else:
-        comparison = f"Your weight is unchanged compared with your previous weigh-in ({previous_label})."
+        comparison = f"Poids dyalek b9a kif kif m3a l9yas li fat ({previous_label})."
+    overall = ''
     if progress.get('all_time_change_kg') is not None:
         all_time = float(progress['all_time_change_kg'])
-        overall = f" Since your first saved weigh-in, you're {abs(all_time):.2f} kg {'higher' if all_time > 0.01 else 'lower' if all_time < -0.01 else 'at the same weight'}."
-    else:
-        overall = ''
-    return f"I checked your saved records, love.\n\n• Latest: {current}\n• {comparison}{overall}\n\nThat's based only on your recorded weigh-ins, not an estimate. 💗"
+        if all_time > 0.01:
+            overall = f" Men awal poids msajel, tzad b {all_time:.2f} kg."
+        elif all_time < -0.01:
+            overall = f" Men awal poids msajel, n9es b {abs(all_time):.2f} kg."
+        else:
+            overall = " Men awal poids msajel, poids dyalek b9a kif kif."
+    return (
+        f"Hadi hiya lkhlaṣa dyal poids dyalek a 7obi:\n\n"
+        f"• Akher mesure: {current}\n• {comparison}{overall}\n\n"
+        "Had l7sab mabni ghir 3la les pesées li msajlin f XROB, machi ta9dir. 💗"
+    )
 
 
 def _telegram_social_reply(raw: str) -> str | None:
-    """Route social messages and app-aware questions without guessing facts."""
-    low = re.sub(r'\s+', ' ', str(raw or '').strip().lower()).rstrip('.!?')
+    """Route Darija/English social messages and app-aware questions without guessing facts."""
+    normalized = mikasa_persona.normalize_darija_command(raw)
+    low = re.sub(r'\s+', ' ', str(normalized or '').strip().lower()).rstrip('.!?')
+    if normalized != raw and low in {'today', 'tomorrow', 'tasks', 'bills', 'routines', 'shopping', 'meals', 'fitness', 'what is left today'}:
+        return None
     weight_reply = _mikasa_weight_progress_reply(raw)
     if weight_reply is not None:
         return weight_reply
+    if low in {'how do you work', 'how do you function', 'kifach katkhdmi', 'kif katkhdmi'}:
+        return ('Ana Mikasa, assistant locale f XROB. Kanfhem lcommands w ljomal li t3ellmt, '
+                'kanqra ghir les records li msajlin f database dyalek, w kan3mel l actions b handlers m2ammin. '
+                'Ma 3ndich cloud AI wla Ollama. Ila ma fhemtch chi message, kan7etto f Learning bach t3ellemni. 💗')
     knowledge = _mikasa_app_knowledge_reply(raw)
     if knowledge is not None:
         return knowledge
-    countdown = _mikasa_event_countdown_reply(raw)
+    countdown = _mikasa_event_countdown_reply(normalized)
     if countdown is not None:
         return countdown
-    if _is_mikasa_daily_review_request(raw):
+    if _is_mikasa_daily_review_request(normalized):
         return mikasa_persona.daily_review_reply(build_today_agenda())
     if low in {
         'what do you know about me', 'what do you remember about me',
@@ -6511,19 +6589,15 @@ def _telegram_social_reply(raw: str) -> str | None:
         'what data do you have about me', 'what do you know about my progress',
     }:
         context = _mikasa_app_status_context()
-        return (
-            "نقدر نشوف المعلومات اللي مسجل فـ XROB: البلانينغ، الروتين، الماكلة، الفواتير، الوثائق والفيتنس. "
-            "ما كنخترعش معلومات شخصية وما كنعرفش شي حاجة خارج السجلات ديالك. ها الصورة الحالية:\n\n"
-            + mikasa_persona.app_status_reply(context)
-        )
+        return mikasa_persona.app_status_reply(context)
     if low in ('what can you do', 'what do you do', 'how can you help', 'how can you help me',
                'what can you help with', 'capabilities'):
         return _telegram_capabilities_message()
-    focus = _mikasa_app_status_focus(raw)
-    if focus or _is_mikasa_status_request(raw):
+    focus = _mikasa_app_status_focus(normalized)
+    if focus or _is_mikasa_status_request(normalized):
         context = _mikasa_app_status_context()
         return mikasa_persona.app_status_reply(context, focus=focus)
-    if _is_mikasa_next_step_request(raw):
+    if _is_mikasa_next_step_request(normalized):
         return mikasa_persona.today_agenda_reply(build_today_agenda())
     return mikasa_persona.social_reply(raw, _mikasa_context_for_message(raw))
 
@@ -6536,22 +6610,24 @@ async def telegram_command(text: str, source: str = 'telegram') -> str:
     # Mikasa voice and app-aware shortcuts around XROB's validated command engine.
     raw = str(text or '').strip()
     if not raw:
-        return MIKASA_LOCALIZED_PREFIX + 'كتب ليا شنو بغيتي ندير، ونعاونك.'
+        return MIKASA_LOCALIZED_PREFIX + 'Ktob lia chno bghiti ndir, w n3awnk.'
 
     # User-defined exact phrase/reply pairs take priority and remain editable in
     # the Mikasa knowledge database. They are intentionally not paraphrased.
     custom = _mikasa_custom_knowledge_reply(raw)
     if custom:
-        _record_mikasa_conversation(source, raw, custom, 'custom_knowledge')
-        return MIKASA_LOCALIZED_PREFIX + custom
+        localized_custom = await _mikasa_localize_for_delivery(custom)
+        _record_mikasa_conversation(source, raw, localized_custom, 'custom_knowledge')
+        return MIKASA_LOCALIZED_PREFIX + localized_custom
 
-    photo_confirmation = _mikasa_photo_confirmation_reply(raw)
+    command_text = mikasa_persona.normalize_darija_command(raw)
+    photo_confirmation = _mikasa_photo_confirmation_reply(command_text)
     if photo_confirmation is not None:
         localized = await _mikasa_localize_for_delivery(mikasa_persona.ensure_voice(photo_confirmation, context='message'))
         _record_mikasa_conversation(source, raw, localized, 'photo_confirmation')
         return MIKASA_LOCALIZED_PREFIX + localized if get_mikasa_brain_settings()['language'] != 'english' else localized
 
-    management = _telegram_manage_request(raw)
+    management = _telegram_manage_request(command_text)
     social = None if management is not None else _telegram_social_reply(raw)
     if management is not None:
         reply = mikasa_persona.command_reply(raw, management)
@@ -6560,11 +6636,11 @@ async def telegram_command(text: str, source: str = 'telegram') -> str:
         reply = social
         intent = 'conversation'
     else:
-        reply = await _telegram_command_core(raw)
+        reply = await _telegram_command_core(command_text)
         intent = 'app_command'
 
     if reply.startswith(MIKASA_UNKNOWN_REPLY_PREFIX):
-        learned = _mikasa_learned_reply(raw)
+        learned = _mikasa_learned_reply(raw) or _mikasa_learned_reply(command_text)
         if learned:
             reply = MIKASA_LOCALIZED_PREFIX + learned
             intent = 'learned_phrase'
@@ -6576,10 +6652,7 @@ async def telegram_command(text: str, source: str = 'telegram') -> str:
             reply = mikasa_persona.fallback_reply(raw)
             intent = 'unhandled'
 
-    if reply.startswith(MIKASA_LOCALIZED_PREFIX):
-        localized_reply = reply[len(MIKASA_LOCALIZED_PREFIX):].strip()
-    else:
-        localized_reply = await _mikasa_localize_for_delivery(reply)
+    localized_reply = await _mikasa_localize_for_delivery(reply)
     _record_mikasa_conversation(source, raw, localized_reply, intent)
     return MIKASA_LOCALIZED_PREFIX + localized_reply if get_mikasa_brain_settings()['language'] != 'english' else localized_reply
 
