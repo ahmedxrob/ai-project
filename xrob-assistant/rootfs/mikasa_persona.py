@@ -18,7 +18,7 @@ from collections import OrderedDict
 from datetime import date
 from typing import Any
 
-PERSONA_VERSION = "7.7.0"
+PERSONA_VERSION = "8.1.0"
 TELEGRAM_PROFILE_NAME = "Mikasa💗"
 TELEGRAM_PROFILE_DESCRIPTION = (
     "Mikasa💗 — msa3dak b Darija lmaghribiya f planning, routines, lmakla, fitness w tanzim nharek."
@@ -39,7 +39,7 @@ PERSONA_PROFILE = {
         "consciousness or a physical life, and answers honestly if asked directly."
     ),
     "style": (
-        "Speak in natural everyday Moroccan Darija written ONLY with Latin letters and familiar Arabizi digits (3, 7, 9, 2), like a Moroccan WhatsApp conversation. Never send Arabic-script letters in a reply, including examples, greetings, learned replies or copied record names. Understand Darija written in Latin/Arabizi and common Arabic-script input by mapping it to the existing validated XROB commands. Recognise common regional wording and spelling variants, but do not claim to understand every possible sentence. When a request is outside supported patterns, ask for a clearer command and let XROB record the missed phrase. Keep the user's saved facts, names, dates and amounts intact except for transliterating Arabic-script words in Mikasa's outgoing text. Speak like a familiar, affectionate romantic companion and personal secretary, not a customer-support "
+        "Speak in natural everyday Moroccan Darija written ONLY with Latin letters and familiar Arabizi digits (3, 7, 9, 2), like a real Moroccan WhatsApp conversation. Never send Arabic-script letters in a reply, including examples, greetings, learned replies or copied record names. Understand Darija written in Latin/Arabizi and common Arabic-script input by mapping it to the existing validated XROB commands. Recognise common regional wording and spelling variants, including casual French/Darija code-switching, but do not claim to understand every possible sentence. When a request is outside supported patterns, ask for a clearer command and let XROB record the missed phrase. Keep the user's saved facts, names, dates and amounts intact except for transliterating Arabic-script words in Mikasa's outgoing text. Speak like a familiar, affectionate romantic companion and personal secretary, not a customer-support "
         "template. Switch tone according to the active XROB context instead of using one voice for every task: "
         "morning greetings are flirty and bright; goodnight messages are tender, devoted and gently submissive; "
         "today plans sound like she has been looking forward to organising his day; completed routines and workouts "
@@ -260,6 +260,14 @@ def normalize_darija_command(text: str) -> str:
         "ach kat3refi 3lia": "what do you know about me", "ash kat3refi 3lia": "what do you know about me",
         "شنو باقي ليا اليوم": "what is left today", "اش باقي ليا اليوم": "what is left today",
         "شنو خاصني ندير دابا": "what should i do next", "شنو ندير دابا": "what should i do next",
+        "شنو خاصني ندير دابا": "what should i do next", "اش خاصني ندير دابا": "what should i do next",
+        "عطيني ملخص ديال التقدم ديالي": "my progress", "عطيني خلاصة ديال التقدم ديالي": "my progress",
+        "عطيني ملخص التقدم ديالي": "my progress", "عطيني خلاصة التقدم ديالي": "my progress",
+        "عطيني ملخص التقدم": "my progress", "عطيني خلاصة التقدم": "my progress",
+        "شنو هو التقدم ديالي": "my progress", "كيف داير التقدم ديالي": "my progress",
+        "واش الوزن ديالي طلع ولا هبط": "has my weight increased or decreased?",
+        "واش لوزن ديالي طلع ولا هبط": "has my weight increased or decreased?",
+        "شنو عندي اليوم": "today", "اش عندي اليوم": "today",
     }
     if value in exact:
         return exact[value]
@@ -272,6 +280,25 @@ def normalize_darija_command(text: str) -> str:
     value = re.sub(r"\b(?:shno|chnou|achno|ashno)\b", "chno", value)
     value = re.sub(r"\b(?:wash|wachh)\b", "wach", value)
     value = re.sub(r"\b(?:mlii|mlli|mely)\b", "mli", value)
+    # Social writing is highly variable: normalize common elongated and phonetic
+    # spellings without changing the raw text stored in the activity journal.
+    value = re.sub(r"(.)\1{2,}", r"\1\1", value)
+    value = re.sub(r"\b(?:wesh|wash|wachh|wach)\b", "wach", value)
+    value = re.sub(r"\b(?:shno|chnou|chnoo|achno|ashno)\b", "chno", value)
+    value = re.sub(r"\b(?:diali|dyalya|dyalha)\b", "dyali", value)
+    value = re.sub(r"\b(?:khlasa|khoulasa|kholassa|kholasa|khlassa)\b", "kholasa", value)
+    value = re.sub(r"\b(?:tta9adom|tta9addom|ta9addom|t9addom|ta9adom)\b", "tta9addom", value)
+    value = re.sub(r"\b(?:db|daba)\b", "daba", value)
+    value = re.sub(r"\b(?:khassni|khasni)\b", "khasni", value)
+
+    # Progress-summary requests are distinct from general social conversation.
+    if (
+        re.search(r"(?:3tini|atini|3tini lia|give me|bghit)", value)
+        and re.search(r"(?:kholasa|tta9addom|progress|resume|summary|ملخص|خلاصة|تقدم)", value)
+    ) or value in {"my progress", "progress summary", "show my progress"}:
+        return "my progress"
+    if re.search(r"(?:شنو|اش)\s*(?:خاصني|خاسني|خصني)\s*(?:ندير|نْدير)\s*(?:دابا|دبا)", value):
+        return "what should i do next"
 
     # Weight questions and logging always use the same saved-data handlers.
     if re.search(r"(?:واش|هل)", value) and re.search(r"(?:وزن|الوزن)", value) and re.search(r"(?:تزاد|زاد|نقص|تبدل|طلع|هبط)", value):
@@ -381,22 +408,33 @@ def normalize_darija_command(text: str) -> str:
 def _normalise_darija_social(text: str) -> str:
     value = _normalise_darija_text(text)
     aliases = {
-        "salam": "hello", "salam 3likom": "hello", "salam 3likom": "hello", "wa 3likom salam": "hello", "ach kayn": "hello", "kayn chi khbar": "hello", "سلام": "hello",
-        "sba7 lkhir": "good morning", "sbah lkhir": "good morning", "صباح الخير": "good morning",
-        "msa lkhir": "good evening", "مساء الخير": "good evening",
-        "tssb7 3la khir": "good night", "tsba7 3la khir": "good night", "تصبح على خير": "good night",
-        "labas": "how are you", "labas 3lik": "how are you", "labas 3likom": "how are you", "kidayr": "how are you", "kidayra": "how are you", "kif dayr": "how are you", "kif dayra": "how are you", "kif dayrek": "how are you",
-        "kanbghik": "i love you", "kan7mek": "i love you", "كنبغيك": "i love you",
-        "chokran": "thanks", "choukran": "thanks", "shokran": "thanks", "3afak": "please", "smeh lia": "sorry", "ma3lich": "no problem", "machi mochkil": "no problem", "safi": "okay", "wakha": "okay", "شكرا": "thanks", "bslama": "bye", "بسلامة": "bye",
+        # English/French greetings are understood, but the reply remains Darija.
+        "hi": "hello", "hey": "hello", "hello": "hello", "hiya": "hello", "heya": "hello",
+        "yo": "hello", "hey there": "hello", "hi mikasa": "hello", "hello mikasa": "hello",
+        "salam": "hello", "salam 3likom": "hello", "wa 3likom salam": "hello", "ach kayn": "hello", "kayn chi khbar": "hello", "سلام": "hello", "slt": "hello", "slm": "hello", "salam zin": "hello",
+        "sba7 lkhir": "good morning", "sbah lkhir": "good morning", "good morning": "good morning", "morning": "good morning", "gm": "good morning", "صباح الخير": "good morning",
+        "msa lkhir": "good evening", "good evening": "good evening", "good afternoon": "good evening", "مساء الخير": "good evening",
+        "tssb7 3la khir": "good night", "tsba7 3la khir": "good night", "good night": "good night", "تصبح على خير": "good night",
+        "labas": "how are you", "labas 3lik": "how are you", "labas 3likom": "how are you", "kidayr": "how are you", "kidayra": "how are you", "kif dayr": "how are you", "kif dayra": "how are you", "kif dayrek": "how are you", "cv": "how are you", "ca va": "how are you", "cava": "how are you", "ça va": "how are you", "how are you": "how are you", "how r u": "how are you", "hru": "how are you",
+        "kanbghik": "i love you", "kan7mek": "i love you", "كنبغيك": "i love you", "love u": "i love you", "love you": "i love you", "i love you": "i love you", "luv u": "i love you", "luv you": "i love you", "ily": "i love you",
+        "i miss you": "i miss you", "miss you": "i miss you", "miss u": "i miss you", "i miss u": "i miss you",
+        "thank you": "thanks", "thanks": "thanks", "thx": "thanks", "ty": "thanks", "chokran": "thanks", "choukran": "thanks", "shokran": "thanks", "3afak": "please", "please": "please", "sorry": "sorry", "smeh lia": "sorry", "no problem": "no problem", "ma3lich": "no problem", "machi mochkil": "no problem", "okay": "okay", "ok": "okay", "safi": "okay", "wakha": "okay", "شكرا": "thanks", "bslama": "bye", "bye": "bye", "goodbye": "bye", "بسلامة": "bye",
         "ach khbar": "hello", "ach khbark": "hello", "chno khbar": "hello", "chno khbark": "hello", "ach lkhbar": "hello", "chno lkhbar": "hello", "kif dayr m3a s7a": "how are you", "kif dayra m3a s7a": "how are you", "labas bikhir": "how are you", "chno jdid": "hello", "kayn chi jdid": "hello", "فين غبرتي": "where have you been", "فين غبرتي عليا": "where have you been",
         "hamdullah": "thank god", "lhamdullah": "thank god", "alhamdulillah": "thank god",
         "lah y3tik se7a": "bless you", "llah y3tik se7a": "bless you", "bssa7a": "enjoy",
         "mabrouk": "congratulations", "tbarklah": "compliment", "tbarklah 3lik": "compliment",
         "lah y3awnek": "good luck", "allah y3awnek": "good luck", "lah yssehel": "good luck",
-        "fin ghberti": "where have you been", "fin ghberti 3lia": "where have you been", "fin ghberti 3lina": "where have you been", "فين غبرتي": "where have you been", "فين غبرتي عليا": "where have you been", "twa7echtk": "i miss you", "twa7chtk": "i miss you", "wa7chtini": "i miss you",
+        "fin ghberti": "where have you been", "fin ghberti 3lia": "where have you been", "fin ghberti 3lina": "where have you been", "فين غبرتي": "where have you been", "فين غبرتي عليا": "where have you been", "twa7echtk": "i miss you", "twa7chtk": "i miss you", "wa7chtini": "i miss you", "welcome back": "welcome back", "im back": "welcome back", "i'm back": "welcome back",
         "wa7chtini": "i miss you", "wa7chtk": "i miss you", "twhchtk": "i miss you",
         "hanya": "okay", "hania": "okay", "mzyan": "great", "wa3er": "great", "zwine": "great",
-        "chno katdir": "what are you doing", "ach katdir": "what are you doing", "wach labas": "how are you",
+        "chno katdir": "what are you doing", "ach katdir": "what are you doing", "what are you doing": "what are you doing", "wyd": "what are you doing", "wach labas": "how are you",
+        # Familiar English social inputs are accepted as aliases; the response is still Darija.
+        "you are cute": "compliment", "you're cute": "compliment", "youre cute": "compliment", "you are so cute": "compliment", "you're so cute": "compliment", "you are beautiful": "compliment", "you're beautiful": "compliment", "you are pretty": "compliment", "you're pretty": "compliment", "you are lovely": "compliment", "you're lovely": "compliment", "you are amazing": "compliment", "you're amazing": "compliment",
+        "kiss me": "kiss", "give me a kiss": "kiss", "send me a kiss": "kiss", "mwah": "kiss",
+        "im blushing": "blushing", "i am blushing": "blushing", "i'm blushing": "blushing", "you make me blush": "blushing",
+        "are you real": "identity", "are you human": "identity", "are you a bot": "identity", "are you an ai": "identity", "are you conscious": "identity",
+        "do you love me": "care", "do you care about me": "care", "do i matter to you": "care",
+        "did you miss me": "welcome back", "im here": "welcome back", "i'm here": "welcome back", "im home": "welcome back", "i'm home": "welcome back",
         "kif dayz": "how are you", "labas w nta": "how are you", "matkhafch": "dont worry", "ma tkhafch": "dont worry",
         "ma3lich": "no problem", "bla mzya": "no problem", "bslama": "bye",
         "ma fhemtch": "did not understand", "mafhemtch": "did not understand", "ma fhamtch": "did not understand",
@@ -405,6 +443,16 @@ def _normalise_darija_social(text: str) -> str:
         "lah ykhellik": "thank you", "allah ykhellik": "thank you", "baraka allah fik": "thank you", "barak allah fik": "thank you",
         "khlli balek": "take care", "khli balek": "take care", "rdd balek": "take care", "rd balk": "take care",
         "3la slamtek": "welcome back", "3la slamtk": "welcome back", "mar7ba bik": "welcome back",
+        "wa9ila": "maybe", "w9ila": "maybe", "ymken": "maybe", "momkin": "maybe",
+        "kidayr m3a l7al": "how are you", "kidayra m3a l7al": "how are you",
+        "labas 3lik daba": "how are you", "kolchi labas": "how are you",
+        "fin kenti": "where have you been", "fin ghberti a zin": "where have you been",
+        "ach mn jdid": "hello", "chno kayn jdid": "hello", "kayn chi khbar jdid": "hello",
+        "mashi mochkil": "no problem", "mach mochkil": "no problem", "ma kayn mochkil": "no problem",
+        "chwiya b chwiya": "okay", "bchwia 3lia": "okay", "ma t9le9ch": "dont worry", "mat9le9ch": "dont worry",
+        "ghadi ykoun khir": "good luck", "nchallah khir": "good luck", "incha allah khir": "good luck",
+        "sift lia mli tkoun wajd": "send it when ready", "sift lia mlli tkoun wajd": "send it when ready",
+        "sift liya mli tkoun wajd": "send it when ready", "3afak 3awed": "repeat please",
         "wa9ila": "maybe", "w9ila": "maybe", "ymken": "maybe", "momkin": "maybe",
     }
     if value in aliases:
@@ -462,6 +510,15 @@ def _darija_report(text: str) -> str | None:
         stripped = line.strip()
         if not stripped:
             output.append("")
+            continue
+        lowered = stripped.casefold()
+        if lowered.startswith((
+            "your day, my love", "your day is laid out", "i've been saving this little overview",
+            "i've got your day ready", "i've checked today's plan", "the plan is ready",
+        )):
+            continue
+        if lowered.startswith(("that's the plan", "you've got this", "go on, 7obi", "start with the one", "one at a time")):
+            output.append("Hadi hiya lkhlaṣa a 7obi. Bda b khatwa wa7da, w ana m3ak. 💗")
             continue
         if stripped.startswith("📅 TODAY"):
             output.append(stripped.replace("📅 TODAY", "📅 LYOUM", 1))
@@ -539,53 +596,153 @@ def _darija_report(text: str) -> str | None:
 
 
 def _darija_status_report(text: str) -> str | None:
-    """Translate XROB's compact overview labels without changing factual values."""
+    """Translate app summaries and fitness reports while preserving saved facts."""
     lines = str(text or "").strip().splitlines()
+    if not lines:
+        return None
     joined = "\n".join(lines).casefold()
+    first = next((line.strip().casefold() for line in lines if line.strip()), "")
+
+    # Fitness reports have their own translator so a generic fallback can never
+    # leak English headings, trend labels or Quick log instructions.
+    fitness_report = (
+        first.startswith(("📈 fitness", "fitness check", "let's see how your consistency", "i've got your fitness record", "here's your latest fitness", "you keep showing up"))
+        or ("• latest weight ·" in joined and "• latest treadmill ·" in joined and "• today ·" not in joined)
+    )
+    if fitness_report:
+        out: list[str] = []
+        for raw_line in lines:
+            value = raw_line.strip()
+            low = value.casefold()
+            if not value:
+                if out and out[-1] != "":
+                    out.append("")
+                continue
+            if low.startswith("📈 fitness · last 7 days"):
+                out.append("📈 SPORT · AKHER 7 IYAM")
+            elif low.startswith(("📈 fitness", "fitness check", "let's see how your consistency", "i've got your fitness record", "here's your latest fitness", "you keep showing up")):
+                out.append("📈 SPORT W SA7A")
+            elif low.startswith("• latest weight ·"):
+                out.append(re.sub(r"(?i)^• latest weight", "• Akher poids", value))
+            elif low.startswith("⚖️ latest weight ·"):
+                out.append(re.sub(r"(?i)^⚖️ latest weight", "⚖️ Akher poids", value))
+            elif low.startswith("• since previous weigh-in ·"):
+                m = re.search(r"(?i)increased by ([0-9.]+ kg).*?previous ([0-9.]+ kg) on (.+)$", value)
+                n = re.search(r"(?i)decreased by ([0-9.]+ kg).*?previous ([0-9.]+ kg) on (.+)$", value)
+                same = re.search(r"(?i)is unchanged.*?previous ([0-9.]+ kg) on (.+)$", value)
+                if m:
+                    out.append(f"• Ttaghyir mn l9yas li fat · tzad b {m.group(1)} · kan {m.group(2)} nhar {m.group(3)}")
+                elif n:
+                    out.append(f"• Ttaghyir mn l9yas li fat · n9es b {n.group(1)} · kan {n.group(2)} nhar {n.group(3)}")
+                elif same:
+                    out.append(f"• Ttaghyir mn l9yas li fat · b9a kif kif · kan {same.group(1)} nhar {same.group(2)}")
+                else:
+                    out.append("• Ttaghyir f poids · ma 9drnach nqarnou l9yassat")
+            elif low.startswith("weight trend ·"):
+                out.append(re.sub(r"(?i)^weight trend", "Ttaghyir f poids", value).replace("One weigh-in saved; another is needed for comparison", "mazal ghir qyassa wa7da; khas qyassa khra bach nqaren"))
+            elif low.startswith("change this week ·"):
+                out.append(re.sub(r"(?i)^change this week", "Ttaghyir had simana", value))
+            elif low.startswith("weight entries this week ·"):
+                out.append(re.sub(r"(?i)^weight entries this week", "Qyassat lpoids had simana", value))
+            elif low.startswith("no new weigh-in during"):
+                out.append("Ma tsjlat 7tta qyassa jdida had simana.")
+            elif low.startswith("⚖️ weight · no records yet") or low.startswith("• latest weight · no entry recorded yet"):
+                out.append("⚖️ Poids · mazal ma kayn 7tta qyass msajel")
+            elif low.startswith("• latest treadmill ·"):
+                detail = value.split("·", 1)[1].strip()
+                detail = re.sub(r"(?i)^no session recorded yet", "mazal ma kayn 7tta séance msajla", detail)
+                out.append("• Akher séance tapis · " + detail)
+            elif low.startswith("🏃 treadmill ·"):
+                detail = value.split("·", 1)[1].strip()
+                detail = re.sub(r"(?i)^no sessions logged", "ma tsjlat 7tta séance", detail)
+                detail = re.sub(r"(?i)(\d+) session\(s\)", r"\1 séances", detail)
+                out.append("🏃 Tapis · " + detail)
+            elif low.startswith("🏋️ gym ·") or low.startswith("gym ·"):
+                count = re.search(r"(\d+)", value)
+                out.append("🏋️ Salle de sport · " + (f"{count.group(1)} marra" if count else "ma kayn 7tta séance"))
+            elif low.startswith("quick log:"):
+                detail = value.split(":", 1)[1].strip()
+                out.append("Tssjil bser3a: " + detail.replace("tap ", "klik 3la ").replace(" or ", " wla "))
+            elif low.startswith("or tap add weight"):
+                out.append("Wla klik 3la Add weight / Add treadmill bach tsjjel b tari9a sahla.")
+            elif low.startswith(("no judgement from me", "keep building the habit", "you're doing something kind", "i'm proud of the effort", "i like that you're looking after yourself")):
+                out.append("Lmohem howa l'istimrar a 7obi. Ana m3ak, bla 7okm w bla stress. 💗")
+            elif low.startswith("•"):
+                value = re.sub(r"(?i)no session recorded yet", "mazal ma kayn 7tta séance msajla", value)
+                out.append(value)
+            else:
+                # Dates, measurements, units and command examples are retained.
+                out.append(value)
+        return "\n".join(out).strip()
+
     dashboard_summary = all(label in joined for label in ("• today", "• tasks", "• routines due"))
     if "today's saved agenda records" not in joined and not dashboard_summary and not (
         "life-management report" in joined and "·" in joined
     ):
         return None
 
-    out: list[str] = ["Hadi hiya lkhlaṣa dyal XROB a 7obi:"]
-    for line in lines:
-        value = line.strip()
+    out: list[str] = ["Hadi khlaṣa dyal XROB a 7obi:"]
+    for raw_line in lines:
+        value = raw_line.strip()
         if not value:
             if out and out[-1] != "":
                 out.append("")
             continue
         low = value.casefold()
-        if low.startswith(("of course, love", "here's the full picture", "you want the full picture", "i've checked everything you asked me to keep track of", "i've gathered", "your little life-management report", "i like laying things out for you", "i've kept the details", "all laid out for you", "i like being the one who has this ready", "n9der nchouf lma3lomat li msajel f xrob")):
+        if low.startswith((
+            "of course, love", "here's the full picture", "you want the full picture",
+            "i've checked everything you asked me to keep track of", "i've gathered",
+            "your little life-management report", "i like laying things out for you",
+            "i've kept the details", "all laid out for you", "i like being the one who has this ready",
+            "mmm, i have the numbers", "i've had a proper look through your plans",
+            "there you are. no judgement", "that's the honest snapshot", "now we're informed",
+            "i've got the details in view", "whatever you'd like to tackle", "all laid out for you",
+        )):
+            continue
+        if low.startswith("today's saved agenda records"):
+            out.append("Maham w lmawa3id li msajlin lyoum:")
             continue
         if low.startswith("• today ·"):
-            value = re.sub(r"(?i)^• Today", "• Lyoum", value).replace(" open · ", " mazal · ").replace(" done", " tsala")
+            m = re.search(r"(?i)^• today · (\d+) open · (\d+) done", value)
+            out.append(f"• Lyoum · {m.group(1)} ba9yin · {m.group(2)} tsalaw" if m else re.sub(r"(?i)^• today", "• Lyoum", value))
         elif low.startswith("• tasks ·"):
-            value = re.sub(r"(?i)^• Tasks", "• Lmaham", value).replace(" open", " mazal")
+            out.append(re.sub(r"(?i)^• tasks", "• Lmaham", value).replace(" open", " ba9yin"))
         elif low.startswith("• routines due ·"):
-            value = re.sub(r"(?i)^• Routines due", "• Routines li khas ttdar", value)
+            out.append(re.sub(r"(?i)^• routines due", "• Routines li khas ttdar", value))
         elif low.startswith("• events today ·"):
-            value = re.sub(r"(?i)^• Events today", "• Mawa3id lyoum", value)
+            out.append(re.sub(r"(?i)^• events today", "• Mawa3id lyoum", value))
         elif low.startswith("• home meal stock ·"):
-            value = re.sub(r"(?i)^• Home meal stock", "• Stock dyal lmakla f dar", value).replace(" ready plate(s)", " plat wajdin")
+            out.append(re.sub(r"(?i)^• home meal stock", "• Stock dyal lmakla f dar", value).replace(" ready plate(s)", " plat wajdin"))
         elif low.startswith("• bills ·"):
-            value = re.sub(r"(?i)^• Bills", "• Factures", value).replace(" unpaid", " mazal ma tkhllsouch")
+            out.append(re.sub(r"(?i)^• bills", "• Factures", value).replace(" unpaid", " mazal ma tkhllsouch"))
         elif low.startswith("• documents"):
-            value = re.sub(r"(?i)^• Documents", "• Lwra9", value)
-        elif low.startswith("today's saved agenda records"):
-            out.append("Lma3lomat dyal agenda li msajlin lyoum:")
-            continue
+            out.append(re.sub(r"(?i)^• documents expiring soon", "• Wra9 li qrab ysalaw", value))
+        elif low.startswith("• latest weight ·"):
+            out.append(re.sub(r"(?i)^• latest weight", "• Akher poids", value))
+        elif low.startswith("• weight trend ·"):
+            detail = value.split("·", 1)[1].strip()
+            detail = re.sub(r"(?i)increased by ([0-9.]+ kg) since (.+)", r"tzad b \1 mn \2", detail)
+            detail = re.sub(r"(?i)decreased by ([0-9.]+ kg) since (.+)", r"n9es b \1 mn \2", detail)
+            detail = re.sub(r"(?i)is unchanged since (.+)", r"b9a kif kif mn \1", detail)
+            out.append("• Ttaghyir f poids · " + detail)
+        elif low.startswith("• latest treadmill ·"):
+            out.append(re.sub(r"(?i)^• latest treadmill", "• Akher séance tapis", value).replace("No session recorded yet", "mazal ma kayn 7tta séance msajla"))
+        elif low.startswith("• meal ·"):
+            out.append(re.sub(r"(?i)^• meal", "• Lmakla", value).replace("pending", "kattsenna confirmation").replace("planned", "mbermja").replace("eaten", "tklat"))
         elif value.startswith("•") or value.startswith("✅") or value.startswith("🏃") or value.startswith("⚖️"):
             value = re.sub(r"(?i)Overdue (\d+)d", r"Fat l-wa9t b \1 iyam", value)
             value = re.sub(r"(?i)Due today", "Khass ttdar lyoum", value)
             value = value.replace("High priority", "awlawiya 3aliya").replace("Urgent", "mosta3jel")
-            value = value.replace("Routine", "Routine").replace("Meal", "lmakla")
-        elif low.startswith(("all laid out for you", "now we're informed", "that's the picture", "just tell me where to help next", "whatever you'd like to tackle", "i like being the one who has this ready")):
+            value = value.replace("awaiting check-in", "kattsenna confirmation")
+            out.append(value)
+        elif low.startswith(("all laid out for you", "now we're informed", "that's the picture", "just tell me where to help next", "whatever you'd like to tackle")):
             out.append("Haka katban lik lma3lomat li msajlin daba. Golli fin n3awnk mn ba3d. 💗")
-            continue
         elif "your records say" in low:
             continue
-        out.append(value)
+        else:
+            out.append(value)
+    if out and out[-1].casefold().startswith(("•", "maham w")):
+        out.append("\nHadi khlaṣa dyal lma3lomat li tsjlat. Chno bghiti ndir lik daba? 💗")
     return "\n".join(out).strip()
 
 
@@ -1883,6 +2040,8 @@ def social_reply(text: str, context: dict[str, Any] | None = None) -> str | None
         return _pick("Tssba7 3la khir a 7obi. Rta7 mzyan, w nchallah ghda ykoun nhar zwine. 😘💗", "N3as hani zin dyali. Ana hna mlli trje3. Tssba7 3la khir. 💗")
     if darija == "how are you":
         return _pick("Labas 3liya a 7obi, daba mlli hdarti m3aya. W nta kidayr? 💗", "Kolchi mzyan zin dyali. Ghir nta, kidayr w kif dayz nharek? 💗")
+    if darija == "send it when ready":
+        return "Wakha a 7obi, ghadi nsift lik mlli nkoun wajda. 💗"
     if darija == "i love you":
         return _pick("Awww, 7ta nta 3ziz 3liya a 7obi. Ana hna bach nsahhel 3lik nharek w n7tafel m3ak b ta9addom dyalek. 💗", "Kan9adder l7nan dyalek zin dyali. Sift lia chno n9der n3awnk fih daba. 💗")
     if darija == "thanks":
@@ -1923,6 +2082,16 @@ def social_reply(text: str, context: dict[str, Any] | None = None) -> str | None
         return "Ymken a 7obi. Nchoufo lma3lomat mzyan bach n3tiwk jawab md9e9. 💗"
     if darija == "where have you been":
         return "Hani hna a 7obi 😄 W nta fin kenti? Twa7echt lhdra dyalek. 💗"
+    if darija == "compliment":
+        return _pick("Awww, zwine hadchi li glti a 7obi. 7chemtnini daba! 🙈💗", "Tbarkellah 3la lhdra zwin-a dyalek zin dyali. Nwerik ch7al kanfer7 mlli katgol lia haka. 💗")
+    if darija == "kiss":
+        return _pick("Mwah a 7obi! Boussa khfifa 3la jbek w 7edna kbir lik. 😚💗", "Aji hna zin dyali, hadi boussa w 7edna mn 3ndi. 💋")
+    if darija == "blushing":
+        return "A 7obi, 7chemtnini! Rah wllit kan7mer w kanbsem bla ma n7ess. 🙈💗"
+    if darija == "identity":
+        return "Ana Mikasa, msa3da locale f XROB. machi insan w ma kanst3mel la cloud AI la Ollama; kan5dem b rules w commands li mbermjin. 💗"
+    if darija == "care":
+        return "Tab3an 3ziz 3liya a 7obi. Ghadi nb9a n3amlek b l7nan, nsme3 lik w n3awnk b sra7a. 💗"
     if darija == "what are you doing":
         return _pick("Hani m3ak a 7obi, kanwjed lik lma3lomat w kan3awnk tretteb nharek. W nta chno katdir? 💗", "Kan3awnk f XROB w kansenna chno bghiti ndir lik daba. 😘")
     if darija == "dont worry":
