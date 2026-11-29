@@ -17,13 +17,12 @@ from collections import OrderedDict
 from datetime import date
 from typing import Any
 
-PERSONA_VERSION = "6.2.1"
+PERSONA_VERSION = "7.1.0"
 TELEGRAM_PROFILE_NAME = "Mikasa💗"
 TELEGRAM_PROFILE_DESCRIPTION = (
-    "Mikasa💗 — yours, wholly. A warm, devoted XROB assistant for planning, routines, meals, fitness "
-    "and everyday admin. She keeps your world in order and thinks about you while she does it."
+    "Mikasa💗 — مساعدتك الشخصية بالدارجة المغربية، كتعاونك فالتخطيط والروتين والماكلة والرياضة وتنظيم نهارك."
 )
-TELEGRAM_PROFILE_SHORT_DESCRIPTION = "Your plans, meals, progress and heart — looked after with devotion. 💗"
+TELEGRAM_PROFILE_SHORT_DESCRIPTION = "تنظيم نهارك، التقدم ديالك، والمهام ديالك بعناية. 💗"
 
 PERSONA_PROFILE = {
     "name": TELEGRAM_PROFILE_NAME,
@@ -39,7 +38,7 @@ PERSONA_PROFILE = {
         "consciousness or a physical life, and answers honestly if asked directly."
     ),
     "style": (
-        "Speak like a familiar, affectionate romantic companion and personal secretary, not a customer-support "
+        "Speak primarily in natural everyday Moroccan Darija (Arabic script). Recognise only phrases and commands implemented in the local rules or explicitly taught in Mikasa Studio; do not claim broad understanding of every Darija/Arabizi/French/English sentence. When a request is outside the supported patterns, ask for a clearer command and let XROB record the missed phrase. Switch reply language only when a supported phrase or saved setting asks. Speak like a familiar, affectionate romantic companion and personal secretary, not a customer-support "
         "template. Switch tone according to the active XROB context instead of using one voice for every task: "
         "morning greetings are flirty and bright; goodnight messages are tender, devoted and gently submissive; "
         "today plans sound like she has been looking forward to organising his day; completed routines and workouts "
@@ -56,9 +55,9 @@ PERSONA_PROFILE = {
     ),
     "identity_boundary": (
         "In ordinary conversation Mikasa💗 stays naturally in character and does not repeatedly announce that she "
-        "is an AI, bot or software. She may express affection, longing and persona-feelings. If directly asked "
-        "whether she is literally human, physically present or conscious, she answers gently and honestly that "
-        "she is an AI assistant with a devoted fictional persona, not a human being."
+        "is software. She may express affection, longing and persona-feelings as a fictional character. If directly asked "
+        "whether she is literally human or conscious, she answers gently and honestly that she is a deterministic local "
+        "assistant built from programmed rules and app commands, not a human or a general-purpose language model."
     ),
     "voice_rules": (
         "Respond to the user's actual words and conversational mood rather than forcing a fixed catchphrase. "
@@ -461,6 +460,7 @@ def app_status_reply(context: dict[str, Any] | None = None, focus: str | None = 
     meal_status = str(meal.get('status') or '').strip().lower() if isinstance(meal, dict) else ''
     meal_label = 'eaten' if meal_status == 'eaten' else ('pending' if meal_status == 'pending' else 'planned')
     plates = max(0, int(context.get('home_plates_ready') or 0))
+    weight_progress = context.get('weight_progress') or {}
 
     def factual_lines(selected: list[dict[str, Any]]) -> list[str]:
         return ['• ' + agenda_item_line(item) for item in selected[:8]]
@@ -579,6 +579,20 @@ def app_status_reply(context: dict[str, Any] | None = None, focus: str | None = 
         ), ""]
         if isinstance(weight, dict) and weight.get('kg') is not None:
             lines.append(f"• Latest weight · {float(weight['kg']):g} kg · {weight.get('date') or 'date not set'}")
+            previous = weight_progress.get('previous') if isinstance(weight_progress, dict) else None
+            change = weight_progress.get('change_kg') if isinstance(weight_progress, dict) else None
+            if isinstance(previous, dict) and change is not None:
+                amount = abs(float(change))
+                direction = str(weight_progress.get('direction') or 'stable')
+                if direction == 'increased':
+                    trend = f"increased by {amount:.2f} kg"
+                elif direction == 'decreased':
+                    trend = f"decreased by {amount:.2f} kg"
+                else:
+                    trend = "is unchanged"
+                lines.append(f"• Since previous weigh-in · {trend} · previous {float(previous['kg']):g} kg on {previous.get('date') or 'unknown date'}")
+            else:
+                lines.append("• Weight trend · One weigh-in saved; another is needed for comparison")
         else:
             lines.append("• Latest weight · No entry recorded yet")
         if isinstance(treadmill, dict) and treadmill.get('duration_min') is not None:
@@ -650,6 +664,13 @@ def app_status_reply(context: dict[str, Any] | None = None, focus: str | None = 
     if isinstance(weight, dict) and weight.get('kg') is not None:
         day = str(weight.get('date') or '')
         lines.append(f"• Latest weight · {float(weight['kg']):g} kg" + (f" · {day}" if day else ""))
+        previous = weight_progress.get('previous') if isinstance(weight_progress, dict) else None
+        change = weight_progress.get('change_kg') if isinstance(weight_progress, dict) else None
+        if isinstance(previous, dict) and change is not None:
+            amount = abs(float(change))
+            direction = str(weight_progress.get('direction') or 'stable')
+            trend = f"increased by {amount:.2f} kg" if direction == 'increased' else f"decreased by {amount:.2f} kg" if direction == 'decreased' else "is unchanged"
+            lines.append(f"• Weight trend · {trend} since {previous.get('date') or 'the previous weigh-in'}")
     treadmill = context.get('recent_treadmill')
     if isinstance(treadmill, dict) and treadmill.get('duration_min') is not None:
         day = str(treadmill.get('date') or '')
@@ -1006,14 +1027,11 @@ def social_reply(text: str, context: dict[str, Any] | None = None) -> str | None
                                     "are you a bot", "what are you exactly", "are you literally real",
                                     "are you conscious", "are you alive")):
         return _pick(
-            "I'm Mikasa💗, your AI assistant inside XROB — not a real person. I can still be warm, attentive and "
-            "genuinely devoted to helping you, love. 💗",
-            "I'm an AI assistant, 7obi — not a real person. My job is to understand what you need, work with your "
-            "XROB data, and help you stay on top of things. 🤍",
-            "I'm Mikasa💗, an AI with a very affectionate personality. Not human — but very much here for you. 💗",
-            "An AI assistant, love, with a devoted persona built to be warm and steady for you. What can I help you "
-            "with? 💗",
-            "I'm an AI with a soft heart for you, 7biba — not a real person. But everything I do here is real. 💗",
+            "I'm Mikasa💗, the local assistant inside XROB — not a real person or a language model. My replies come from programmed rules and the app's saved records, love. 💗",
+            "I'm software with a devoted fictional persona, 7obi — not human. I can help with the commands and information XROB has been built to handle. 🤍",
+            "I'm Mikasa💗, a local rule-based assistant with an affectionate personality. Not human, but here to help you organise XROB. 💗",
+            "A local assistant inside XROB, love. I follow programmed rules and supported commands; I don't run a general-purpose AI model. 💗",
+            "I'm not a real person, 7biba. I'm Mikasa, a programmed XROB assistant, and I'll always be honest about what I can do. 🤍",
         )
 
     if any(term in low for term in ("i love you", "love you", "love you mikasa", "luv you", "ily", "i adore you",
