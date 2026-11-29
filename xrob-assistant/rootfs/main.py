@@ -1,5 +1,5 @@
 from __future__ import annotations
-import asyncio, json, os, sqlite3, re, math, random, importlib.util, hashlib, unicodedata, shutil, ipaddress
+import asyncio, base64, json, os, sqlite3, re, math, random, importlib.util, hashlib, unicodedata, shutil, ipaddress
 from contextlib import asynccontextmanager, contextmanager
 import threading
 import time as clock
@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '1.5.6'
+APP_VERSION = '1.5.7'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -21,6 +21,32 @@ MIKASA_PHOTO_DIR = DATA / 'mikasa_photos'
 MIKASA_PHOTO_DIR.mkdir(parents=True, exist_ok=True)
 MIKASA_PHOTO_MAX_BYTES = 10 * 1024 * 1024
 WWW = Path(__file__).resolve().parent / 'www'
+
+
+def _frontend_inline_script_csp_sources() -> str:
+    """Return CSP SHA-256 sources for the self-contained frontend scripts.
+
+    The dashboard ships its CSS and JavaScript inside index.html. A strict
+    `script-src 'self'` policy blocks that inline JavaScript, leaving the page
+    rendered but permanently stuck on its initial Connecting state. Hashing
+    the exact bundled script keeps the policy strict without enabling
+    `unsafe-inline` for scripts.
+    """
+    try:
+        html = (WWW / 'index.html').read_text(encoding='utf-8')
+    except OSError:
+        return ''
+    blocks = re.findall(r'<script\b[^>]*>(.*?)</script\s*>', html, flags=re.IGNORECASE | re.DOTALL)
+    sources = []
+    for script in blocks:
+        if not script.strip():
+            continue
+        digest = hashlib.sha256(script.encode('utf-8')).digest()
+        sources.append("'sha256-" + base64.b64encode(digest).decode('ascii') + "'")
+    return ' '.join(sources)
+
+
+FRONTEND_SCRIPT_CSP_SOURCES = _frontend_inline_script_csp_sources()
 TOKEN = os.getenv('XROB_TELEGRAM_TOKEN', '').strip()
 ALLOWED_CHAT = os.getenv('XROB_TELEGRAM_CHAT_ID', '').strip()
 MIKASA_PERSONA_SOURCE = 'bundled'
@@ -713,8 +739,9 @@ async def add_security_and_cache_headers(request, call_next):
     response.headers.setdefault('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
     response.headers.setdefault(
         'Content-Security-Policy',
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-        "img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
+        f"default-src 'self'; script-src 'self' {FRONTEND_SCRIPT_CSP_SOURCES}; "
+        "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
+        "object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
     )
     if request.url.path == '/' or request.url.path.startswith('/api/'):
         response.headers['Cache-Control'] = 'no-store'
@@ -1466,7 +1493,7 @@ def export_mikasa_coverage_report():
     ])
     return PlainTextResponse(
         '\n'.join(lines).rstrip() + '\n',
-        headers={'Content-Disposition': 'attachment; filename="mikasa-message-coverage-v1.5.6.txt"'},
+        headers={'Content-Disposition': 'attachment; filename="mikasa-message-coverage-v1.5.7.txt"'},
     )
 
 
