@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '1.5.2'
+APP_VERSION = '1.5.6'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -203,6 +203,17 @@ CREATE TABLE IF NOT EXISTS mikasa_activity_log (
 );
 CREATE INDEX IF NOT EXISTS idx_mikasa_activity_created ON mikasa_activity_log(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_mikasa_activity_type ON mikasa_activity_log(event_type,created_at DESC);
+CREATE TABLE IF NOT EXISTS mikasa_phrase_corrections (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ original_text TEXT NOT NULL,
+ preferred_text TEXT NOT NULL,
+ context_note TEXT NOT NULL DEFAULT '',
+ source_activity_id INTEGER,
+ status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','applied')),
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_mikasa_phrase_corrections_status ON mikasa_phrase_corrections(status,created_at DESC);
 -- mikasa_translation_cache may exist in databases upgraded from the cloud-AI
 -- release. It is intentionally no longer read or written; legacy rows are kept.
 
@@ -904,6 +915,66 @@ def save_telegram_settings(payload: Payload):
     return get_telegram_preferences()
 
 
+APP_PREFERENCE_DEFAULTS = {
+    'meal_intensity_light_max_kcal': 400,
+    'meal_intensity_medium_max_kcal': 700,
+    'treadmill_heat_red_max_minutes': 30,
+    'treadmill_heat_green_min_minutes': 60,
+    'gym_heat_red_max_sessions': 1,
+    'gym_heat_green_min_sessions': 3,
+}
+
+
+def get_app_preferences() -> dict[str, int]:
+    result: dict[str, int] = {}
+    for key, default in APP_PREFERENCE_DEFAULTS.items():
+        raw = _telegram_setting_get(key, str(default))
+        try:
+            result[key] = int(raw)
+        except (TypeError, ValueError):
+            result[key] = default
+    return result
+
+
+@app.get('/api/app-settings')
+def read_app_settings():
+    return get_app_preferences()
+
+
+@app.post('/api/app-settings')
+def save_app_settings(payload: Payload):
+    data = payload.data
+    values = get_app_preferences()
+    bounds = {
+        'meal_intensity_light_max_kcal': (0, 10000),
+        'meal_intensity_medium_max_kcal': (1, 10000),
+        'treadmill_heat_red_max_minutes': (0, 1440),
+        'treadmill_heat_green_min_minutes': (1, 1440),
+        'gym_heat_red_max_sessions': (0, 100),
+        'gym_heat_green_min_sessions': (1, 100),
+    }
+    for key, (minimum, maximum) in bounds.items():
+        if key not in data:
+            continue
+        raw = data[key]
+        try:
+            number = int(raw)
+            if str(raw).strip() not in (str(number), f'{number}.0') or not minimum <= number <= maximum:
+                raise ValueError()
+        except (TypeError, ValueError):
+            raise HTTPException(400, f'{key} must be a whole number between {minimum} and {maximum}.')
+        values[key] = number
+    if values['meal_intensity_medium_max_kcal'] <= values['meal_intensity_light_max_kcal']:
+        raise HTTPException(400, 'The Medium calorie limit must be greater than the Light limit.')
+    if values['treadmill_heat_green_min_minutes'] <= values['treadmill_heat_red_max_minutes']:
+        raise HTTPException(400, 'The treadmill green threshold must be greater than its red threshold.')
+    if values['gym_heat_green_min_sessions'] <= values['gym_heat_red_max_sessions']:
+        raise HTTPException(400, 'The gym green threshold must be greater than its red threshold.')
+    for key, value in values.items():
+        _telegram_setting_set(key, str(value))
+    return get_app_preferences()
+
+
 # Mikasa Telegram profile-photo gallery --------------------------------------
 def _mikasa_photo_filename(filename: str) -> str:
     """Return a safe, flat JPG filename; never accept caller-supplied paths."""
@@ -1395,7 +1466,7 @@ def export_mikasa_coverage_report():
     ])
     return PlainTextResponse(
         '\n'.join(lines).rstrip() + '\n',
-        headers={'Content-Disposition': 'attachment; filename="mikasa-message-coverage-v1.5.2.txt"'},
+        headers={'Content-Disposition': 'attachment; filename="mikasa-message-coverage-v1.5.6.txt"'},
     )
 
 
@@ -1785,6 +1856,85 @@ def clear_mikasa_activity(payload: Payload):
     with connect() as c:
         cur = c.execute('DELETE FROM mikasa_activity_log')
     return {'cleared': True, 'deleted': int(cur.rowcount)}
+
+
+@app.get('/api/mikasa/corrections')
+def list_mikasa_phrase_corrections(limit: int = Query(200, ge=1, le=500)):
+    items = rows('''SELECT id,original_text,preferred_text,context_note,source_activity_id,status,created_at,updated_at
+                   FROM mikasa_phrase_corrections ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END,created_at DESC,id DESC LIMIT ?''', (limit,))
+    counts = {status: int(one('SELECT COUNT(*) AS n FROM mikasa_phrase_corrections WHERE status=?', (status,))['n'])
+              for status in ('open', 'applied')}
+    return {'items': items, 'counts': counts, 'total': counts['open'] + counts['applied']}
+
+
+@app.post('/api/mikasa/corrections')
+def create_mikasa_phrase_correction(payload: Payload):
+    data = payload.data
+    original = str(data.get('original_text') or '').strip()
+    preferred = str(data.get('preferred_text') or '').strip()
+    note = str(data.get('context_note') or '').strip()
+    if not original or not preferred:
+        raise HTTPException(400, 'Enter both the current and preferred wording.')
+    if len(original) > 180 or len(preferred) > 180 or len(note) > 600:
+        raise HTTPException(400, 'Keep wording under 180 characters and context under 600 characters.')
+    if original.casefold() == preferred.casefold():
+        raise HTTPException(400, 'The preferred wording must be different from the current wording.')
+    activity_id = data.get('source_activity_id')
+    if activity_id not in (None, ''):
+        try:
+            activity_id = int(activity_id)
+        except (TypeError, ValueError):
+            raise HTTPException(400, 'Invalid activity reference.')
+        if not one('SELECT id FROM mikasa_activity_log WHERE id=?', (activity_id,)):
+            raise HTTPException(404, 'The linked activity entry no longer exists.')
+    else:
+        activity_id = None
+    with connect() as c:
+        cur = c.execute('''INSERT INTO mikasa_phrase_corrections
+                           (original_text,preferred_text,context_note,source_activity_id)
+                           VALUES(?,?,?,?)''', (original, preferred, note, activity_id))
+        item_id = int(cur.lastrowid)
+    return one('''SELECT id,original_text,preferred_text,context_note,source_activity_id,status,created_at,updated_at
+                  FROM mikasa_phrase_corrections WHERE id=?''', (item_id,))
+
+
+@app.patch('/api/mikasa/corrections/{item_id}')
+def update_mikasa_phrase_correction(item_id: int, payload: Payload):
+    data = payload.data
+    status = str(data.get('status') or '').strip().lower()
+    if status not in ('open', 'applied'):
+        raise HTTPException(400, 'Status must be open or applied.')
+    with connect() as c:
+        cur = c.execute('UPDATE mikasa_phrase_corrections SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?', (status, item_id))
+    if cur.rowcount == 0:
+        raise HTTPException(404, 'Wording correction not found.')
+    return {'id': item_id, 'status': status}
+
+
+@app.delete('/api/mikasa/corrections/{item_id}')
+def delete_mikasa_phrase_correction(item_id: int):
+    with connect() as c:
+        cur = c.execute('DELETE FROM mikasa_phrase_corrections WHERE id=?', (item_id,))
+    if cur.rowcount == 0:
+        raise HTTPException(404, 'Wording correction not found.')
+    return {'deleted': True, 'id': item_id}
+
+
+@app.get('/api/mikasa/corrections/export.txt')
+def export_mikasa_phrase_corrections():
+    items = rows('''SELECT original_text,preferred_text,context_note,status,created_at
+                    FROM mikasa_phrase_corrections ORDER BY status,created_at,id''')
+    lines = ['XROB · MIKASA WORDING FIXES FOR THE NEXT PERSONA VERSION',
+             f'Exported: {datetime.now().astimezone().isoformat(timespec="seconds")}',
+             'These are manual editorial notes. They do not change the current Mikasa persona automatically.', '']
+    if not items:
+        lines.append('No wording fixes have been submitted yet.')
+    for item in items:
+        lines.extend([f"[{item['status'].upper()}] {item['original_text']} -> {item['preferred_text']}",
+                      ('Context: ' + item['context_note']) if item['context_note'] else '',
+                      'Added: ' + str(item['created_at']), ''])
+    return PlainTextResponse('\n'.join(lines).rstrip() + '\n',
+                             headers={'Content-Disposition': 'attachment; filename="mikasa-wording-fixes.txt"'})
 
 
 @app.get('/api/mikasa/conversations')
@@ -2462,40 +2612,81 @@ async def meal_schedule_loop():
         await asyncio.sleep(300)
 
 
+def _outside_meal_week_status(reference_day: date | None = None) -> dict[str, Any]:
+    """Count confirmed Outside plates in the ISO week containing reference_day."""
+    day = reference_day or date.today()
+    week_start = day - timedelta(days=day.weekday())
+    week_end = week_start + timedelta(days=7)
+    row = one('''SELECT COUNT(*) AS n FROM daily_meals dm
+                 JOIN recipes r ON r.id=dm.recipe_id
+                 WHERE dm.status='eaten' AND r.meal_source='outside'
+                   AND substr(COALESCE(dm.confirmed_at,dm.plan_date),1,10)>=?
+                   AND substr(COALESCE(dm.confirmed_at,dm.plan_date),1,10)<?''',
+              (week_start.isoformat(), week_end.isoformat())) or {'n': 0}
+    count = int(row.get('n') or 0)
+    return {
+        'outside_plates_this_week': count,
+        'outside_plates_limit': 1,
+        'outside_limit_exceeded': count > 1,
+        'outside_plates_remaining': max(0, 1-count),
+        'outside_week_start': week_start.isoformat(),
+        'outside_week_end': (week_end-timedelta(days=1)).isoformat(),
+    }
+
+
+def _outside_meal_warning(count: int) -> str:
+    ordinal = 'taniya' if count == 2 else 'talta' if count == 3 else str(count)
+    return (
+        f"😠 A 7obi, hadi plate {ordinal} dyal barra had simana! Tfa9na 3la wa7da bark f simana. "
+        '3afak khlli lplate jaya mn ddar bach tb9a 9rib l’objectif dyalek. Rani kan7seb m3ak! 💗'
+    )
+
+
 def _confirm_daily_meal(meal_id: int, eaten: bool) -> dict:
     with connect() as c:
         c.execute('BEGIN IMMEDIATE')
-        meal = c.execute('SELECT * FROM daily_meals WHERE id=?', (meal_id,)).fetchone()
+        meal = c.execute('''SELECT dm.*,r.meal_source,r.name AS recipe_name
+                            FROM daily_meals dm JOIN recipes r ON r.id=dm.recipe_id
+                            WHERE dm.id=?''', (meal_id,)).fetchone()
         if not meal:
             raise ValueError('Meal not found.')
         if meal['status'] != 'pending':
-            return {**dict(meal), 'shift_days': 0}
-        recipe_id = int(meal['recipe_id'])
-        if eaten:
-            c.execute("UPDATE daily_meals SET status='eaten',confirmed_at=?,notified_date=?,checkin_notified_date=? WHERE id=?",
-                      (datetime.now().isoformat(timespec='seconds'), date.today().isoformat(), date.today().isoformat(), meal_id))
-            recipe = c.execute('SELECT meal_source,plates_ready FROM recipes WHERE id=?', (recipe_id,)).fetchone()
-            if recipe and recipe['meal_source'] == 'home':
-                remaining = max(0, int(recipe['plates_ready'] or 0) - 1)
-                c.execute('UPDATE recipes SET plates_ready=? WHERE id=?', (remaining, recipe_id))
-                pending_left = c.execute("SELECT COUNT(*) FROM daily_meals WHERE recipe_id=? AND status='pending'", (recipe_id,)).fetchone()[0]
-                if remaining == 0 and pending_left == 0:
-                    _ensure_cook_reminder(c, recipe_id, date.today() + timedelta(days=1))
-                elif remaining > 0:
-                    c.execute("UPDATE meal_cook_reminders SET status='done' WHERE recipe_id=? AND status='open'", (recipe_id,))
+            updated = dict(meal)
+            delta = 0
         else:
-            old_day = date.fromisoformat(meal['plan_date'])
-            destination = max(old_day + timedelta(days=1), date.today() + timedelta(days=1))
-            delta = (destination - old_day).days
-            later = c.execute("SELECT id,plan_date,recipe_id FROM daily_meals WHERE plan_date>? AND status='pending' ORDER BY plan_date,id",
-                              (old_day.isoformat(),)).fetchall()
-            moving = [dict(meal)] + [dict(row) for row in later]
-            destinations = _shift_pending_meal_sequence(c, moving, delta, destination)
-            delta = (destinations[int(meal_id)] - old_day).days
-        if eaten:
-            _recalculate_recipe_due(c, recipe_id)
-        updated = c.execute('SELECT * FROM daily_meals WHERE id=?', (meal_id,)).fetchone()
-        return {**dict(updated), 'shift_days': 0 if eaten else delta}
+            recipe_id = int(meal['recipe_id'])
+            delta = 0
+            if eaten:
+                c.execute("UPDATE daily_meals SET status='eaten',confirmed_at=?,notified_date=?,checkin_notified_date=? WHERE id=?",
+                          (datetime.now().isoformat(timespec='seconds'), date.today().isoformat(), date.today().isoformat(), meal_id))
+                if meal['meal_source'] == 'home':
+                    recipe = c.execute('SELECT meal_source,plates_ready FROM recipes WHERE id=?', (recipe_id,)).fetchone()
+                    remaining = max(0, int(recipe['plates_ready'] or 0) - 1)
+                    c.execute('UPDATE recipes SET plates_ready=? WHERE id=?', (remaining, recipe_id))
+                    pending_left = c.execute("SELECT COUNT(*) FROM daily_meals WHERE recipe_id=? AND status='pending'", (recipe_id,)).fetchone()[0]
+                    if remaining == 0 and pending_left == 0:
+                        _ensure_cook_reminder(c, recipe_id, date.today() + timedelta(days=1))
+                    elif remaining > 0:
+                        c.execute("UPDATE meal_cook_reminders SET status='done' WHERE recipe_id=? AND status='open'", (recipe_id,))
+            else:
+                old_day = date.fromisoformat(meal['plan_date'])
+                destination = max(old_day + timedelta(days=1), date.today() + timedelta(days=1))
+                delta = (destination - old_day).days
+                later = c.execute("SELECT id,plan_date,recipe_id FROM daily_meals WHERE plan_date>? AND status='pending' ORDER BY plan_date,id",
+                                  (old_day.isoformat(),)).fetchall()
+                moving = [dict(meal)] + [dict(row) for row in later]
+                destinations = _shift_pending_meal_sequence(c, moving, delta, destination)
+                delta = (destinations[int(meal_id)] - old_day).days
+            if eaten:
+                _recalculate_recipe_due(c, recipe_id)
+            updated = dict(c.execute('SELECT * FROM daily_meals WHERE id=?', (meal_id,)).fetchone())
+    result = {**updated, 'shift_days': 0 if eaten else delta}
+    if eaten:
+        weekly = _outside_meal_week_status(date.today())
+        result.update(weekly)
+        if meal['meal_source'] == 'outside' and weekly['outside_limit_exceeded']:
+            result['outside_warning'] = _outside_meal_warning(weekly['outside_plates_this_week'])
+    return result
 
 
 def _undo_daily_meal_confirmation(meal_id: int) -> dict:
@@ -2714,7 +2905,14 @@ def confirm_daily_meal(meal_id: int, payload: Payload):
     if decision not in ('yes', 'no', 'eaten', 'not_today'):
         raise HTTPException(400, 'Decision must be yes, no or undo.')
     try:
-        return _confirm_daily_meal(meal_id, decision in ('yes', 'eaten'))
+        result = _confirm_daily_meal(meal_id, decision in ('yes', 'eaten'))
+        if result.get('outside_warning'):
+            _record_mikasa_activity(
+                'web', 'action', 'outside_meal_limit', 'meal.outside_limit', 'warn',
+                f"Confirmed an Outside plate · {result.get('outside_plates_this_week', 0)} this week",
+                result['outside_warning'],
+            )
+        return result
     except ValueError as exc:
         raise HTTPException(404, str(exc))
 
@@ -3949,6 +4147,7 @@ def summary():
     days_to_next_bill = (date.fromisoformat(next_bill['due_date']) - today_date).days if next_bill else None
     return {
       'today': today,
+      'outside_meal_week_status': _outside_meal_week_status(today_date),
       'today_agenda': agenda,
       'today_agenda_count': agenda['count'],
       'today_open_items': agenda['open_count'],
@@ -6031,7 +6230,10 @@ async def _telegram_command_core(text: str) -> str:
         except ValueError as exc:
             return str(exc)
         if eaten:
-            return mikasa_persona.meal_confirmed()
+            message = mikasa_persona.meal_confirmed()
+            if updated.get('outside_warning'):
+                message += '\n\n' + updated['outside_warning']
+            return message
         delay = int(updated.get('shift_days') or 1)
         return mikasa_persona.meal_moved(_telegram_date_label(updated['plan_date'], True), delay)
 
