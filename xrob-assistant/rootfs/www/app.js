@@ -1,7 +1,7 @@
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const isoDate=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
 let today=isoDate(new Date());let cache={},calendarMonth=new Date(today+'T12:00:00'),mealFilter='all',refreshSequence=0;
-const titles={overview:'Good day.',calendar:'Planner',fitness:'Fitness',bills:'Bills & payments',care:'Routines',meals:'Meals',settings:'Settings & Telegram'};
+const titles={overview:'Good day.',calendar:'Planner',fitness:'Fitness',bills:'Bills & payments',care:'Routines',meals:'Meals',mikasa:'Mikasa Studio',settings:'Settings & integrations'};
 let selectedCalendarDate=today;
 function formatDate(v){if(!v)return '—';const m=String(v).match(/^(\d{4})-(\d{2})-(\d{2})/);return m?`${m[3]}/${m[2]}/${m[1].slice(-2)}`:String(v)}
 function formatDateTime(v){if(!v)return '—';const s=String(v);return `${formatDate(s)}${s.includes('T')?' '+s.slice(11,16):''}`}
@@ -72,6 +72,14 @@ function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&l
 function stat(label,value,hint=''){return `<div class="stat"><div class="label">${label}</div><div class="value">${value}</div><div class="hint">${hint}</div></div>`}
 function uniqueWeightsPerDay(weights){const byDay=new Map();for(const w of [...weights].sort((a,b)=>Number(a.id)-Number(b.id)))byDay.set(w.date,w);return [...byDay.values()].sort((a,b)=>a.date.localeCompare(b.date)||Number(a.id)-Number(b.id))}
 function weightLatest(weights){return uniqueWeightsPerDay(weights).slice(-1)[0]}
+function weightTrendCopy(progress){
+ if(!progress?.latest)return 'No weigh-ins recorded yet';
+ if(!progress.previous)return 'One weigh-in saved · another is needed to compare';
+ const change=Number(progress.change_kg||0),amount=`${formatKg(Math.abs(change))} kg`;
+ if(progress.direction==='increased')return `↑ Increased by ${amount} since ${formatDate(progress.previous.date)}`;
+ if(progress.direction==='decreased')return `↓ Decreased by ${amount} since ${formatDate(progress.previous.date)}`;
+ return `Unchanged since ${formatDate(progress.previous.date)}`;
+}
 function estimateCalories(duration,weights){const latest=weightLatest(weights);const kg=latest?Number(latest.kg):70;return Math.round((3.5*3.5*kg/200)*Number(duration||0))}
 function updateTreadmillPreview(){const d=Number($('#treadmill-form [name="duration_min"]')?.value||0);const el=$('#treadmill-calorie-preview');if(!el)return;const kg=weightLatest(cache.weights||[]);if(d>0){el.textContent=`${estimateCalories(d,cache.weights||[])} kcal`;el.title=kg?`Estimate based on ${formatKg(kg.kg)} kg`: 'Estimate uses a 70 kg default because no weight is saved yet.'}else el.textContent='— kcal'}
 function weekStartISO(v){const d=new Date(v+'T12:00:00');d.setDate(d.getDate()-((d.getDay()+6)%7));return isoDate(d)}
@@ -110,7 +118,9 @@ function renderFitnessStats(treadmills,workouts,weights){
  const startISO=addDaysISO(today,-83);
  const treadmillMins=treadmills.filter(x=>x.date>=startISO&&x.date<=today).reduce((a,x)=>a+Number(x.duration_min||0),0);
  const gymCount=workouts.filter(x=>x.date>=startISO&&x.date<=today).length;
- $('#fitness-stats').innerHTML=stat('Workouts',all.length,'Treadmill + gym')+stat('This month',thisMonth,'Sessions')+stat('Week streak',streak,'Consecutive active weeks')+stat('This week avg weight',weeklyAverage===null?'—':`${formatKg(weeklyAverage)} kg`,`${thisWeekWeights.length} weight ${thisWeekWeights.length===1?'entry':'entries'} this week`)+stat('Treadmill avg / week',`${Math.round(treadmillMins/12)} min`,'Last 12 weeks')+stat('Gym avg / week',`${(gymCount/12).toFixed(1)}`,'Sessions · last 12 weeks');
+ const uniqueWeights=uniqueWeightsPerDay(weights),latest=uniqueWeights[uniqueWeights.length-1],previous=uniqueWeights[uniqueWeights.length-2],weightDelta=latest&&previous?Number(latest.kg)-Number(previous.kg):null;
+ const deltaLabel=weightDelta===null?'Need another weigh-in':Math.abs(weightDelta)<0.01?'Unchanged':`${weightDelta>0?'↑ ':'↓ '}${formatKg(Math.abs(weightDelta))} kg`;
+ $('#fitness-stats').innerHTML=stat('Workouts',all.length,'Treadmill + gym')+stat('This month',thisMonth,'Sessions')+stat('Week streak',streak,'Consecutive active weeks')+stat('Since previous',deltaLabel,previous?`Compared with ${formatDate(previous.date)}`:'Weight trend')+stat('This week avg weight',weeklyAverage===null?'—':`${formatKg(weeklyAverage)} kg`,`${thisWeekWeights.length} weight ${thisWeekWeights.length===1?'entry':'entries'} this week`)+stat('Treadmill avg / week',`${Math.round(treadmillMins/12)} min`,'Last 12 weeks')+stat('Gym avg / week',`${(gymCount/12).toFixed(1)}`,'Sessions · last 12 weeks');
 }
 function renderWeightHistory(weights){
  const sorted=[...uniqueWeightsPerDay(weights)].sort((a,b)=>b.date.localeCompare(a.date)||Number(b.id)-Number(a.id));
@@ -208,9 +218,13 @@ async function refresh(){const requestId=++refreshSequence;try{
   + dailyMeals.filter(m=>m.plan_date===tomorrowISO).length
   + cookReminders.filter(r=>r.due_date===tomorrowISO&&r.status==='open').length
   + billGroups.filter(group=>group.next&&group.next.due_date===tomorrowISO).length;
- $('#stats').innerHTML=stat("Today's items",Number(todayAgenda.count||0),`${Number(todayAgenda.open_count||0)} to handle · ${Number(todayAgenda.completed_count||0)} completed`)+stat('Tomorrow schedules',tomorrowSchedules,'All scheduled items')+stat('Latest weight',sum.latest_weight?formatKg(sum.latest_weight.kg)+' kg':'—','Fitness log')+stat('Upcoming bills',billCountdown(nextBill),billHint);
+ const weightProgress=sum.weight_progress||{};
+ const latestWeightHint=weightProgress.previous?weightTrendCopy(weightProgress):sum.latest_weight?'One weigh-in saved · trend starts with the next entry':'Fitness log';
+ $('#stats').innerHTML=stat("Today's items",Number(todayAgenda.count||0),`${Number(todayAgenda.open_count||0)} to handle · ${Number(todayAgenda.completed_count||0)} completed`)+stat('Tomorrow schedules',tomorrowSchedules,'All scheduled items')+stat('Latest weight',sum.latest_weight?formatKg(sum.latest_weight.kg)+' kg':'—',latestWeightHint)+stat('Upcoming bills',billCountdown(nextBill),billHint);
  renderTodayMeal();renderTodayAgenda(todayAgenda);renderTodayProgress(todayAgenda);
- $('#fitness-snapshot').innerHTML=`<div><div class="big-number">${sum.latest_weight?formatKg(sum.latest_weight.kg)+' kg':'—'}</div><small class="muted">Latest weight</small></div><div><div class="big-number">${treadmills.length}</div><small class="muted">Treadmill sessions</small></div><div><div class="big-number">${workouts.length}</div><small class="muted">Gym workouts</small></div>`;
+ const weightTone=weightProgress.direction==='decreased'?'down':weightProgress.direction==='increased'?'up':'steady';
+ $('#fitness-snapshot').innerHTML=`<div><div class="big-number">${sum.latest_weight?formatKg(sum.latest_weight.kg)+' kg':'—'}</div><small class="muted">Latest weight</small><small class="weight-trend ${weightTone}">${esc(weightTrendCopy(weightProgress))}</small></div><div><div class="big-number">${treadmills.length}</div><small class="muted">Treadmill sessions</small></div><div><div class="big-number">${workouts.length}</div><small class="muted">Gym workouts</small></div>`;
+ const weightInsight=$('#weight-progress-insight');if(weightInsight){weightInsight.className=`weight-progress-insight ${weightTone}`;weightInsight.textContent=sum.latest_weight?weightTrendCopy(weightProgress):'Record your first weigh-in to start tracking changes.';}
  renderCalendar(events);
  renderWeightHistory(weights);renderWeightGraph(weights);renderWeeklyWeightAverages(weights);
  $('#treadmill-history-count').textContent=`${treadmills.length} sessions`;
@@ -261,7 +275,7 @@ function renderCalendar(events){
 }
 function shiftCalendarMonth(delta){calendarMonth=new Date(calendarMonth.getFullYear(),calendarMonth.getMonth()+delta,1);selectedCalendarDate=isoDate(calendarMonth);renderCalendar(cache.events||[])}
 $('#month-prev').onclick=()=>shiftCalendarMonth(-1);$('#month-next').onclick=()=>shiftCalendarMonth(1);$('#month-today').onclick=()=>{calendarMonth=new Date(today+'T12:00:00');selectedCalendarDate=today;renderCalendar(cache.events||[])};$('#calendar-day-today').onclick=()=>{calendarMonth=new Date(today+'T12:00:00');selectedCalendarDate=today;renderCalendar(cache.events||[])};$('#calendar-grid').addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.closest('[data-calendar-date]')){e.preventDefault();selectedCalendarDate=e.target.closest('[data-calendar-date]').dataset.calendarDate;renderCalendar(cache.events||[])}});
-function navigate(page){if(!titles[page]||!$('#'+CSS.escape(page)+'.page'))return;$$('.page').forEach(p=>p.classList.toggle('active',p.id===page));$$('#nav button').forEach(b=>{const active=b.dataset.page===page;b.classList.toggle('active',active);if(active)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});document.body.classList.toggle('inner-page',page!=='overview');$('#page-title').textContent=titles[page]||'XROB'}
+function navigate(page){if(!titles[page]||!$('#'+CSS.escape(page)+'.page'))return;$$('.page').forEach(p=>p.classList.toggle('active',p.id===page));$$('#nav button').forEach(b=>{const active=b.dataset.page===page;b.classList.toggle('active',active);if(active)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});document.body.classList.toggle('inner-page',page!=='overview');$('#page-title').textContent=titles[page]||'XROB';if(page==='mikasa')loadMikasaStudio()}
 $('#nav').addEventListener('click',e=>{let b=e.target.closest('[data-page]');if(b)navigate(b.dataset.page)});
 document.addEventListener('click',e=>{let calendarDay=e.target.closest('[data-calendar-date]');if(calendarDay){selectedCalendarDate=calendarDay.dataset.calendarDate;renderCalendar(cache.events||[])}let go=e.target.closest('[data-go]');if(go)navigate(go.dataset.go);let del=e.target.closest('[data-delete]');if(del){let [r,id]=del.dataset.delete.split(':');if(!confirm('Delete this record? This cannot be undone.'))return;api(r+'/'+id,{method:'DELETE'}).then(()=>{toast('Deleted');refresh()}).catch(err=>toast(err.message))}let deleteMeal=e.target.closest('[data-delete-recipe]');if(deleteMeal){deleteRecipeOption(Number(deleteMeal.dataset.deleteRecipe));return}let done=e.target.closest('[data-taskdone]');if(done)api('tasks/'+done.dataset.taskdone,{method:'PATCH',body:JSON.stringify({data:{status:'done'}})}).then(()=>{toast('Task completed');refresh()});let pay=e.target.closest('[data-pay]');if(pay)api('bills/'+pay.dataset.pay+'/pay',{method:'POST'}).then(()=>{toast('Bill marked paid');refresh()}).catch(err=>toast(err.message));let editBill=e.target.closest('[data-edit-bill]');if(editBill){const b=(cache.bills||[]).find(x=>x.id===Number(editBill.dataset.editBill));if(b)openModal('bill',b)}let editPayment=e.target.closest('[data-edit-payment]');if(editPayment){const b=(cache.bills||[]).find(x=>x.id===Number(editPayment.dataset.editPayment));if(b)openModal('bill_payment',b)}let comp=e.target.closest('[data-complete]');if(comp)api('routines/'+comp.dataset.complete+'/complete',{method:'POST'}).then(()=>{toast('Routine completed');refresh()}).catch(err=>toast(err.message));let tomorrow=e.target.closest('[data-tomorrow]');if(tomorrow)api('routines/'+tomorrow.dataset.tomorrow+'/tomorrow',{method:'POST'}).then(result=>{toast(`${result.name||'Routine'} moved to tomorrow`);refresh()}).catch(err=>toast(err.message));let edit=e.target.closest('[data-edit-routine]');if(edit){const r=(cache.routines||[]).find(x=>x.id===Number(edit.dataset.editRoutine));if(r)openModal('routine',r)}let editRecord=e.target.closest('[data-edit-routine-record]');if(editRecord){const r=(cache.routines||[]).find(x=>x.id===Number(editRecord.dataset.editRoutineRecord));if(r)openModal('routine_record',{...r,completed_at:r.last_done||today})}let modal=e.target.closest('[data-modal]');if(modal)openModal(modal.dataset.modal)});
 const configs={planner:{title:'Add planner item'},bill:{title:'Add bill',resource:'bills',fields:[['name','Bill name','text',true],['amount_mad','Amount (MAD · optional)','number',false],['due_date','Due date','date',true],['recurrence','Recurrence','select',['none','monthly','quarterly','yearly']],['notes','Notes','textarea']]},bill_payment:{title:'Edit payment record'},routine:{title:'Add routine',resource:'routines',fields:[['name','Routine name','text',true],['interval_days','Repeat every (days)','number',true],['routine_time','Routine time (24-hour)','time24'],['routine_late_time','Late reminder time (optional)','time24'],['category','Category','text'],['notes','Notes','textarea']]},routine_record:{title:'Edit last completion record',resource:'routines',fields:[['completed_at','Last completed on','date',true]]}};
@@ -545,29 +559,38 @@ async function deleteMikasaPhoto(filename){
 $('#mikasa-photo-upload')?.addEventListener('click',uploadMikasaPhotos);
 $('#mikasa-photo-gallery')?.addEventListener('click',event=>{const button=event.target.closest('[data-delete-mikasa-photo]');if(button)deleteMikasaPhoto(button.dataset.deleteMikasaPhoto)});
 
+let mikasaLearningStatus='open';
 async function loadMikasaLearning(){
  const host=$('#mikasa-learning-list'),status=$('#mikasa-learning-status'),badge=$('#mikasa-learning-count');
  if(!host)return;
- if(status)status.textContent='Loading missed-message log…';
+ if(status)status.textContent='Loading Mikasa learning database…';
  try{
-  const data=await api('mikasa/learning?status=open&limit=100');
+  const data=await api(`mikasa/learning?status=${encodeURIComponent(mikasaLearningStatus)}&limit=1000`);
   const counts=data.counts||{new:0,learned:0,ignored:0};
-  if(badge)badge.textContent=`${counts.new||0} missed message pattern${Number(counts.new||0)===1?'':'s'}`;
+  if(badge)badge.textContent=`${counts.new||0} to review · ${counts.learned||0} learned · ${counts.ignored||0} ignored`;
   const items=data.items||[];
-  if(status)status.textContent=items.length?`${items.length} distinct message pattern${items.length===1?'':'s'} · repeated messages are grouped and counted.`:'No missed text messages yet. Mikasa will save any message she cannot confidently understand.';
-  if(!items.length){host.innerHTML='<div class="empty">Nothing missed so far. Your secretary is keeping up. 💋</div>';return}
+  if(status)status.textContent=items.length?`${items.length} saved phrase${items.length===1?'':'s'} · repeated messages are grouped and counted.`:'No entries in this view.';
+  if(!items.length){host.innerHTML=empty('No phrases here. Mikasa will save an unfamiliar message when learning is enabled.');return}
   host.innerHTML=items.map(item=>{
-   const seen=Number(item.occurrences||1);
-   const date=String(item.last_seen_at||'').replace('T',' ').slice(0,16);
-   return `<article class="mikasa-learning-card"><div class="mikasa-learning-card-head"><span class="tag warn">Missed message</span><small>Seen ${seen} time${seen===1?'':'s'} · Last ${esc(date||'unknown')}</small><button type="button" class="mini-btn danger mikasa-learning-delete" data-delete-learning="${Number(item.id)}" aria-label="Delete this missed message">Remove</button></div><div class="mikasa-learning-sample">${esc(item.sample_text)}</div></article>`;
+   const seen=Number(item.occurrences||1),date=String(item.last_seen_at||'').replace('T',' ').slice(0,16);
+   return `<article class="mikasa-learning-card" data-learning-card="${Number(item.id)}"><div class="mikasa-learning-card-head"><span class="tag ${item.status==='learned'?'good':item.status==='ignored'?'':'warn'}">${esc(item.status||'new')}</span><small>Seen ${seen} time${seen===1?'':'s'} · ${esc(date||'unknown')}</small></div><div class="mikasa-learning-sample">${esc(item.sample_text)}</div><label class="mikasa-learning-reply-label">Reply Mikasa should use<textarea data-learning-reply maxlength="1200" rows="2" placeholder="كتب هنا الجواب اللي بغيتيها تجاوب به…">${esc(item.teaching_reply||'')}</textarea></label><label class="mikasa-learning-note-label">Meaning / notes <input data-learning-note maxlength="500" value="${esc(item.intent_note||'')}" placeholder="Optional: explain what this phrase means"></label><div class="action-group mikasa-learning-actions"><button type="button" class="primary" data-teach-learning="${Number(item.id)}">${item.status==='learned'?'Save reply':'Teach Mikasa'}</button>${item.status!=='ignored'?`<button type="button" class="mini-btn" data-ignore-learning="${Number(item.id)}">Ignore</button>`:`<button type="button" class="mini-btn" data-reopen-learning="${Number(item.id)}">Reopen</button>`}<button type="button" class="mini-btn danger" data-delete-learning="${Number(item.id)}">Remove</button></div></article>`;
   }).join('');
- }catch(error){if(status)status.textContent=`Could not load missed-message log: ${error.message}`}
+ }catch(error){if(status)status.textContent=`Could not load Mikasa learning database: ${error.message}`}
 }
-async function deleteMikasaLearning(id){
- if(!confirm('Remove this missed message from Mikasa’s log?'))return;
- try{await api(`mikasa/learning/${id}`,{method:'DELETE'});toast('Missed message removed');await loadMikasaLearning()}
+async function saveMikasaLearning(id,statusValue){
+ const card=$(`[data-learning-card="${id}"]`);if(!card)return;
+ const reply=card.querySelector('[data-learning-reply]')?.value.trim()||'';
+ const note=card.querySelector('[data-learning-note]')?.value.trim()||'';
+ if(statusValue==='learned'&&!reply){toast('Write the reply you want Mikasa to use first.');return}
+ try{await api(`mikasa/learning/${id}`,{method:'PATCH',body:JSON.stringify({data:{status:statusValue,teaching_reply:reply,intent_note:note}})});toast(statusValue==='learned'?'Mikasa learned this reply':'Learning entry updated');await loadMikasaLearning()}
  catch(error){toast(error.message)}
 }
+async function deleteMikasaLearning(id){
+ if(!confirm('Remove this phrase from Mikasa’s learning database?'))return;
+ try{await api(`mikasa/learning/${id}`,{method:'DELETE'});toast('Phrase removed');await loadMikasaLearning()}
+ catch(error){toast(error.message)}
+}
+
 async function loadMikasaUpdateStatus(){
  const status=$('#mikasa-update-status');if(!status)return;
  try{
@@ -585,6 +608,160 @@ function humanBytes(value){
  while(size>=1024&&index<units.length-1){size/=1024;index++}
  return `${size.toFixed(size>=100?0:1)} ${units[index]}`;
 }
+
+let mikasaStudioPromise=null;
+function showMikasaTab(name){
+ $$('.mikasa-tab').forEach(button=>{const active=button.dataset.mikasaTab===name;button.classList.toggle('active',active);button.setAttribute('aria-selected',String(active));button.tabIndex=active?0:-1});
+ $$('[data-mikasa-panel]').forEach(panel=>{const active=panel.dataset.mikasaPanel===name;panel.hidden=!active;panel.classList.toggle('active',active)});
+ if(name==='learning')loadMikasaLearning();
+ if(name==='activity')loadMikasaActivity();
+ if(name==='knowledge'){loadMikasaKnowledge();loadMikasaConversations()}
+}
+$$('.mikasa-tab').forEach(button=>button.addEventListener('click',()=>showMikasaTab(button.dataset.mikasaTab)));
+$('.mikasa-tabs')?.addEventListener('keydown',event=>{
+ if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
+ event.preventDefault();const tabs=$$('.mikasa-tab');const current=tabs.indexOf(document.activeElement);let next=current;
+ if(event.key==='Home')next=0;else if(event.key==='End')next=tabs.length-1;else next=(current+(event.key==='ArrowRight'?1:-1)+tabs.length)%tabs.length;
+ const target=tabs[next];if(target){showMikasaTab(target.dataset.mikasaTab);target.focus()}
+});
+async function loadMikasaBrainSettings(){
+ const status=$('#mikasa-brain-feedback');if(!status)return;
+ try{
+  const data=await api('mikasa/brain');
+  $('#mikasa-language').value=data.language||'darija';
+  $('#mikasa-tone').value=data.tone||'warm';
+  $('#mikasa-custom-instructions').value=data.custom_instructions||'';
+  $('#mikasa-activity-enabled').checked=data.activity_logging_enabled!==false;
+  $('#mikasa-learning-enabled-local').checked=data.learning_enabled!==false;
+  status.textContent=`Local deterministic engine · ${data.knowledge_count||0} saved phrases · ${data.learned_count||0} taught replies · ${data.activity_count||0} activity entries`;
+  const chip=$('#mikasa-model-chip');if(chip)chip.textContent='Local rules · No AI model';
+  const tag=$('#mikasa-brain-status');if(tag){tag.textContent='Local-only';tag.className='tag good';}
+  const studio=$('#mikasa-studio-status');if(studio){studio.textContent='Darija-first · Local-only';studio.className='tag good';}
+ }catch(error){status.textContent=`Could not load Mikasa settings: ${error.message}`}
+}
+async function saveMikasaBrainSettings(){
+ const button=$('#mikasa-brain-save'),feedback=$('#mikasa-brain-feedback');button.disabled=true;button.textContent='Saving…';
+ try{
+  const data=await api('mikasa/brain',{method:'POST',body:JSON.stringify({data:{language:$('#mikasa-language').value,tone:$('#mikasa-tone').value,custom_instructions:$('#mikasa-custom-instructions').value.trim(),activity_logging_enabled:$('#mikasa-activity-enabled').checked,learning_enabled:$('#mikasa-learning-enabled-local').checked}})});
+  if(feedback)feedback.textContent=`Saved locally · ${data.language} · activity logging ${data.activity_logging_enabled?'on':'off'}`;
+  toast('Mikasa local settings saved');await loadMikasaBrainSettings();await loadMikasaLearning();
+ }catch(error){if(feedback)feedback.textContent=error.message;toast(error.message)}
+ finally{button.disabled=false;button.textContent='Save local settings'}
+}
+$('#mikasa-brain-save')?.addEventListener('click',saveMikasaBrainSettings);
+$('#mikasa-context-refresh')?.addEventListener('click',loadMikasaContextPreview);
+$('#mikasa-chat-refresh')?.addEventListener('click',loadMikasaChatHistory);
+$('#mikasa-knowledge-search')?.addEventListener('input',renderMikasaKnowledge);
+let mikasaKnowledgeCache=[];
+function renderMikasaKnowledge(){
+ const host=$('#mikasa-knowledge-list'),count=$('#mikasa-knowledge-count');if(!host)return;
+ const allItems=mikasaKnowledgeCache,term=($('#mikasa-knowledge-search')?.value||'').trim().toLocaleLowerCase();
+ const items=term?allItems.filter(item=>[item.phrase,item.reply,item.category,item.notes].some(value=>String(value||'').toLocaleLowerCase().includes(term))):allItems;
+ if(count)count.textContent=`${items.length} shown · ${allItems.length} total`;
+ if(!items.length){host.innerHTML=empty(allItems.length?'No matching knowledge entries.':'Your custom knowledge database is empty. Add a phrase and the exact Darija reply you want her to use.');return}
+ host.innerHTML=items.map(item=>`<article class="mikasa-knowledge-card"><div class="mikasa-knowledge-copy"><div class="mikasa-knowledge-meta"><span class="tag ${Number(item.enabled)?'good':'warn'}">${Number(item.enabled)?'Active':'Paused'}</span><span class="tag">${esc(item.locale||'darija')}</span><span class="tag">${esc(item.category||'custom')}</span></div><b>When you say: ${esc(item.phrase)}</b><p>${esc(item.reply)}</p>${item.notes?`<small>${esc(item.notes)}</small>`:''}</div><div class="action-group"><button class="mini-btn" type="button" data-edit-knowledge="${Number(item.id)}">Edit</button><button class="mini-btn" type="button" data-toggle-knowledge="${Number(item.id)}" data-enabled="${Number(item.enabled)?'1':'0'}">${Number(item.enabled)?'Pause':'Enable'}</button><button class="mini-btn danger" type="button" data-delete-knowledge="${Number(item.id)}">Delete</button></div></article>`).join('');
+}
+async function loadMikasaKnowledge(){
+ const host=$('#mikasa-knowledge-list');if(!host)return;
+ try{const data=await api('mikasa/knowledge?limit=1000');mikasaKnowledgeCache=data.items||[];renderMikasaKnowledge()}
+ catch(error){host.textContent=`Could not load knowledge database: ${error.message}`}
+}
+
+function resetMikasaKnowledgeForm(){
+ $('#mikasa-knowledge-id').value='';$('#mikasa-knowledge-phrase').value='';$('#mikasa-knowledge-reply').value='';$('#mikasa-knowledge-locale').value='darija';$('#mikasa-knowledge-category').value='custom';$('#mikasa-knowledge-submit').textContent='＋ Add phrase';$('#mikasa-knowledge-cancel').hidden=true;
+}
+$('#mikasa-knowledge-form')?.addEventListener('submit',async event=>{
+ event.preventDefault();const id=$('#mikasa-knowledge-id').value;
+ const data={phrase:$('#mikasa-knowledge-phrase').value.trim(),reply:$('#mikasa-knowledge-reply').value.trim(),locale:$('#mikasa-knowledge-locale').value,category:$('#mikasa-knowledge-category').value.trim()||'custom'};
+ const button=$('#mikasa-knowledge-submit');button.disabled=true;
+ try{await api(id?`mikasa/knowledge/${id}`:'mikasa/knowledge',{method:id?'PATCH':'POST',body:JSON.stringify({data})});toast(id?'Knowledge reply updated':'Phrase added to Mikasa database');resetMikasaKnowledgeForm();await loadMikasaKnowledge()}
+ catch(error){toast(error.message)}finally{button.disabled=false}
+});
+$('#mikasa-knowledge-cancel')?.addEventListener('click',resetMikasaKnowledgeForm);
+async function deleteMikasaKnowledge(id){if(!confirm('Delete this custom phrase and its reply?'))return;try{await api(`mikasa/knowledge/${id}`,{method:'DELETE'});toast('Custom knowledge removed');await loadMikasaKnowledge()}catch(error){toast(error.message)}}
+async function toggleMikasaKnowledge(id,enabled){try{await api(`mikasa/knowledge/${id}`,{method:'PATCH',body:JSON.stringify({data:{enabled}})});await loadMikasaKnowledge()}catch(error){toast(error.message)}}
+let mikasaConversationOffset=0;let mikasaConversationTotal=0;const MIKASA_CONVERSATION_PAGE_SIZE=100;
+async function loadMikasaConversations(){
+ const host=$('#mikasa-conversation-list'),count=$('#mikasa-conversation-count');if(!host)return;
+ try{const items=await api(`mikasa/conversations?limit=${MIKASA_CONVERSATION_PAGE_SIZE}&offset=${mikasaConversationOffset}`);if(count)count.textContent=`${Math.min(mikasaConversationTotal,mikasaConversationOffset+items.length)} of ${mikasaConversationTotal} saved`;if(!items.length){host.innerHTML=empty('No conversations saved yet. Talk to Mikasa to build your local history.');return}
+ host.innerHTML=[...items].reverse().map(item=>`<article class="mikasa-conversation-card"><div class="mikasa-conversation-meta"><span>${esc(item.source||'chat')}</span><small>${esc(String(item.created_at||'').replace('T',' ').slice(0,16))}</small></div><div class="mikasa-conversation-user"><b>You</b><p>${esc(item.user_text)}</p></div><div class="mikasa-conversation-reply"><b>Mikasa</b><p>${esc(item.reply_text)}</p></div><div class="action-group"><button type="button" class="mini-btn" data-teach-conversation="${Number(item.id)}">Save as custom phrase</button><button type="button" class="mini-btn danger" data-delete-conversation="${Number(item.id)}">Remove log</button></div><span class="mikasa-conversation-hidden" data-conversation-user="${Number(item.id)}" hidden>${esc(item.user_text)}</span><span class="mikasa-conversation-hidden" data-conversation-reply="${Number(item.id)}" hidden>${esc(item.reply_text)}</span></article>`).join('')+`<div class="mikasa-conversation-pagination"><button type="button" class="mini-btn" data-mikasa-conversation-prev ${mikasaConversationOffset<=0?'disabled':''}>← Newer</button><span>${mikasaConversationTotal?`${mikasaConversationOffset+1}–${Math.min(mikasaConversationTotal,mikasaConversationOffset+items.length)}`:'0'} / ${mikasaConversationTotal}</span><button type="button" class="mini-btn" data-mikasa-conversation-next ${mikasaConversationOffset+items.length>=mikasaConversationTotal?'disabled':''}>Older →</button></div>`;
+ }catch(error){host.textContent=`Could not load conversation history: ${error.message}`}
+}
+async function deleteMikasaConversation(id){if(!confirm('Remove this conversation from the local history?'))return;try{await api(`mikasa/conversations/${id}`,{method:'DELETE'});await loadMikasaContextPreview();await loadMikasaConversations()}catch(error){toast(error.message)}}
+function teachConversation(id){const host=$(`[data-delete-conversation="${id}"]`)?.closest('.mikasa-conversation-card');if(!host)return;$('#mikasa-knowledge-id').value='';$('#mikasa-knowledge-phrase').value=host.querySelector(`[data-conversation-user="${id}"]`).textContent;$('#mikasa-knowledge-reply').value=host.querySelector(`[data-conversation-reply="${id}"]`).textContent;$('#mikasa-knowledge-locale').value=$('#mikasa-language')?.value||'darija';$('#mikasa-knowledge-category').value='conversation';$('#mikasa-knowledge-submit').textContent='＋ Save this reply';$('#mikasa-knowledge-cancel').hidden=false;showMikasaTab('knowledge');$('#mikasa-knowledge-phrase').focus()}
+$('#mikasa-knowledge-list')?.addEventListener('click',event=>{const edit=event.target.closest('[data-edit-knowledge]');if(edit){const item=mikasaKnowledgeCache.find(x=>Number(x.id)===Number(edit.dataset.editKnowledge));if(!item)return;$('#mikasa-knowledge-id').value=item.id;$('#mikasa-knowledge-phrase').value=item.phrase;$('#mikasa-knowledge-reply').value=item.reply;$('#mikasa-knowledge-locale').value=item.locale;$('#mikasa-knowledge-category').value=item.category;$('#mikasa-knowledge-submit').textContent='Save changes';$('#mikasa-knowledge-cancel').hidden=false;$('#mikasa-knowledge-phrase').focus();return}const del=event.target.closest('[data-delete-knowledge]');if(del){deleteMikasaKnowledge(Number(del.dataset.deleteKnowledge));return}const toggle=event.target.closest('[data-toggle-knowledge]');if(toggle)toggleMikasaKnowledge(Number(toggle.dataset.toggleKnowledge),toggle.dataset.enabled!=='1')});
+$('#mikasa-conversation-list')?.addEventListener('click',event=>{const prev=event.target.closest('[data-mikasa-conversation-prev]');if(prev&&!prev.disabled){mikasaConversationOffset=Math.max(0,mikasaConversationOffset-MIKASA_CONVERSATION_PAGE_SIZE);loadMikasaConversations();return}const next=event.target.closest('[data-mikasa-conversation-next]');if(next&&!next.disabled){mikasaConversationOffset=Math.min(Math.max(0,mikasaConversationTotal-1),mikasaConversationOffset+MIKASA_CONVERSATION_PAGE_SIZE);loadMikasaConversations();return}const teach=event.target.closest('[data-teach-conversation]');if(teach){teachConversation(Number(teach.dataset.teachConversation));return}const del=event.target.closest('[data-delete-conversation]');if(del)deleteMikasaConversation(Number(del.dataset.deleteConversation))});
+$('#mikasa-learning-list')?.addEventListener('click',event=>{const teach=event.target.closest('[data-teach-learning]');if(teach){saveMikasaLearning(Number(teach.dataset.teachLearning),'learned');return}const ignore=event.target.closest('[data-ignore-learning]');if(ignore){saveMikasaLearning(Number(ignore.dataset.ignoreLearning),'ignored');return}const reopen=event.target.closest('[data-reopen-learning]');if(reopen){saveMikasaLearning(Number(reopen.dataset.reopenLearning),'new');return}const del=event.target.closest('[data-delete-learning]');if(del)deleteMikasaLearning(Number(del.dataset.deleteLearning))});
+$('#mikasa-learning-filter')?.addEventListener('change',event=>{mikasaLearningStatus=event.target.value;loadMikasaLearning()});
+let mikasaActivityOffset=0;
+const MIKASA_ACTIVITY_PAGE_SIZE=50;
+let mikasaActivityTotal=0;
+let mikasaActivityItems=[];
+function renderMikasaActivity(data){
+ const host=$('#mikasa-activity-list'),summary=$('#mikasa-activity-summary');if(!host)return;
+ const counts=data.counts||{};
+ if(summary)summary.innerHTML=[['Actions',counts.action||0],['Commands',counts.command||0],['Conversations',counts.conversation||0],['Missed',counts.missed||0],['Errors',counts.error||0]].map(([label,value])=>`<div class="mikasa-activity-stat"><span>${label}</span><b>${Number(value).toLocaleString()}</b></div>`).join('');
+ mikasaActivityItems=data.items||[];mikasaActivityTotal=Number(data.total||0);
+ const tag=$('#mikasa-activity-total');if(tag)tag.textContent=`${mikasaActivityTotal.toLocaleString()} saved`;
+ if(!mikasaActivityItems.length){host.innerHTML='<p class="muted">No matching activity yet. Messages and actions will appear here as Mikasa handles them.</p>'}
+ else host.innerHTML=mikasaActivityItems.map(item=>`<article class="mikasa-activity-card"><div class="mikasa-activity-head"><div class="mikasa-activity-tags"><span class="tag ${item.event_type==='missed'?'warn':item.event_type==='error'?'danger':item.event_type==='action'?'good':''}">${esc(item.event_type||'event')}</span><span class="tag">${esc(item.outcome||'processed')}</span><span class="tag">${esc(item.source||'local')}</span></div><small>${esc(String(item.created_at||'').replace('T',' ').slice(0,16))}</small></div><div class="mikasa-activity-meta"><b>${esc(item.operation||item.intent||'message')}</b><span>Intent: ${esc(item.intent||'—')} · Persona ${esc(item.persona_version||'—')}</span></div><div class="mikasa-activity-message"><b>User</b><p dir="auto">${esc(item.user_text||'')}</p></div><div class="mikasa-activity-reply"><b>Mikasa</b><p dir="auto">${esc(item.response_text||'')}</p></div>${item.error_type?`<small class="mikasa-activity-error">Error: ${esc(item.error_type)}</small>`:''}<div class="action-group"><button type="button" class="mini-btn danger" data-delete-activity="${Number(item.id)}">Delete log entry</button></div></article>`).join('');
+ const page=$('#mikasa-activity-page');if(page)page.textContent=mikasaActivityTotal?`${mikasaActivityOffset+1}–${Math.min(mikasaActivityTotal,mikasaActivityOffset+mikasaActivityItems.length)} of ${mikasaActivityTotal}`:'0 entries';
+ const newer=$('#mikasa-activity-newer'),older=$('#mikasa-activity-older');if(newer)newer.disabled=mikasaActivityOffset<=0;if(older)older.disabled=mikasaActivityOffset+mikasaActivityItems.length>=mikasaActivityTotal;
+}
+async function loadMikasaActivity(){
+ const host=$('#mikasa-activity-list');if(!host)return;
+ try{const filter=$('#mikasa-activity-filter')?.value||'all',q=$('#mikasa-activity-search')?.value.trim()||'';const data=await api(`mikasa/activity?event_type=${encodeURIComponent(filter)}&limit=${MIKASA_ACTIVITY_PAGE_SIZE}&offset=${mikasaActivityOffset}&q=${encodeURIComponent(q)}`);renderMikasaActivity(data)}
+ catch(error){host.textContent=`Could not load local activity log: ${error.message}`}
+}
+async function deleteMikasaActivity(id){if(!confirm('Delete this local activity record?'))return;try{await api(`mikasa/activity/${id}`,{method:'DELETE'});await loadMikasaActivity()}catch(error){toast(error.message)}}
+$('#mikasa-activity-list')?.addEventListener('click',event=>{const button=event.target.closest('[data-delete-activity]');if(button)deleteMikasaActivity(Number(button.dataset.deleteActivity))});
+$('#mikasa-activity-filter')?.addEventListener('change',()=>{mikasaActivityOffset=0;loadMikasaActivity()});
+let mikasaActivitySearchTimer=null;
+$('#mikasa-activity-search')?.addEventListener('input',()=>{if(mikasaActivitySearchTimer)clearTimeout(mikasaActivitySearchTimer);mikasaActivitySearchTimer=setTimeout(()=>{mikasaActivityOffset=0;loadMikasaActivity()},250)});
+$('#mikasa-activity-refresh')?.addEventListener('click',()=>loadMikasaActivity());
+$('#mikasa-activity-newer')?.addEventListener('click',()=>{mikasaActivityOffset=Math.max(0,mikasaActivityOffset-MIKASA_ACTIVITY_PAGE_SIZE);loadMikasaActivity()});
+$('#mikasa-activity-older')?.addEventListener('click',()=>{mikasaActivityOffset=Math.min(Math.max(0,mikasaActivityTotal-1),mikasaActivityOffset+MIKASA_ACTIVITY_PAGE_SIZE);loadMikasaActivity()});
+$('#mikasa-activity-clear')?.addEventListener('click',async()=>{if(!confirm('Permanently delete all local Mikasa activity logs? This does not delete conversations, taught phrases or missed-message learning entries.'))return;try{const result=await api('mikasa/activity/clear',{method:'POST',body:JSON.stringify({data:{confirm:'CLEAR'}})});mikasaActivityOffset=0;toast(`${result.deleted} activity entries cleared`);await loadMikasaActivity()}catch(error){toast(error.message)}});
+
+async function sendMikasaChat(message){
+ const history=$('#mikasa-chat-history'),input=$('#mikasa-chat-input'),button=$('#mikasa-chat-send');if(!message.trim()||button.disabled)return;
+ const emptyNode=history.querySelector('.mikasa-chat-empty');if(emptyNode)emptyNode.remove();
+ history.insertAdjacentHTML('beforeend',`<div class="mikasa-chat-message user"><span>You</span><p dir="auto">${esc(message)}</p></div>`);history.insertAdjacentHTML('beforeend','<div class="mikasa-chat-message assistant pending" id="mikasa-chat-pending"><span>Mikasa</span><p>كنقلب فالمعلومات المسجلة…</p></div>');history.scrollTop=history.scrollHeight;
+ button.disabled=true;input.disabled=true;
+ try{const result=await api('mikasa/chat',{method:'POST',body:JSON.stringify({data:{message}})});$('#mikasa-chat-pending')?.remove();history.insertAdjacentHTML('beforeend',`<div class="mikasa-chat-message assistant"><span>Mikasa 💗</span><p dir="auto">${esc(result.reply||'')}</p></div>`);history.scrollTop=history.scrollHeight;input.value='';}
+ catch(error){$('#mikasa-chat-pending')?.remove();history.insertAdjacentHTML('beforeend',`<div class="mikasa-chat-message assistant error"><span>Mikasa</span><p dir="auto">${esc(error.message)}</p></div>`);history.scrollTop=history.scrollHeight}
+ finally{button.disabled=false;input.disabled=false;input.focus();await loadMikasaContextPreview();await loadMikasaConversations()}
+}
+$('#mikasa-chat-form')?.addEventListener('submit',event=>{event.preventDefault();sendMikasaChat($('#mikasa-chat-input').value)});
+$('#mikasa-chat-input')?.addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();$('#mikasa-chat-form').requestSubmit()}});
+$$('[data-mikasa-prompt]').forEach(button=>button.addEventListener('click',()=>sendMikasaChat(button.dataset.mikasaPrompt)));
+async function loadMikasaContextPreview(){
+ const host=$('#mikasa-context-sources'),weight=$('#mikasa-context-weight');if(!host)return;
+ try{
+  const data=await api('mikasa/context-preview');mikasaConversationTotal=Number(data.conversation_count||0);
+  host.innerHTML=(data.domains||[]).map(item=>`<div class="mikasa-context-source"><span>${esc(String(item.resource||'').replaceAll('_',' '))}</span><b>${Number(item.count||0).toLocaleString()}</b></div>`).join('');
+  const progress=data.weight_progress||{};
+  if(!progress.latest){weight.textContent='Weight trend: no saved weigh-ins yet.'}
+  else if(!progress.previous){weight.textContent=`Latest weigh-in: ${Number(progress.latest.kg).toFixed(2)} kg · one entry saved, so no comparison is available yet.`}
+  else{const change=Number(progress.change_kg||0),direction=progress.direction==='increased'?'increased':progress.direction==='decreased'?'decreased':'unchanged';const overall=progress.first&&Number.isFinite(Number(progress.all_time_change_kg))?` · since first record ${progress.all_time_change_kg>0?'up':progress.all_time_change_kg<0?'down':'unchanged'} ${Math.abs(Number(progress.all_time_change_kg)).toFixed(2)} kg (${progress.first.date} → ${progress.latest.date})`:'';weight.textContent=`Weight awareness: ${direction} by ${Math.abs(change).toFixed(2)} kg · latest ${Number(progress.latest.kg).toFixed(2)} kg · previous ${Number(progress.previous.kg).toFixed(2)} kg${overall}.`}
+ }catch(error){host.textContent=`Could not load data access summary: ${error.message}`}
+}
+async function loadMikasaChatHistory(){
+ const host=$('#mikasa-chat-history');if(!host)return;
+ try{
+  const items=await api('mikasa/conversations?limit=60');
+  if(!items.length){host.innerHTML='<div class="mikasa-chat-empty" dir="auto">مرحبا! أنا ميكاسا 💗 سولني على نهارك، الوزن، المهام، الروتين، الماكلة، الفواتير ولا أي معلومة مسجلة فـ XROB.</div>';return}
+  host.innerHTML=[...items].reverse().map(item=>`<div class="mikasa-chat-message user"><span>You · ${esc(String(item.created_at||'').replace('T',' ').slice(0,16))}</span><p dir="auto">${esc(item.user_text||'')}</p></div><div class="mikasa-chat-message assistant"><span>Mikasa 💗</span><p dir="auto">${esc(item.reply_text||'')}</p></div>`).join('');
+  host.scrollTop=host.scrollHeight;
+ }catch(error){host.innerHTML=`<div class="mikasa-chat-empty">Chat history unavailable: ${esc(error.message)}</div>`}
+}
+
+async function loadMikasaStudio(){
+ if(mikasaStudioPromise)return mikasaStudioPromise;
+ mikasaStudioPromise=(async()=>{await Promise.allSettled([loadMikasaBrainSettings(),loadMikasaContextPreview()]);await Promise.allSettled([loadMikasaConversations(),loadMikasaChatHistory(),loadMikasaKnowledge(),loadMikasaLearning(),loadMikasaActivity(),loadMikasaUpdateStatus()]);})().finally(()=>{mikasaStudioPromise=null});
+ return mikasaStudioPromise;
+}
+
 async function loadSystemDiagnostics(){
  const host=$('#system-diagnostics'),tag=$('#system-health-tag'),backupStatus=$('#system-backup-status');
  if(!host)return;
@@ -641,7 +818,6 @@ $('#mikasa-learning-enabled')?.addEventListener('change',()=>{
 });
 loadMikasaPreferences();
 loadMikasaPhotos();
-loadMikasaLearning();
 loadMikasaUpdateStatus();
 loadSystemDiagnostics();
-$$('.date-entry').forEach(x=>{if(!x.value)x.value=displayDateInput(today)});$('#treadmill-form [name="duration_min"]').addEventListener('input',updateTreadmillPreview);document.addEventListener('visibilitychange',()=>{if(!document.hidden){refresh();if($('#settings')?.classList.contains('active')){loadMikasaLearning();loadMikasaPhotos();loadMikasaUpdateStatus();loadSystemDiagnostics()}}});window.addEventListener('focus',()=>{refresh();if($('#settings')?.classList.contains('active')){loadMikasaLearning();loadMikasaPhotos();loadMikasaUpdateStatus();loadSystemDiagnostics()}});refresh();setInterval(refresh,60000);setInterval(()=>{if($('#settings')?.classList.contains('active')){loadMikasaLearning();loadMikasaPhotos();loadMikasaUpdateStatus();loadSystemDiagnostics()}},60000);
+$$('.date-entry').forEach(x=>{if(!x.value)x.value=displayDateInput(today)});$('#treadmill-form [name="duration_min"]').addEventListener('input',updateTreadmillPreview);document.addEventListener('visibilitychange',()=>{if(!document.hidden){refresh();if($('#settings')?.classList.contains('active')){loadMikasaPhotos();loadMikasaUpdateStatus();loadSystemDiagnostics()}if($('#mikasa')?.classList.contains('active'))loadMikasaStudio()}});window.addEventListener('focus',()=>{refresh();if($('#settings')?.classList.contains('active')){loadMikasaPhotos();loadMikasaUpdateStatus();loadSystemDiagnostics()}if($('#mikasa')?.classList.contains('active'))loadMikasaStudio()});refresh();setInterval(refresh,60000);setInterval(()=>{if($('#settings')?.classList.contains('active')){loadMikasaPhotos();loadMikasaUpdateStatus();loadSystemDiagnostics()}if($('#mikasa')?.classList.contains('active'))loadMikasaStudio()},60000);
