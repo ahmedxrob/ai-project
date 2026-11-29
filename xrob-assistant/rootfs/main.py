@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '1.5.0'
+APP_VERSION = '1.5.2'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -1395,7 +1395,7 @@ def export_mikasa_coverage_report():
     ])
     return PlainTextResponse(
         '\n'.join(lines).rstrip() + '\n',
-        headers={'Content-Disposition': 'attachment; filename="mikasa-message-coverage-v1.5.0.txt"'},
+        headers={'Content-Disposition': 'attachment; filename="mikasa-message-coverage-v1.5.2.txt"'},
     )
 
 
@@ -4414,42 +4414,39 @@ async def reminder_loop():
             await asyncio.sleep(15)
 
 def _telegram_main_keyboard() -> dict:
-    """Persistent shortcuts for meal check-ins, today's agenda, and fitness logging."""
+    """Persistent, grouped shortcuts for the everyday XROB areas.
+
+    Meal YES/NO confirmations are intentionally not permanent keyboard buttons;
+    they are only shown in the relevant guided meal flow to avoid accidental taps.
+    """
     return {
         'keyboard': [
-            [{'text': '📅 Today'}, {'text': '🍽 Meals'}],
-            [{'text': '✅ I ate it'}, {'text': '⏭ Not today'}],
-            [{'text': '↩️ Undo eaten'}],
+            [{'text': '📅 Today'}, {'text': '📆 Tomorrow'}],
+            [{'text': '✅ Tasks'}, {'text': '🔁 Routines'}],
+            [{'text': '🍽 Meals'}, {'text': '🛒 Shopping'}],
             [{'text': '⚖️ Add weight'}, {'text': '🏃 Add treadmill'}],
-            [{'text': '📈 Fitness week'}],
+            [{'text': '📈 Fitness week'}, {'text': '💳 Bills'}],
         ],
         'resize_keyboard': True,
         'is_persistent': True,
-        'input_field_placeholder': 'Today, meals, meal check-in, or fitness',
+        'input_field_placeholder': 'Choose an area or type a message',
     }
 
 
 def _telegram_bot_commands() -> list[dict[str, str]]:
-    """Expose the main agenda, meal, check-in, and fitness actions in Telegram."""
+    """Expose a short Telegram command list; advanced commands remain available by typing them."""
     return [
-        {'command': 'start', 'description': 'Open the XROB quick menu'},
-        {'command': 'help', 'description': 'Show available actions'},
-        {'command': 'about', 'description': 'Explain XROB features and how Mikasa can help'},
-        {'command': 'features', 'description': 'Show the areas Mikasa can manage'},
-        {'command': 'tour', 'description': "Take a guided tour of Mikasa's live app features"},
-        {'command': 'photo', 'description': "Ask Mikasa to choose another Telegram profile picture"},
-        {'command': 'today', 'description': 'Show today agenda'},
-        {'command': 'tomorrow', 'description': 'Show tomorrow agenda'},
-        {'command': 'status', 'description': 'Show your XROB progress and app status'},
-        {'command': 'meals', 'description': "Show today's plate or choose a meal"},
-        {'command': 'yes', 'description': 'Confirm you ate the suggested plate'},
-        {'command': 'undo_eaten', 'description': 'Undo an accidental eaten confirmation'},
-        {'command': 'no', 'description': 'Move the plate and later plan forward'},
-        {'command': 'choosemeal', 'description': 'Choose or replace today’s plate'},
-        {'command': 'weight', 'description': 'Start guided weight entry'},
-        {'command': 'treadmill', 'description': 'Start guided treadmill entry'},
-        {'command': 'fitnessweek', 'description': 'Weight and treadmill summary for the last 7 days'},
-        {'command': 'cancel', 'description': 'Cancel the current guided entry'},
+        {'command': 'start', 'description': 'Open the quick menu'},
+        {'command': 'help', 'description': 'Show everyday actions'},
+        {'command': 'today', 'description': "Show today's agenda"},
+        {'command': 'tomorrow', 'description': "Show tomorrow's agenda"},
+        {'command': 'tasks', 'description': 'Show open tasks'},
+        {'command': 'meals', 'description': 'Open meals and meal planning'},
+        {'command': 'fitnessweek', 'description': 'Show the last 7 days of fitness'},
+        {'command': 'weight', 'description': 'Log your weight'},
+        {'command': 'treadmill', 'description': 'Log treadmill minutes'},
+        {'command': 'shopping', 'description': 'Show your shopping list'},
+        {'command': 'cancel', 'description': 'Cancel a guided entry'},
     ]
 
 
@@ -5613,7 +5610,7 @@ def _is_today_agenda_request(low: str) -> bool:
 def _is_tomorrow_agenda_request(low: str) -> bool:
     """Accept natural short requests for the next day's plan."""
     aliases = {
-        'tomorrow', 'tomorrow plan', 'plan tomorrow', 'tomorrow agenda',
+        'tomorrow', '📆 tomorrow', '/tomorrow', 'tomorrow plan', 'plan tomorrow', 'tomorrow agenda',
         'agenda tomorrow', 'tomorrow schedule', 'schedule tomorrow',
         "tomorrow's plan", 'tomorrows plan', "tomorrow's agenda", 'tomorrows agenda',
         "what's tomorrow", 'whats tomorrow', 'what is tomorrow',
@@ -6004,7 +6001,7 @@ async def _telegram_command_core(text: str) -> str:
         return '🍽️ WHAT WOULD YOU LIKE TO EAT TODAY?\n\n' + intro + '\n\n' + options + more + '\n\nTap a meal button or Back to return to the main menu.'
     if low in ('🗓 meal plan','🗓 upcoming meals','upcoming meals','meal plan','/mealplan','my meal plan'):
         return _telegram_meal_text(today,7)
-    if low in ('🛒 shopping list','shopping list','shopping','/shopping','/groceries'):
+    if low in ('🛒 shopping list','shopping list','shopping','🛒 shopping','/shopping','/groceries'):
         return _telegram_shopping_text()
     # Undo an accidental meal confirmation without shifting the plate to another day.
     undo_meal_inputs = (
@@ -6330,29 +6327,31 @@ async def _telegram_command_core(text: str) -> str:
 
 
 def _telegram_capabilities_message() -> str:
-    """A short, Darija-first command menu focused on everyday actions."""
+    """Show a compact, conversational guide using everyday Moroccan Darija."""
     return (
-        "Mikasa 💗 · Hadi lcommands lmohemmin f XROB. Kteb b Darija kif ma katkteb m3a s7abek.\n\n"
+        "Mikasa 💗\n"
+        "Hna chi 7wayej li t9der tdirhom f XROB. Kteb lia b Darija kif ma katkteb m3a s7abek.\n\n"
         "📅 NHARK\n"
         "• /today — chno 3ndi lyoum?\n"
-        "• /tomorrow — chno 3ndi ghda?\n"
-        "• /tasks — warini lmaham dyali.\n"
-        "• chno khasni ndir daba? — nretteb lik chno khas ytdar daba.\n\n"
+        "• /tomorrow — chno kayn ghda?\n"
+        "• /tasks — warini tasks li ba9yin.\n"
+        "• /routines — chno mn routine khasni ndir?\n\n"
         "⚖️ POIDS W SPORT\n"
-        "• wach lpoids dyali tla3 wla hbat? — nqaren akher l9yassat.\n"
-        "• 3tini kholasa dyal tta9addom dyali — nwarik tta9addom dyalek.\n"
-        "• /fitness w /fitnessweek — poids, tapis w sport.\n"
-        "• weight 88.2 — sajjel poids; treadmill 30 — sajjel 30 d9i9a.\n\n"
+        "• weight 88.2 — sajjel lia lpoids: 88.2 kg.\n"
+        "• treadmill 30 — sajjel lia 30 d9i9a dyal tapis.\n"
+        "• /fitnessweek — 3tini kholasa dyal sport had simana.\n"
+        "• wach lpoids dyali tla3 wla hbat? — nqaren lik akher jouj dyal l9yassat.\n\n"
         "✅ MAHAM W ROUTINES\n"
-        "• zid task nqra cours — zid task jdida.\n"
-        "• kmlt task Study — kml task.\n"
-        "• kmlt shower — kml routine.\n"
-        "• 7yd lia task Study — talab l7edaf, w ghadi ntsennak t2kked YES/NO.\n\n"
+        "• zid task nqra cours — nzidha lik f liste.\n"
+        "• kmlt task Study — nsjjel belli salitiha.\n"
+        "• 7yd lia task Study — nsowlek YES/NO 9bel ma n7yedha.\n"
+        "• kmlt shower — nsjjel routine.\n\n"
         "🍽 LMAKLA W CHRI\n"
-        "• /meals — chof meal plan.\n"
-        "• /shopping — chof liste dyal chri.\n"
-        "• zid shopping item tomatoes — zid chi 7aja f liste.\n\n"
-        "Ila ma fhemtch chi jomla, ghadi n7fedha f Learning bach t3ellemni chno kat9sed. /cancel kay7bes ay guided step. 💗"
+        "• /meals — chof chno mprogram lmakla.\n"
+        "• /shopping — warini liste dyal chri.\n"
+        "• zid shopping item tomatoes — nzid tomates f liste.\n\n"
+        "Ila bghiti t7bes chi saisie, kteb /cancel. W ila bghiti t7yed chi record, "
+        "ghadi ntsenna confirmation dyalek 9bel ma ndir ay taghyir. 💗"
     )
 
 
