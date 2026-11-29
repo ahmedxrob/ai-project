@@ -1,19 +1,25 @@
-# How XROB Assistant thinks
+# How XROB Assistant works
 
-**Version:** 1.0.6
+**Version:** 1.4.0 · **Mikasa persona:** 7.1.0 · **Default reply-language preference:** Moroccan Darija
 
-XROB is a local, rules-based personal-management app. It follows the dates, choices, intervals, stock and statuses saved in its shared database. Mikasa is the affectionate conversational assistant for that app; the existing XROB validators and database handlers remain the source of truth for actions.
+XROB is a local-first personal-management app. SQLite is the source of truth for dates, weights, meal plans, stock, statuses and every record change. The web interface, deterministic Mikasa command router, and application APIs run on the Home Assistant add-on host.
 
-## Mikasa conversational routing (1.0.6 / Persona 6.2.1)
+## 1.4.0 local-only Mikasa and review logs
 
-- `/about`, `/features`, `what can you manage` and similar questions return the documented XROB capability map. `/tour` and `/demo` provide a read-only guided walkthrough and a live agenda snapshot.
-- App questions about meal scheduling, local database storage and backups are answered from the app's implemented rules. Mikasa does not guess when a record or detail is missing.
-- Accomplishment, encouragement and support messages use a warm, expressive, respectfully deferential, non-explicit voice. She may occasionally ask whether she did well after praise, and uses only the approved forms of address: `love`, `7biba`, `zin dyali`, `7obi`, `kbida` and `9lbi`. She stays in character during ordinary chat but is truthful if asked whether she is literally human or conscious.
-- Daily-review prompts such as `did I do good today?`, `how did I do today?` and `are you proud of me?` are answered from `build_today_agenda()`. Recorded completions, unfinished items and scheduled items remain separate; missing records are never turned into invented achievements.
-- Explicit-content requests are redirected to appropriate, respectful conversation. Mikasa keeps her chat non-explicit and supportive.
-- Mikasa's Telegram management shortcuts call the existing `create_resource`, `update_resource` and `delete_resource` application handlers. The API's allowed-field lists, validation and database rules remain authoritative.
-- Deletion always enters a saved confirmation flow. Reply `YES` to remove the selected record or `NO` to leave it unchanged. Recipe removal preserves confirmed meal history; bill removal selects the active occurrence; activity deletion retains the app's routine rollback behavior.
-- The local command router is deterministic, not a general-purpose language model. It supports the command patterns documented below; it does not understand every arbitrary sentence or perform external-account actions.
+- **No cloud AI:** no OpenAI API/client, API key setting, cloud inference, prompt forwarding or AI data-sharing option remains.
+- **No Ollama or local LLM runtime:** no Ollama client, host setting, model download or model server dependency remains. Mikasa is a deterministic local assistant, not a general-purpose language model.
+- Supported commands and phrase patterns route through `rootfs/main.py`; persona wording and fallback replies live in `rootfs/mikasa_persona.py`. User-created exact phrase/reply entries in `mikasa_knowledge` are checked before other routing.
+- Moroccan Darija remains the saved default reply-language preference. Built-in Darija phrases and user-taught Darija replies remain available; command responses without a local Darija wording may still be in English. The language/tone settings do not create a translation or language-understanding model.
+- Unknown inputs are saved to `mikasa_learning_log`, grouped by normalized phrase/fingerprint with occurrence count and review state. You can teach an exact reply, ignore the phrase, reopen it or delete it from the Learning inbox.
+- `mikasa_activity_log` records each Mikasa interaction: source, event type (action, command, conversation, missed or error), intent, operation category, outcome, user text, reply text, persona version and timestamp. The log is local, default ON and capped at 5,000 newest entries. Logging can be paused without disabling Mikasa commands.
+- The Activity log screen supports filters, search, pagination, export and individual deletion. Clearing the activity audit requires typing `CLEAR` and does not delete conversation history, learned phrases or application records.
+- Conversation history is retained separately and capped at 1,000 exchanges. Learning examples remain in their own table. Backups include all these local tables.
+- The logs are engineering evidence for future improvements to `mikasa_persona.py`: inspect repeated misses, fix the rule/intent handler, add regression tests and release a new version. The app does not automatically modify its source code or train a model.
+- Existing application data and custom learning are preserved during upgrade. The migration deletes only obsolete AI/model preference keys. An old `mikasa_translation_cache` table, if present, is left untouched but is no longer used.
+
+## Privacy and separate network features
+
+AI prompts and saved XROB records are never sent to a cloud or local AI service because no such integration exists. The optional Telegram bot still uses Telegram's network API for delivery and interaction. The optional Mikasa persona updater still retrieves a signed-off project script from its configured GitHub raw source; it is not an AI service and can be disabled in the Learning inbox. Keep port 8090 behind trusted/authenticated access because the dashboard itself does not provide user login.
 
 ## 1.0.6 routine, billing and state handling
 
@@ -30,13 +36,15 @@ XROB is a local, rules-based personal-management app. It follows the dates, choi
 - Add document: `add document Passport|31/12/27`.
 - Add event: `add event Dentist|25/11/26 10:00`.
 - Log a workout: `log workout Upper body`.
+- Add a weekly workout-plan entry: `add workout plan Monday|Upper body|optional notes`.
+- Add a shopping item: `add shopping item Tomatoes` (or use `/additem`).
 - Edit: `edit task Study | due_date=tomorrow,priority=high`. Use the exact saved item name/date and valid field names from XROB. Multiple fields are comma-separated key/value pairs.
 - Remove: `delete task Study`. Mikasa asks for YES/NO confirmation before the database is changed.
 - Existing task, meal/recipe, shopping, weight and treadmill commands remain available; the website remains the complete interface for settings, backups and advanced planner configuration.
 
 ## Current capability and privacy boundaries
 
-Mikasa can query and update XROB's local records using the documented routes. Bill payment status is record-keeping only: she never transfers money or initiates a payment. She cannot access unconnected external services. Telegram photo/image contents are not analysed, voice notes/audio are not transcribed, videos are not analysed and Telegram file contents are not opened in this local build. The app does not send XROB records to a hosted language model.
+Mikasa can query and update XROB's local records using the documented routes. Bill payment status is record-keeping only: she never transfers money or initiates a payment. She cannot access unconnected external services. Telegram photo/image contents are not analysed, voice notes/audio are not transcribed, videos are not analysed and Telegram file contents are not opened in this local build. No XROB prompts or records are sent to an AI provider. There is no cloud AI or Ollama/local LLM runtime. The optional Telegram bot and optional persona updater use their own network services and are not AI inference.
 
 ## The rules
 
@@ -85,9 +93,7 @@ The dashboard is intended for a trusted local network. Do not expose the API or 
 - `rootfs/mikasa_persona.py` — all persona wording, including natural Today and morning agenda composition.
 - `rootfs/www/app.js` — displays the data and sends user actions; it does not decide the schedule.
 - `/config/xrob_assistant.db` — saved meals, daily plates, skips, task completion dates and Telegram delivery state.
-- `tests/test_meal_scheduling.py` — meal repeat, stock, weekday, manual-choice and Telegram regression tests.
-- `tests/test_routine_rollover_and_fitness.py` — same-day late reminders, daily rollover, activity-linked completion cleanup and shared server date.
-- `tests/test_today_agenda.py` — shared daily agenda aggregation, due-soon reminders, Telegram copy, and dashboard/Planner/Home Assistant consistency.
+- `tests/test_release.py` — the regression suite shipped with this release. It covers route correctness, weight trends, Mikasa command routing, routine completion, safe deletion, optional bill amounts, workout-plan/shopping actions, and static asset delivery.
 
 If no meal is eligible, a day can remain empty. XROB does not invent meals, exceed Home stock, overwrite an eaten plate or place two meals on one date.
 
@@ -104,17 +110,17 @@ Telegram sends one first-stage reminder when three days remain (or as a catch-up
 
 
 
-## Mikasa — Telegram assistant persona (6.2.1)
+## Mikasa — Telegram and in-app assistant persona (7.1.0)
 
-Mikasa is a warm, capable AI personal assistant for XROB: respectful, attentive, service-minded, clear and encouraging. She follows the user’s lead, uses the six approved forms of address, recognises concrete effort and celebrates real accomplishments. She does not claim to be human, and her conversational style is appropriate and non-explicit. The implementation lives in `rootfs/mikasa_persona.py`; XROB can load an optional `/config/mikasa_persona.py` override so the voice pack can be updated independently.
+Mikasa is a warm, deterministic personal assistant for XROB: respectful, attentive, service-minded, clear and encouraging. She follows the user’s lead, uses the six approved forms of address, recognises concrete effort and celebrates real accomplishments. She does not claim to be human, and her conversational style is appropriate and non-explicit. The implementation lives in `rootfs/mikasa_persona.py`; XROB can load an optional `/config/mikasa_persona.py` override so the voice pack can be updated independently.
 
-The Telegram command engine remains rules-based. A voice wrapper adds context-aware phrasing and social replies for greetings, emotional support, stress, loneliness, motivation, setbacks, small wins, affection and unclear messages. It does not decide actions, modify database data, invent task details or alter confirmation rules. Mikasa does not insert identity disclaimers into ordinary conversation, but answers truthfully if asked directly whether she is human or literally conscious. This keeps the experience local and predictable, but it is not free-form generative conversation; that would require connecting a language model separately.
+The Telegram and in-app assistant uses deterministic local phrase matching, command routing and persona functions. It has no cloud AI provider, Ollama dependency or language-model server. Known app commands and explicitly taught phrase/reply pairs are handled locally; unknown phrases are stored in the Learning inbox and Activity log. The activity journal lets the next engineering update improve `mikasa_persona.py` and add regression tests. Mikasa does not claim general multilingual understanding: only implemented phrases and aliases are supported. She answers truthfully if asked whether she is human or a language model.
 
 ### Telegram capability boundaries
 
-- **Planning:** show the shared Today agenda, individual task/routine/bill/document lists and the next seven days; create tasks, events, routines, bills and documents; edit supported fields; complete tasks and routines; record bills as paid (no money is transferred).
-- **Meals:** show the current plate and upcoming plan; choose or replace today's plate; confirm eating, undo an accidental confirmation, or move the pending sequence; list home/outside meals; add/remove meal options; update home stock; maintain the shopping list.
-- **Fitness:** log weight, treadmill sessions and gym workouts; edit or remove supported fitness records; show current-day and seven-day fitness summaries.
+- **Planning:** show the shared Today agenda, individual task/routine/bill/document lists and the next seven days; create tasks, events, routines, bills and documents; add weekly workout-plan entries; edit supported fields; complete tasks and routines; record bills as paid (no money is transferred).
+- **Meals:** show the current plate and upcoming plan; choose or replace today's plate; confirm eating, undo an accidental confirmation, or move the pending sequence; list home/outside meals; add/remove meal options; update home stock; add, edit, mark purchased and remove shopping items.
+- **Fitness:** log weight, treadmill sessions and gym workouts; add weekly workout-plan entries; edit or remove supported fitness records; compare the latest weigh-in with the previous one and report the measured change; show current-day and seven-day fitness summaries.
 - **Alerts:** proactive task, routine, bill, meal and home-cooking reminders. Today also includes due-soon document alerts and workout-plan information.
 - **Web-app-only actions:** advanced planner configuration, integration settings, backup management and full dashboard configuration stay in the website. Telegram does not execute payments or bank actions.
 
@@ -123,7 +129,7 @@ The Overview's primary desktop row now places the daily agenda first and the com
 
 ## Mikasa daily review and guided feature tour
 
-Persona 6.2.1 retains and extends the read-only daily-review response for requests such as “did I do well today?”, “how did I do today?” and “are you proud of me?”. It uses the same `build_today_agenda()` source as the dashboard and Telegram Today view. Completed entries are listed as tracked wins; open and scheduled items are shown separately. When no completed entry exists, Mikasa says that the tracker has no recorded win yet rather than assuming the user did nothing.
+Persona 7.1.0 retains the read-only daily-review response for requests such as “did I do well today?”, “how did I do today?” and “are you proud of me?”. It uses the same `build_today_agenda()` source as the dashboard and Telegram Today view. Completed entries are listed as tracked wins; open and scheduled items are shown separately. When no completed entry exists, Mikasa says that the tracker has no recorded win yet rather than assuming the user did nothing.
 
 `/tour` and `/demo` show a guided, non-mutating feature demonstration with actual supported Telegram examples and a live snapshot of completed, open and scheduled agenda records. The tour is generated from the known XROB command surface; it does not claim payment execution, Home Assistant settings control, external-account access or unsupported media understanding.
 
@@ -133,3 +139,11 @@ The persona is more deferential and expressive, and occasionally seeks feedback 
 ## Mikasa profile photo gallery (1.0.5)
 
 The `/config/mikasa_photos` directory is persistent add-on storage. The dashboard accepts validated JPG/JPEG uploads through raw-byte HTTP requests; filenames are normalised and path traversal is rejected. The thumbnail gallery is collapsed by default and is revealed with an accessible Show/Hide button, while upload and rotation settings remain visible. Automatic rotation is opt-in, accepts daily/every-three-days/weekly intervals, avoids selecting the active photo consecutively, and calls Telegram Bot API 9.4 `setMyProfilePhoto` with a freshly uploaded `InputProfilePhotoStatic`. It records state in the existing `telegram_state` table (no schema migration). After a confirmed profile update it sends a preview and asks whether the user likes the new picture. A recent bare YES/NO response is scoped to the active photo prompt; explicit replies such as `I like it` and `another photo` remain supported. Requesting another picture opens a separate 15-minute YES/NO confirmation; YES queues a different gallery image and NO leaves the current one unchanged. An unrelated message cancels the replacement prompt, preventing a later unrelated YES from changing the picture. A newer delivered app or meal notification supersedes an older photo prompt, and the bare YES/NO is routed to the most recent active confirmation. When no recent photo prompt exists, bare YES/NO retains the existing meal-check-in and guided-confirmation behavior. Rotation remains opt-in and can be disabled at any time. Failures are logged, throttled and leave the existing profile picture in place.
+
+
+## 1.1.0 weight awareness and conservative routine matching (carried forward)
+
+- `build_weight_progress()` is the single backend source for weigh-in comparisons. It deduplicates legacy same-day rows by keeping the latest ID, sorts by date, and compares the latest entry with the previous recorded day.
+- The summary API, Fitness dashboard, Mikasa's status context and Home Assistant state all consume this shared result. A weight-specific question is answered with the saved latest value, previous value, date interval and exact change. One saved entry is described as insufficient for a trend rather than inventing a direction.
+- Natural routine completion is accepted only for explicit completion patterns or a controlled list of action phrases. An arbitrary sentence is no longer converted into a possible routine name.
+- The command router continues to use the validated resource handlers for record changes; delete operations still require an explicit YES/NO confirmation.
