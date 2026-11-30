@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '1.5.12'
+APP_VERSION = '1.5.14'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -1072,16 +1072,34 @@ def get_mikasa_avatar():
 
 
 @app.post('/api/mikasa/photos/select')
-def select_mikasa_avatar(payload: Payload):
+async def select_mikasa_avatar(payload: Payload):
+    """Set one gallery image as both the Telegram bot photo and XROB avatar.
+
+    Commit the local avatar only after Telegram confirms setMyProfilePhoto, so
+    a failed network/API request cannot leave the website and Telegram apart.
+    """
     filename = str(payload.data.get('filename') or '').strip()
     if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}(?:_[0-9]+)?\.jpg', filename):
         raise HTTPException(400, 'Choose a photo from Mikasa’s gallery.')
     target = MIKASA_PHOTO_DIR / filename
     if target.is_symlink() or not target.is_file() or target.parent.resolve() != MIKASA_PHOTO_DIR.resolve():
         raise HTTPException(404, 'That Mikasa photo is no longer available.')
-    _telegram_setting_set('mikasa_avatar_file', filename)
-    _telegram_setting_set('mikasa_avatar_updated_at', datetime.now().isoformat(timespec='seconds'))
-    return {'selected': True, 'filename': filename, 'avatar_url': '/api/mikasa/avatar', **_mikasa_photo_gallery_payload()}
+    if not TOKEN:
+        raise HTTPException(503, 'Telegram bot token is not configured. The photo was not changed.')
+    import httpx
+    try:
+        timeout = httpx.Timeout(30.0, connect=8.0)
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+            await _apply_mikasa_profile_photo(client, target)
+    except Exception as exc:
+        print(f'Mikasa website photo selection could not sync to Telegram: {type(exc).__name__}: {exc}', flush=True)
+        message = str(exc).strip() or 'Telegram did not confirm the profile photo update.'
+        raise HTTPException(502, f'Telegram profile photo was not changed: {message[:300]}') from None
+    return {
+        'selected': True, 'telegram_updated': True, 'website_updated': True,
+        'filename': filename, 'avatar_url': '/api/mikasa/avatar',
+        **_mikasa_photo_gallery_payload(),
+    }
 
 
 def _mikasa_telegram_photo_filename(file_unique_id: str, fallback_content: bytes = b'') -> str:
@@ -1633,7 +1651,7 @@ def export_mikasa_coverage_report():
     ])
     return PlainTextResponse(
         '\n'.join(lines).rstrip() + '\n',
-        headers={'Content-Disposition': 'attachment; filename="mikasa-message-coverage-v1.5.12.txt"'},
+        headers={'Content-Disposition': 'attachment; filename="mikasa-message-coverage-v1.5.14.txt"'},
     )
 
 
@@ -4492,7 +4510,7 @@ def _mikasa_available_photos() -> list[Path]:
 
 
 async def _apply_mikasa_profile_photo(client, photo_path: Path, now: datetime | None = None) -> None:
-    """Upload a fresh static JPG through Bot API 9.4 and ask for the user's opinion."""
+    """Upload a fresh static JPG through Telegram Bot API and ask for feedback."""
     import httpx
     now = now or datetime.now()
     photo_path = Path(photo_path)
@@ -4516,22 +4534,23 @@ async def _apply_mikasa_profile_photo(client, photo_path: Path, now: datetime | 
     _telegram_setting_set('mikasa_photo_last_attempt_at', now.isoformat(timespec='seconds'))
 
     caption = mikasa_persona.ensure_voice(mikasa_persona.photo_changed_message(), context='message')
-    try:
-        preview = await client.post(
-            f'https://api.telegram.org/bot{TOKEN}/sendPhoto',
-            data={'chat_id': ALLOWED_CHAT, 'caption': caption},
-            files={'photo': (photo_path.name, content, 'image/jpeg')},
-        )
-        _telegram_response_data(preview, 'sendPhoto')
-        _telegram_setting_set('mikasa_photo_feedback_pending_at', now.isoformat(timespec='seconds'))
-        _telegram_setting_set('mikasa_last_outbound_prompt', 'photo_feedback')
-    except Exception as exc:
-        # A profile update is already confirmed; a preview failure must not roll it back.
-        print(f'Mikasa profile photo changed, but preview delivery failed: {exc}', flush=True)
+    if ALLOWED_CHAT:
         try:
-            await _send_telegram_text(client, caption, context='photo_feedback')
-        except Exception as fallback_exc:
-            print(f'Mikasa profile-photo feedback message failed: {fallback_exc}', flush=True)
+            preview = await client.post(
+                f'https://api.telegram.org/bot{TOKEN}/sendPhoto',
+                data={'chat_id': ALLOWED_CHAT, 'caption': caption},
+                files={'photo': (photo_path.name, content, 'image/jpeg')},
+            )
+            _telegram_response_data(preview, 'sendPhoto')
+            _telegram_setting_set('mikasa_photo_feedback_pending_at', now.isoformat(timespec='seconds'))
+            _telegram_setting_set('mikasa_last_outbound_prompt', 'photo_feedback')
+        except Exception as exc:
+            # A profile update is already confirmed; a preview failure must not roll it back.
+            print(f'Mikasa profile photo changed, but preview delivery failed: {exc}', flush=True)
+            try:
+                await _send_telegram_text(client, caption, context='photo_feedback')
+            except Exception as fallback_exc:
+                print(f'Mikasa profile-photo feedback message failed: {fallback_exc}', flush=True)
 
 
 MIKASA_PHOTO_CONFIRMATION_TTL = timedelta(minutes=15)
@@ -6697,6 +6716,152 @@ def _telegram_feature_tour_message() -> str:
     )
 
 
+def _mikasa_period_metrics(start_day: date, end_day: date) -> dict[str, Any]:
+    """Aggregate comparable, date-bounded metrics using only saved XROB rows."""
+    start_iso, end_iso = start_day.isoformat(), end_day.isoformat()
+    gym = one("SELECT COUNT(*) AS sessions, COALESCE(SUM(duration_min),0) AS minutes FROM workouts WHERE date BETWEEN ? AND ?", (start_iso, end_iso)) or {}
+    treadmill = one("SELECT COUNT(*) AS sessions, COALESCE(SUM(duration_min),0) AS minutes, COALESCE(SUM(distance_km),0) AS distance_km, COALESCE(SUM(calories_kcal),0) AS calories_kcal FROM treadmill WHERE date BETWEEN ? AND ?", (start_iso, end_iso)) or {}
+    tasks = one("SELECT COUNT(*) AS completed FROM tasks WHERE lower(status)='done' AND substr(COALESCE(completed_at,''),1,10) BETWEEN ? AND ?", (start_iso, end_iso)) or {}
+    routines = one("SELECT COUNT(*) AS completed FROM routine_logs WHERE substr(COALESCE(completed_at,''),1,10) BETWEEN ? AND ?", (start_iso, end_iso)) or {}
+    meals = one("SELECT COUNT(*) AS eaten FROM daily_meals WHERE status='eaten' AND plan_date BETWEEN ? AND ?", (start_iso, end_iso)) or {}
+    outside = one("SELECT COUNT(*) AS eaten FROM daily_meals dm JOIN recipes r ON r.id=dm.recipe_id WHERE dm.status='eaten' AND r.meal_source='outside' AND dm.plan_date BETWEEN ? AND ?", (start_iso, end_iso)) or {}
+    bills = one("SELECT COUNT(*) AS paid_count, COALESCE(SUM(amount_mad),0) AS paid_mad FROM bills WHERE lower(status)='paid' AND substr(COALESCE(paid_at,''),1,10) BETWEEN ? AND ?", (start_iso, end_iso)) or {}
+    weigh = one("SELECT date,kg FROM weights WHERE date BETWEEN ? AND ? ORDER BY date DESC,id DESC LIMIT 1", (start_iso, end_iso))
+    weigh_count = one("SELECT COUNT(*) AS n FROM weights WHERE date BETWEEN ? AND ?", (start_iso, end_iso)) or {}
+    events = one("SELECT COUNT(*) AS n FROM events WHERE substr(start_at,1,10) BETWEEN ? AND ?", (start_iso, end_iso)) or {}
+    return {
+        'start': start_iso, 'end': end_iso,
+        'tasks_completed': int(tasks.get('completed') or 0),
+        'gym_sessions': int(gym.get('sessions') or 0), 'gym_minutes': round(float(gym.get('minutes') or 0), 1),
+        'treadmill_sessions': int(treadmill.get('sessions') or 0), 'treadmill_minutes': round(float(treadmill.get('minutes') or 0), 1),
+        'treadmill_distance_km': round(float(treadmill.get('distance_km') or 0), 2),
+        'treadmill_calories_kcal': round(float(treadmill.get('calories_kcal') or 0), 1),
+        'routines_completed': int(routines.get('completed') or 0),
+        'meals_eaten': int(meals.get('eaten') or 0), 'outside_meals_eaten': int(outside.get('eaten') or 0),
+        'bills_paid_count': int(bills.get('paid_count') or 0), 'bills_paid_mad': round(float(bills.get('paid_mad') or 0), 2),
+        'weigh_ins': int(weigh_count.get('n') or 0),
+        'latest_weight': {'date': weigh['date'], 'kg': round(float(weigh['kg']), 2)} if weigh else None,
+        'events': int(events.get('n') or 0),
+    }
+
+
+def _mikasa_period_comparison_context(today: date | None = None, days: int = 7) -> dict[str, Any]:
+    """Compare the last N days through today with the preceding N-day period."""
+    today = today or date.today()
+    days = 30 if int(days) >= 30 else 7
+    current_start = today - timedelta(days=days - 1)
+    previous_end = current_start - timedelta(days=1)
+    previous_start = previous_end - timedelta(days=days - 1)
+    return {
+        'days': days,
+        'current': _mikasa_period_metrics(current_start, today),
+        'previous': _mikasa_period_metrics(previous_start, previous_end),
+    }
+
+
+def _mikasa_comparison_reply(raw: str) -> str | None:
+    """Answer explicit comparison questions from actual saved XROB totals."""
+    low = _normalize_telegram_command_text(raw)
+    if not any(term in low for term in ('compare', 'compared', 'comparison', 'versus', ' vs ', 'against', 'difference')):
+        return None
+    days = 30 if any(term in low for term in ('month', '30 days', 'monthly')) else 7
+    comp = _mikasa_period_comparison_context(days=days)
+    current, previous = comp['current'], comp['previous']
+    fitness_only = any(term in low for term in ('fitness', 'workout', 'gym', 'treadmill', 'exercise', 'weight'))
+    metrics: list[tuple[str, str, str]] = []
+    if not fitness_only:
+        metrics.extend([
+            ('Completed tasks', 'tasks_completed', 'count'),
+            ('Completed routines', 'routines_completed', 'count'),
+            ('Meals confirmed eaten', 'meals_eaten', 'count'),
+            ('Outside meals', 'outside_meals_eaten', 'count'),
+            ('Bills paid', 'bills_paid_count', 'count'),
+            ('Bills paid amount', 'bills_paid_mad', 'MAD'),
+            ('Events', 'events', 'count'),
+        ])
+    # A general comparison includes fitness too; a fitness-focused request simply
+    # omits the planning/meal/finance rows above.
+    metrics.extend([
+        ('Gym sessions', 'gym_sessions', 'count'),
+        ('Gym minutes', 'gym_minutes', 'min'),
+        ('Treadmill sessions', 'treadmill_sessions', 'count'),
+        ('Treadmill minutes', 'treadmill_minutes', 'min'),
+        ('Treadmill distance', 'treadmill_distance_km', 'km'),
+    ])
+    lines = [f"Here is your last {days} days compared with the previous {days} days:",
+             f"Current: {current['start']} to {current['end']}",
+             f"Previous: {previous['start']} to {previous['end']}", ""]
+    for label, key, unit in metrics:
+        now_value, old_value = current[key], previous[key]
+        if unit == 'MAD':
+            lines.append(f"• {label}: {now_value:.2f} MAD vs {old_value:.2f} MAD ({now_value-old_value:+.2f} MAD)")
+        elif unit in ('min', 'km'):
+            lines.append(f"• {label}: {now_value:g} {unit} vs {old_value:g} {unit} ({now_value-old_value:+g} {unit})")
+        else:
+            lines.append(f"• {label}: {now_value} vs {old_value} ({now_value-old_value:+d})")
+    current_weight, previous_weight = current.get('latest_weight'), previous.get('latest_weight')
+    if current_weight and previous_weight:
+        delta = float(current_weight['kg']) - float(previous_weight['kg'])
+        direction = 'higher' if delta > 0 else 'lower' if delta < 0 else 'unchanged'
+        lines.append(f"• Latest recorded weight in each period: {current_weight['kg']:.2f} kg ({current_weight['date']}) vs {previous_weight['kg']:.2f} kg ({previous_weight['date']}) · {abs(delta):.2f} kg {direction}")
+    elif fitness_only:
+        lines.append('• Weight: there is not a weigh-in in both periods, so I cannot compare them yet.')
+    lines.extend(['', 'These are totals and measurements recorded in XROB, not estimates. I’m proud of your consistency, love. 💗'])
+    return '\n'.join(lines)
+
+
+def _mikasa_mood_state(raw: str = '') -> dict[str, str]:
+    """Maintain a gentle character mood from the conversation and actual day context."""
+    low = _normalize_telegram_command_text(raw)
+    caring_terms = ('sad', 'stressed', 'anxious', 'overwhelmed', 'lonely', 'exhausted', 'tired', 'rough day', 'bad day')
+    concerned_terms = ('worried', 'i feel sick', 'i feel unwell', 'i am not okay', 'i’m not okay', 'i am hurt')
+    excited_terms = ('new personal best', 'i reached my goal', 'goal reached', 'i hit my goal', 'milestone', 'i achieved', 'i passed my exam')
+    determined_terms = ("let's do this", 'lets do this', 'starting today', 'new goal', 'make a plan', "let's make a plan")
+    success_terms = ('i did it', 'i finished', 'i completed', 'done ', 'task done', 'i made it')
+    try:
+        agenda = build_today_agenda()
+        completed = int(agenda.get('completed_count') or 0)
+        overdue = sum(1 for item in (agenda.get('items') or []) if item.get('status') == 'overdue')
+    except Exception:
+        completed, overdue = 0, 0
+    if any(term in low for term in caring_terms): mood = 'gentle'
+    elif any(term in low for term in concerned_terms): mood = 'concerned'
+    elif any(term in low for term in excited_terms): mood = 'excited'
+    elif any(term in low for term in determined_terms): mood = 'determined'
+    elif any(term in low for term in success_terms) or completed >= 3: mood = 'proud'
+    elif overdue >= 2: mood = 'focused'
+    elif low in {'hi', 'hello', 'hey', 'good morning', 'good evening', 'hello mikasa', 'hi mikasa'}: mood = 'playful'
+    elif completed >= 1: mood = 'cheerful'
+    else: mood = 'affectionate'
+    label, message = mikasa_persona.mood_copy(mood)
+    updated = datetime.now().isoformat(timespec='seconds')
+    if _telegram_setting_get('mikasa_mood') != mood:
+        _telegram_setting_set('mikasa_mood', mood)
+        _telegram_setting_set('mikasa_mood_updated_at', updated)
+    return {'mood': mood, 'label': label, 'message': message,
+            'updated_at': _telegram_setting_get('mikasa_mood_updated_at', updated)}
+
+
+@app.get('/api/mikasa/personality')
+def mikasa_personality_status():
+    # Reading the badge must never overwrite the mood set by the last conversation.
+    mood_name = str(_telegram_setting_get('mikasa_mood', 'affectionate') or 'affectionate')
+    mood_label, mood_message = mikasa_persona.mood_copy(mood_name)
+    mood = {
+        'mood': mood_name, 'label': mood_label, 'message': mood_message,
+        'updated_at': _telegram_setting_get('mikasa_mood_updated_at', ''),
+    }
+    context = _mikasa_app_status_context()
+    return {
+        **mood,
+        'persona_version': getattr(mikasa_persona, 'PERSONA_VERSION', 'unknown'),
+        'memory_source': 'local_xrob_database',
+        'data_areas': len(context.get('record_counts') or {}),
+        'record_counts': context.get('record_counts') or {},
+        'comparison': context.get('period_comparison') or {},
+    }
+
+
 def _mikasa_app_status_context() -> dict[str, Any]:
     """Collect a compact, factual snapshot from XROB's own records."""
     data = summary()
@@ -6723,6 +6888,16 @@ def _mikasa_app_status_context() -> dict[str, Any]:
         'home_plates_ready': int(home.get('plates') or 0),
         'today_agenda_date': today,
         'agenda_items': agenda_items,
+        'period_comparison': _mikasa_period_comparison_context(),
+        'mood': str(_telegram_setting_get('mikasa_mood', 'affectionate') or 'affectionate'),
+        'record_counts': {
+            resource: int(one(f'SELECT COUNT(*) AS n FROM {table}')['n'])
+            for resource, (table, _fields) in TABLES.items()
+        },
+        'latest_workout': one('SELECT date,name,duration_min FROM workouts ORDER BY date DESC,id DESC LIMIT 1'),
+        'latest_bill': one("SELECT name,amount_mad,due_date,status,paid_at FROM bills ORDER BY COALESCE(paid_at,due_date) DESC,id DESC LIMIT 1"),
+        'meal_stock': rows("SELECT name,meal_source,plates_ready,remind_when_empty FROM recipes WHERE is_active=1 ORDER BY meal_source,name COLLATE NOCASE LIMIT 25"),
+        'shopping_open': int(one('SELECT COUNT(*) AS n FROM shopping_items WHERE checked=0')['n'] or 0),
     }
 
 
@@ -6782,12 +6957,15 @@ def _mikasa_context_for_message(raw: str) -> dict[str, int]:
             'sad', 'down', 'anxious', 'lonely', 'burnt out', 'burned out',
         ))
     )
+    mood_name = str(_telegram_setting_get('mikasa_mood', 'affectionate') or 'affectionate')
+    mood_label, mood_message = mikasa_persona.mood_copy(mood_name)
     if not needs_agenda:
-        return {}
+        return {'mood': mood_name, 'mood_label': mood_label, 'mood_message': mood_message}
     agenda = build_today_agenda()
     return {
         'open_count': int(agenda.get('open_count') or 0),
         'completed_count': int(agenda.get('completed_count') or 0),
+        'mood': mood_name, 'mood_label': mood_label, 'mood_message': mood_message,
     }
 
 
@@ -6870,6 +7048,9 @@ def _telegram_social_reply(raw: str) -> str | None:
         return mikasa_persona.fallback_reply(raw)
     if low in {'today', 'tomorrow', 'tasks', 'bills', 'routines', 'shopping', 'meals', 'fitness', 'what is left today'}:
         return None
+    comparison_reply = _mikasa_comparison_reply(raw)
+    if comparison_reply is not None:
+        return comparison_reply
     weight_reply = _mikasa_weight_progress_reply(raw)
     if weight_reply is not None:
         return weight_reply
@@ -6907,6 +7088,7 @@ async def telegram_command(text: str, source: str = 'telegram') -> str:
     raw = str(text or '').strip()
     if not raw:
         return "Please send your request in English, and I'll help you."
+    _mikasa_mood_state(raw)
 
     if mikasa_persona.normalize_english_command(raw) == '__english_only_input__':
         reply = mikasa_persona.fallback_reply(raw)
