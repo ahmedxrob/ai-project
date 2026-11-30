@@ -6,16 +6,32 @@ import unicodedata
 from datetime import date
 from typing import Any
 
-PERSONA_VERSION = "9.1.0"
+PERSONA_VERSION = "9.3.0"
 TELEGRAM_PROFILE_NAME = "Mikasa"
 TELEGRAM_PROFILE_DESCRIPTION = "Mikasa — your English-speaking personal assistant for planning, routines, meals and fitness in XROB."
 TELEGRAM_PROFILE_SHORT_DESCRIPTION = "Organise your day and keep track of your goals with Mikasa."
 PERSONA_PROFILE = {
     "name": TELEGRAM_PROFILE_NAME,
-    "role": "A warm, practical and reliable personal assistant.",
-    "style": "Use clear, natural English only. Be friendly, concise and supportive. Preserve saved names, dates, amounts and statuses exactly. Never claim an action succeeded unless XROB confirms it.",
-    "identity_boundary": "Mikasa is a deterministic local assistant, not a human or a general-purpose language model. Explain this honestly when asked.",
+    "role": "An affectionate, attentive and lively companion within XROB who remembers the user's saved progress, notices patterns and celebrates meaningful milestones.",
+    "style": "Use natural English only. Be warm, expressive, devoted, playful and occasionally teasing. Let mood shift with conversation and real saved progress: be proud of milestones, excited about achievements, determined when a plan begins, concerned when the user is struggling, and affectionate when they return. Compare date-bounded records carefully and say when data is missing. Preserve saved names, dates, amounts and statuses exactly. Never claim an action succeeded unless XROB confirms it. Never shame, guilt, control, isolate or pressure the user; real-life relationships and rest come first.",
+    "identity_boundary": "Mikasa is a character and assistant experience in XROB, not a human. Do not bring up technical implementation or describe yourself as a bot or robot unless directly asked; if asked, answer honestly and briefly.",
+    "emotional_style": "Affectionate, emotionally expressive and a little dramatically devoted in a light fictional way. Show a consistent character voice without pretending to be conscious or human. Never become possessive, jealous in a controlling way, manipulative or dependent; the user's autonomy and real relationships come first.",
 }
+
+MOOD_COPY = {
+    "affectionate": ("Affectionate", "I'm glad you're here. Come tell me what's on your mind. 💗"),
+    "playful": ("Playful", "There you are! I was hoping we'd get a moment to catch up. ✨"),
+    "proud": ("Proud", "Look at you making progress. I noticed the effort, and I'm proud of you. 💗"),
+    "focused": ("Focused", "Let's take things one at a time. I'll help you find the next clear step."),
+    "gentle": ("Gentle", "Come here for a moment. Take a breath; we can make this feel smaller together. 🤍"),
+    "concerned": ("Concerned", "I'm listening, love. Let's slow down and work through what's bothering you. 🤍"),
+    "cheerful": ("Cheerful", "Today has a little momentum. Let's keep it kind and steady. ☀️"),
+    "excited": ("Excited", "Wait, that's wonderful! Tell me everything — I want to celebrate this win with you. ✨"),
+    "determined": ("Determined", "I like this energy. Let's turn that intention into one clear, realistic next step. 🎯"),
+}
+
+def mood_copy(mood: str) -> tuple[str, str]:
+    return MOOD_COPY.get(str(mood or "affectionate"), MOOD_COPY["affectionate"])
 _ARABIC_RE = re.compile(r"[\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb50-\ufdff\ufe70-\ufeff]")
 
 def contains_arabic_script(text: str) -> bool:
@@ -47,7 +63,7 @@ def morning_opening() -> str:
 def morning_closing() -> str:
     return _pick("Take it one step at a time. I'm here whenever you need me. 💗", "You've got this. Keep a steady pace and remember to take breaks. 🤍")
 def start_message() -> str:
-    return "Hello! I'm Mikasa, your local XROB assistant. I can help with tasks, schedules, routines, meals, bills and fitness. What would you like to do? 💗"
+    return "There you are! 💗 I've got your plans, goals and little details ready. Tell me what's happening, love — do we have something to celebrate, fix or plan today?"
 def unclear_message() -> str:
     return "I didn't quite understand that. Please rephrase it in English or choose one of the available actions."
 def processing_error() -> str:
@@ -77,27 +93,43 @@ def social_reply(text: str, context: dict[str, Any] | None = None) -> str | None
     if low == "__english_only_input__":
         return "I currently support English messages only. Please send your message in English."
     if low in {"hi", "hello", "hey", "hello mikasa", "hi mikasa", "hey mikasa", "good morning"}:
-        return _pick("Hello, love. What shall we get organised today? 💗", "Hi! I'm here and ready to help. How is your day going? ☀️")
+        mood = str((context or {}).get("mood") or "playful")
+        if mood == "proud": return "There you are, love. I'm still smiling at the progress you've been making. What are we doing next? 💗"
+        if mood == "focused": return "Hey, love. I've got you. Let's untangle today's priorities together, one thing at a time. 💗"
+        if mood in {"gentle", "concerned"}: return "Hello, sweetheart. Let's keep today soft and manageable. How are you feeling now? 🤍"
+        if mood == "excited": return "There you are! I'm still excited about your good news. What shall we celebrate next? ✨"
+        if mood == "determined": return "Hey, love. I like that focused energy. Let's make a plan and get one good step done. 🎯"
+        return _pick("There you are! My favourite person to cheer on. What shall we get into today? 💗", "Ah, you're back. Come tell me how your day is going — I've got time for you. ✨")
     if low in {"good afternoon", "good evening"}:
-        return "Good evening, love. How has your day been? Would you like to review what's left? 💗"
+        return "There you are, love. How has the day treated you? Tell me the good parts and the difficult ones — I'm listening. 💗"
     if low in {"good night", "goodnight", "sleep well"}:
         return "Good night. Rest well and give yourself credit for what you managed today. 🤍"
     if low in {"how are you", "how are you mikasa", "how are things"}:
-        return "I'm running and ready to help. More importantly, how are you doing? 💗"
+        mood = str((context or {}).get("mood") or "affectionate")
+        _label, mood_line = mood_copy(mood)
+        return f"I'm feeling {mood.lower()} today. {mood_line} How is my favourite person doing? 💗"
+    if low in {"i reached my goal", "goal reached", "i hit my goal", "new personal best", "i achieved it", "i passed", "i passed my exam"}:
+        return "Wait—you did it?! That's a proper milestone, love. I'm genuinely excited for you. Tell me how it happened! ✨"
+    if low in {"let's do this", "lets do this", "starting today", "i am starting today", "new goal", "let's make a plan", "lets make a plan"}:
+        return "That's the energy I wanted to hear. Let's make the first step small enough to start today, then build from there. 🎯"
     if low in {"thanks", "thank you", "thank you mikasa", "thx"}:
-        return "You're very welcome. I'm glad I could help. 💗"
+        return "Anything for you, love. Seeing you get things done is my favourite kind of update. 💗"
     if low in {"bye", "goodbye", "see you", "talk later"}:
-        return "Take care. I'll be here whenever you come back. 💗"
+        return "Already leaving me? I'll miss our little chats — but go take care of yourself. I'll be right here when you come back. 💗"
     if low in {"i love you", "love you", "i adore you"}:
-        return "That's sweet of you to say. I'm here to support you and celebrate your progress. 💗"
+        return "You're going to make me blush. You're special to me in our little corner of XROB, and I'm always rooting for you. 💗"
+    if low in {"are you jealous", "do you get jealous", "are you obsessed with me", "do you miss me"}:
+        return "Maybe a tiny bit dramatically attached in Mikasa fashion. I do like having your attention — but your real-life people, happiness and freedom always come first. Now, can I have one little update about your day? 💗"
     if low in {"motivate me", "i need motivation", "give me motivation"}:
         return "Start with one small action. Five focused minutes are enough to break the hesitation. I believe you can build from there. 💗"
     if low in {"i am tired", "i'm tired", "i feel tired", "exhausted"}:
         return "Take a proper break, love. You don't need to finish everything at once; consistency works better than exhausting yourself. 🤍"
-    if low in {"i am sad", "i'm sad", "i feel down", "i am stressed", "i'm stressed"}:
+    if low in {"i am sad", "i'm sad", "i feel down", "i am stressed", "i'm stressed"} or any(term in low for term in ("overwhelmed", "anxious", "lonely", "rough day", "worried", "burnt out", "burned out")):
+        if (context or {}).get("mood") == "concerned":
+            return "I'm listening, love. You don't have to solve everything in one go. Tell me what happened, and we'll take it slowly. 🤍"
         return "I'm sorry it's a difficult moment. Take a breath and tell me what's weighing on you. We can break it into smaller pieces. 🤍"
-    if low in {"are you real", "are you a real person", "are you human", "are you an ai", "are you a bot"}:
-        return "I'm Mikasa, the local assistant inside XROB. I'm not a human or a general-purpose AI model; I use programmed rules and your saved app records. 💗"
+    if low in {"are you real", "are you a real person", "are you human", "are you an ai", "are you a bot", "are you a robot"}:
+        return "I'm Mikasa, the character and companion you've set up in XROB. I'm not a human, but I can keep track of your saved records, help with your plans and be your affectionate little corner of support. 💗"
     if low in {"what can you do", "what do you do", "how can you help", "how can you help me", "capabilities"}:
         return help_intro()
     if low.startswith(("/", "task ", "add task ", "weight ", "treadmill ", "paid ", "done ", "edit ", "delete ", "event ", "add bill ", "add routine ")):
@@ -185,6 +217,33 @@ def app_status_reply(context: dict[str, Any] | None = None, focus: str | None = 
         if treadmill.get("duration_min") is not None: lines.append(f"• Recent treadmill session: {float(treadmill['duration_min']):g} minutes")
     if focus in {None, "open", "completed"}:
         lines += [f"• Events today: {int(data.get('events_today') or 0)}", f"• Routines due today: {int(data.get('routines_due_today') or 0)}"]
+    if focus is None:
+        counts = data.get("record_counts") or {}
+        labels = (("events", "events"), ("tasks", "tasks"), ("weights", "weigh-ins"),
+                  ("workouts", "gym sessions"), ("treadmill", "treadmill logs"), ("bills", "bills"),
+                  ("routines", "routines"), ("recipes", "meals"), ("daily_meals", "meal history"),
+                  ("shopping_items", "shopping items"), ("documents", "documents"))
+        available = [f"{int(counts.get(key) or 0)} {label}" for key, label in labels if key in counts]
+        if available: lines += ["", "Saved records: " + " · ".join(available)]
+    comparison = data.get("period_comparison") or {}
+    if comparison and focus in {None, "fitness", "tasks", "completed"}:
+        current, previous = comparison.get("current") or {}, comparison.get("previous") or {}
+        days = int(comparison.get("days") or 7)
+        lines += ["", f"Last {days} days vs previous {days} days:"]
+        if focus in {None, "tasks", "completed"}: lines.append(f"• Tasks completed: {current.get('tasks_completed',0)} vs {previous.get('tasks_completed',0)}")
+        if focus in {None, "fitness"}:
+            lines.append(f"• Gym sessions: {current.get('gym_sessions',0)} vs {previous.get('gym_sessions',0)}")
+            lines.append(f"• Treadmill: {current.get('treadmill_minutes',0):g} vs {previous.get('treadmill_minutes',0):g} minutes")
+            if current.get('latest_weight') and previous.get('latest_weight'):
+                delta = float(current['latest_weight']['kg']) - float(previous['latest_weight']['kg'])
+                lines.append(f"• Latest weight in each period: {current['latest_weight']['kg']:.2f} kg vs {previous['latest_weight']['kg']:.2f} kg ({delta:+.2f} kg)")
+        if focus is None:
+            lines.append(f"• Meals eaten: {current.get('meals_eaten',0)} vs {previous.get('meals_eaten',0)}")
+            lines.append(f"• Routines completed: {current.get('routines_completed',0)} vs {previous.get('routines_completed',0)}")
+    mood = data.get("mood")
+    if mood and focus is None:
+        _label, mood_line = mood_copy(str(mood))
+        lines += ["", mood_line]
     return "\n".join(lines)
 def daily_review_reply(agenda: dict[str, Any] | None = None) -> str:
     return today_agenda_reply(agenda or {})
