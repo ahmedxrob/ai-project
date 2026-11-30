@@ -8,11 +8,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '1.5.11'
+APP_VERSION = '1.5.12'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -239,7 +239,7 @@ CREATE TABLE IF NOT EXISTS recipes (
  calories_kcal REAL, protein_g REAL, carbs_g REAL, fat_g REAL, source_url TEXT DEFAULT '', notes TEXT DEFAULT '',
  favorite INTEGER DEFAULT 0, rating INTEGER DEFAULT 0, eating_interval_days INTEGER NOT NULL DEFAULT 1, batch_plates INTEGER NOT NULL DEFAULT 7, is_active INTEGER NOT NULL DEFAULT 1,
  meal_source TEXT NOT NULL DEFAULT 'home', plates_ready INTEGER NOT NULL DEFAULT 0, next_routine_date TEXT,
- excluded_weekdays_json TEXT NOT NULL DEFAULT '[]',
+ excluded_weekdays_json TEXT NOT NULL DEFAULT '[]', remind_when_empty INTEGER NOT NULL DEFAULT 0,
  created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_recipes_meal_type ON recipes(meal_type);
@@ -499,6 +499,14 @@ def init_db():
             c.execute('ALTER TABLE recipes ADD COLUMN next_routine_date TEXT')
         if 'excluded_weekdays_json' not in recipe_columns:
             c.execute("ALTER TABLE recipes ADD COLUMN excluded_weekdays_json TEXT NOT NULL DEFAULT '[]'")
+        if 'remind_when_empty' not in recipe_columns:
+            # Meal preparation reminders are now explicit per-meal opt-ins.
+            # Existing meals remain quiet after upgrade.
+            c.execute('ALTER TABLE recipes ADD COLUMN remind_when_empty INTEGER NOT NULL DEFAULT 0')
+        cook_opt_in_migration = c.execute("SELECT 1 FROM app_migrations WHERE name='meal_cook_reminders_opt_in_v1'").fetchone()
+        if not cook_opt_in_migration:
+            c.execute("UPDATE meal_cook_reminders SET status='cancelled' WHERE status='open' AND EXISTS (SELECT 1 FROM recipes r WHERE r.id=meal_cook_reminders.recipe_id AND COALESCE(r.remind_when_empty,0)=0)")
+            c.execute("INSERT INTO app_migrations(name) VALUES('meal_cook_reminders_opt_in_v1')")
         # Meal Manager 0.4.0 adds a single-plate-per-day schedule. The older
         # meal_plans table is retained so historical 0.3.0 data is not lost.
         c.execute('''CREATE TABLE IF NOT EXISTS meal_batches (
@@ -632,7 +640,7 @@ TABLES = {
  'bills': ('bills', ['name','amount_mad','due_date','recurrence','reminder_days','status','paid_at','notes']),
  'documents': ('documents', ['name','expiry_date','reminder_days','reference','notes']),
  'routines': ('routines', ['name','interval_days','last_done','next_due','category','notes','routine_time','routine_late_time','routine_rollover_after_late']),
- 'recipes': ('recipes', ['name','calories_kcal','ingredients_json','eating_interval_days','batch_plates','meal_source','plates_ready','excluded_weekdays_json']),
+ 'recipes': ('recipes', ['name','calories_kcal','ingredients_json','eating_interval_days','batch_plates','meal_source','plates_ready','excluded_weekdays_json','remind_when_empty']),
  'meal_cook_reminders': ('meal_cook_reminders', ['recipe_id','due_date','status']),
  'meal_plans': ('meal_plans', ['plan_date','meal_type','recipe_id','servings','notes']),
  'daily_meals': ('daily_meals', ['plan_date','recipe_id','batch_id','status','notified_date','confirmed_at']),
@@ -1038,6 +1046,19 @@ def _mikasa_photo_gallery_payload() -> dict[str, Any]:
     }
 
 
+@app.get('/api/mikasa/avatar/status')
+def get_mikasa_avatar_status():
+    filename = _mikasa_selected_avatar_file()
+    changed = _telegram_setting_get('mikasa_avatar_updated_at', '') or _telegram_setting_get('mikasa_photo_last_changed_at', '')
+    if filename and not changed:
+        try:
+            changed = str((MIKASA_PHOTO_DIR / filename).stat().st_mtime_ns)
+        except OSError:
+            changed = ''
+    version = f'{filename or "none"}:{changed or "0"}'
+    return Response(content=json.dumps({'filename': filename or None, 'version': version}), media_type='application/json', headers={'Cache-Control': 'no-store'})
+
+
 @app.get('/api/mikasa/avatar')
 def get_mikasa_avatar():
     """Serve the selected, locally cached Telegram/profile-gallery avatar."""
@@ -1059,6 +1080,7 @@ def select_mikasa_avatar(payload: Payload):
     if target.is_symlink() or not target.is_file() or target.parent.resolve() != MIKASA_PHOTO_DIR.resolve():
         raise HTTPException(404, 'That Mikasa photo is no longer available.')
     _telegram_setting_set('mikasa_avatar_file', filename)
+    _telegram_setting_set('mikasa_avatar_updated_at', datetime.now().isoformat(timespec='seconds'))
     return {'selected': True, 'filename': filename, 'avatar_url': '/api/mikasa/avatar', **_mikasa_photo_gallery_payload()}
 
 
@@ -1611,7 +1633,7 @@ def export_mikasa_coverage_report():
     ])
     return PlainTextResponse(
         '\n'.join(lines).rstrip() + '\n',
-        headers={'Content-Disposition': 'attachment; filename="mikasa-message-coverage-v1.5.11.txt"'},
+        headers={'Content-Disposition': 'attachment; filename="mikasa-message-coverage-v1.5.12.txt"'},
     )
 
 
@@ -2092,11 +2114,11 @@ def list_resource(resource: str, limit: int = Query(250, ge=1, le=10000)):
                        FROM daily_meals dm JOIN recipes r ON r.id=dm.recipe_id
                        ORDER BY dm.plan_date, dm.id LIMIT ?''', (limit,))
     if resource == 'meal_cook_reminders':
-        return rows('''SELECT mcr.*,r.name AS recipe_name,r.meal_source FROM meal_cook_reminders mcr
-                       JOIN recipes r ON r.id=mcr.recipe_id WHERE mcr.status='open'
+        return rows('''SELECT mcr.*,r.name AS recipe_name,r.meal_source,r.remind_when_empty,r.plates_ready FROM meal_cook_reminders mcr
+                       JOIN recipes r ON r.id=mcr.recipe_id WHERE mcr.status='open' AND r.meal_source='home' AND r.remind_when_empty=1 AND COALESCE(r.plates_ready,0)=0
                        ORDER BY mcr.due_date,r.name COLLATE NOCASE LIMIT ?''', (limit,))
     if resource == 'recipes':
-        result = rows('''SELECT id,name,calories_kcal,eating_interval_days,batch_plates,meal_source,plates_ready,next_routine_date,excluded_weekdays_json,ingredients_json,created_at
+        result = rows('''SELECT id,name,calories_kcal,eating_interval_days,batch_plates,meal_source,plates_ready,next_routine_date,excluded_weekdays_json,ingredients_json,remind_when_empty,created_at
                         FROM recipes WHERE is_active=1 ORDER BY meal_source,name COLLATE NOCASE LIMIT ?''', (limit,))
         for item in result:
             item['ingredients'] = _recipe_ingredient_names(item.pop('ingredients_json', '[]'))
@@ -2376,7 +2398,18 @@ def apply_meal_suggestions(payload: Payload):
 
 
 def _ensure_cook_reminder(c: sqlite3.Connection, recipe_id: int, due_date: date) -> None:
-    c.execute("INSERT OR IGNORE INTO meal_cook_reminders(recipe_id,due_date,status) VALUES(?,?,'open')",
+    """Create one cooking reminder only when this Home meal explicitly opts in."""
+    recipe = c.execute('SELECT meal_source,plates_ready,remind_when_empty FROM recipes WHERE id=? AND is_active=1', (recipe_id,)).fetchone()
+    if not recipe:
+        return
+    opted_in = bool(int(recipe['remind_when_empty'] or 0)) and recipe['meal_source'] == 'home'
+    stock_empty = int(recipe['plates_ready'] or 0) <= 0
+    if not opted_in or not stock_empty:
+        c.execute("UPDATE meal_cook_reminders SET status='cancelled' WHERE recipe_id=? AND status='open'", (recipe_id,))
+        return
+    c.execute("""INSERT INTO meal_cook_reminders(recipe_id,due_date,status) VALUES(?,?,'open')
+                 ON CONFLICT(recipe_id,due_date) DO UPDATE SET status='open'
+                 WHERE meal_cook_reminders.status IN ('cancelled','done')""",
               (recipe_id, due_date.isoformat()))
 
 
@@ -3301,6 +3334,15 @@ def create_resource(resource: str, payload: Payload):
                      'calories_kcal': round(3.5 * 3.5 * body_weight / 200.0 * duration)})
     if resource == 'recipes':
         data.setdefault('meal_source', 'home')
+        raw_remind = data.get('remind_when_empty', False)
+        if isinstance(raw_remind, bool):
+            data['remind_when_empty'] = int(raw_remind)
+        elif str(raw_remind).strip().lower() in ('1','true','yes','on'):
+            data['remind_when_empty'] = 1
+        elif str(raw_remind).strip().lower() in ('0','false','no','off',''):
+            data['remind_when_empty'] = 0
+        else:
+            raise HTTPException(400, 'Remind when empty must be true or false.')
         try:
             data['excluded_weekdays_json'] = _normalize_excluded_weekdays(data.get('excluded_weekdays_json', []))
         except ValueError as exc:
@@ -3316,7 +3358,9 @@ def create_resource(resource: str, payload: Payload):
             data['plates_ready'] = stock
         except (TypeError, ValueError):
             raise HTTPException(400, 'Ready plates must be a whole number from 0 to 1000.')
-        if data['meal_source']=='outside': data['plates_ready']=0
+        if data['meal_source']=='outside':
+            data['plates_ready']=0
+            data['remind_when_empty']=0
         data.setdefault('next_routine_date', date.today().isoformat())
         name = str(data.get('name') or '').strip()
         if not name:
@@ -3440,7 +3484,7 @@ def create_resource(resource: str, payload: Payload):
         # not wait until the currently pre-generated horizon has run out.
         _rebuild_automatic_meal_schedule(date.today() + timedelta(days=1))
         result = one('SELECT * FROM recipes WHERE id=?', (new_id,))
-        result = {k: result.get(k) for k in ('id','name','calories_kcal','eating_interval_days','batch_plates','meal_source','plates_ready','next_routine_date','created_at')}
+        result = {k: result.get(k) for k in ('id','name','calories_kcal','eating_interval_days','batch_plates','meal_source','plates_ready','next_routine_date','remind_when_empty','created_at')}
         result['excluded_weekdays'] = _decode_excluded_weekdays(one('SELECT excluded_weekdays_json FROM recipes WHERE id=?',(new_id,))['excluded_weekdays_json'])
         result['ingredients'] = _recipe_ingredient_names(one('SELECT ingredients_json FROM recipes WHERE id=?',(new_id,))['ingredients_json'])
     return result
@@ -3558,8 +3602,20 @@ def update_resource(resource: str, item_id: int, payload: Payload):
                 data['excluded_weekdays_json'] = _normalize_excluded_weekdays(data['excluded_weekdays_json'])
             except ValueError as exc:
                 raise HTTPException(400, str(exc))
-        if data.get('meal_source') == 'outside':
+        effective_meal_source = data.get('meal_source', existing_recipe.get('meal_source', 'home'))
+        if effective_meal_source == 'outside':
             data['plates_ready'] = 0
+            data['remind_when_empty'] = 0
+        if 'remind_when_empty' in data:
+            raw_remind = data['remind_when_empty']
+            if isinstance(raw_remind, bool):
+                data['remind_when_empty'] = int(raw_remind)
+            elif str(raw_remind).strip().lower() in ('1','true','yes','on'):
+                data['remind_when_empty'] = 1
+            elif str(raw_remind).strip().lower() in ('0','false','no','off',''):
+                data['remind_when_empty'] = 0
+            else:
+                raise HTTPException(400, 'Remind when empty must be true or false.')
         if 'plates_ready' in data:
             try:
                 raw_stock=float(data['plates_ready']); stock=int(raw_stock)
@@ -3705,16 +3761,20 @@ def update_resource(resource: str, item_id: int, payload: Payload):
             auto_complete_treadmill_routines(new_activity_day)
     result = one(f'SELECT * FROM {table} WHERE id=?',(item_id,))
     if resource == 'recipes' and result:
-        if 'meal_source' in data or 'plates_ready' in data:
+        if any(field in data for field in ('meal_source','plates_ready','remind_when_empty')):
             with connect() as c:
-                current = c.execute('SELECT meal_source,plates_ready FROM recipes WHERE id=?', (item_id,)).fetchone()
-                if current and current['meal_source']=='home': _sync_home_stock(c, item_id, int(current['plates_ready'] or 0))
-                elif current: c.execute("UPDATE meal_cook_reminders SET status='done' WHERE recipe_id=? AND status='open'", (item_id,))
+                current = c.execute('SELECT meal_source,plates_ready,remind_when_empty FROM recipes WHERE id=?', (item_id,)).fetchone()
+                if current and current['meal_source']=='home':
+                    _sync_home_stock(c, item_id, int(current['plates_ready'] or 0))
+                    if int(current['remind_when_empty'] or 0) and int(current['plates_ready'] or 0) == 0:
+                        _ensure_cook_reminder(c, item_id, date.today() + timedelta(days=1))
+                elif current:
+                    c.execute("UPDATE meal_cook_reminders SET status='cancelled' WHERE recipe_id=? AND status='open'", (item_id,))
         if rebuild_recipe_future:
             _rebuild_automatic_meal_schedule(date.today() + timedelta(days=1))
         else:
             maintain_meal_schedule()
-        result = {k: result.get(k) for k in ('id','name','calories_kcal','eating_interval_days','batch_plates','meal_source','plates_ready','next_routine_date','created_at')}
+        result = {k: result.get(k) for k in ('id','name','calories_kcal','eating_interval_days','batch_plates','meal_source','plates_ready','next_routine_date','remind_when_empty','created_at')}
         result['excluded_weekdays'] = _decode_excluded_weekdays(one('SELECT excluded_weekdays_json FROM recipes WHERE id=?',(item_id,))['excluded_weekdays_json'])
         ingredients_row = one('SELECT ingredients_json FROM recipes WHERE id=?',(item_id,))
         result['ingredients'] = _recipe_ingredient_names(ingredients_row['ingredients_json'] if ingredients_row else '[]')
@@ -4062,7 +4122,7 @@ def build_today_agenda(day: date | None = None) -> dict[str, Any]:
     # An open cook reminder remains visible while the home-meal batch is empty.
     for cook in rows('''SELECT mcr.id,mcr.due_date,r.name AS recipe_name
                         FROM meal_cook_reminders mcr JOIN recipes r ON r.id=mcr.recipe_id
-                        WHERE mcr.status='open' AND mcr.due_date<=?
+                        WHERE mcr.status='open' AND mcr.due_date<=? AND r.meal_source='home' AND r.remind_when_empty=1 AND COALESCE(r.plates_ready,0)=0
                         ORDER BY mcr.due_date,r.name''', (day_key,)):
         due = parse_agenda_date(cook.get('due_date'))
         if due is None:
@@ -4447,6 +4507,9 @@ async def _apply_mikasa_profile_photo(client, photo_path: Path, now: datetime | 
     )
     _telegram_response_data(profile, 'setMyProfilePhoto')
     _telegram_setting_set('mikasa_photo_active_file', photo_path.name)
+    # The selected website/chat avatar follows every successful Telegram profile change.
+    _telegram_setting_set('mikasa_avatar_file', photo_path.name)
+    _telegram_setting_set('mikasa_avatar_updated_at', now.isoformat(timespec='seconds'))
     _telegram_setting_set('mikasa_photo_last_changed_at', now.isoformat(timespec='seconds'))
     _telegram_setting_set('mikasa_photo_feedback_pending', photo_path.name)
     _telegram_setting_set('mikasa_photo_feedback_pending_at', '')
@@ -4644,7 +4707,7 @@ async def reminder_loop():
                 for cook in rows("""SELECT mcr.id,mcr.due_date,r.name
                                   FROM meal_cook_reminders mcr
                                   JOIN recipes r ON r.id=mcr.recipe_id
-                                  WHERE mcr.status='open' AND mcr.due_date<=?
+                                  WHERE mcr.status='open' AND mcr.due_date<=? AND r.meal_source='home' AND r.remind_when_empty=1 AND COALESCE(r.plates_ready,0)=0
                                   ORDER BY mcr.due_date,mcr.id""", (today.isoformat(),)):
                     reminders.append(('meal-cook', cook['id'], cook['due_date'],
                                       mikasa_persona.reminder_cook(cook['name'])))
@@ -5687,10 +5750,10 @@ def _telegram_save_recipe(data: dict) -> int:
     excluded_weekdays_json = _normalize_excluded_weekdays(data.get('excluded_weekdays', []))
     with connect() as c:
         plates = int(data.get('plates_ready', data.get('batch_plates', 1))) if source == 'home' else 0
-        cur = c.execute('''INSERT INTO recipes(name,calories_kcal,ingredients_json,eating_interval_days,batch_plates,meal_source,plates_ready,next_routine_date,excluded_weekdays_json)
-                           VALUES(?,?,?,?,?,?,?,?,?)''',
+        cur = c.execute('''INSERT INTO recipes(name,calories_kcal,ingredients_json,eating_interval_days,batch_plates,meal_source,plates_ready,next_routine_date,excluded_weekdays_json,remind_when_empty)
+                           VALUES(?,?,?,?,?,?,?,?,?,?)''',
                         (data['name'], data.get('calories_kcal'), json.dumps(ingredients, ensure_ascii=False),
-                         int(data.get('eating_interval_days', 1)), max(1, plates or 1), source, plates, date.today().isoformat(), excluded_weekdays_json))
+                         int(data.get('eating_interval_days', 1)), max(1, plates or 1), source, plates, date.today().isoformat(), excluded_weekdays_json, int(bool(data.get('remind_when_empty', False)) and source == 'home')))
         recipe_id = int(cur.lastrowid)
         if source == 'home' and plates == 0:
             _ensure_cook_reminder(c, recipe_id, date.today() + timedelta(days=1))
