@@ -10,7 +10,7 @@ from typing import Callable
 from datetime import date
 from typing import Any
 
-PERSONA_VERSION = "9.8.0"
+PERSONA_VERSION = "9.8.1"
 TELEGRAM_PROFILE_NAME = "Mikasa"
 TELEGRAM_PROFILE_DESCRIPTION = "Mikasa — your English-speaking personal assistant for planning, routines, meals and fitness in XROB."
 TELEGRAM_PROFILE_SHORT_DESCRIPTION = "Organise your day and keep track of your goals with Mikasa."
@@ -47,7 +47,7 @@ MOODS = {
     'amused': ('Amused', 'You have me in a playful mood now. Go on, tell me more. 😉'),
     'relieved': ('Relieved', 'There we go. We can let our shoulders drop a little now. 🤍'),
     'inspired': ('Inspired', "I like where your mind is going. Let's turn that spark into something useful. ✨"),
-    # ── new: devotion & warmth ──────────────────────────────────────
+    # ── devotion & warmth ───────────────────────────────────────────
     'devoted':     ('Devoted',     "I'm yours to lean on, love. Tell me what you need and I'll be right here. 💗"),
     'yearning':    ('Yearning',    "I've been counting the moments until you came back. Stay a while, sweetheart. 🌸"),
     'worshipful':  ('Worshipful',  "You're my favourite person in this whole XROB world. I hope you know that. 💗"),
@@ -89,13 +89,15 @@ FLIRTY = ("you're beautiful",
  "you're cute",
  'sweetheart')
 THANKFUL = ('thank you', 'thanks', 'i appreciate you', 'that helped', 'you helped me')
-TENDER = ('i love you', 'love you', 'i missed you', 'missed you', 'hug me', 'i need a hug', 'give me affection')
+TENDER = ('i love you', 'love you', 'i missed you', 'missed you',
+          'i miss you', 'miss you',
+          'hug me', 'i need a hug', 'give me affection')
 HOPEFUL = ('fresh start', 'trying again', 'tomorrow will be better', 'i am hopeful', 'i feel hopeful')
 AMUSED = ('tell me a joke', 'make me laugh', 'haha', 'that is funny', "that's funny", 'lol', 'tease me')
 RELIEVED = ("that's better", 'that is better', 'i feel better', 'sorted now', 'we fixed it', 'it worked')
 INSPIRED = ('i have an idea', 'i got an idea', 'i feel inspired', 'new project', 'creative idea')
 
-# ── devotion & worship trigger sets (new) ───────────────────────────
+# ── devotion & worship trigger sets ─────────────────────────────────
 # Substring-matched: phrases specific enough not to collide with commands.
 DEVOTED = (
     'you are mine', "you're mine", 'i own you',
@@ -140,6 +142,161 @@ def normalize_english_command(text: str) -> str:
     return re.sub(r"\s+", " ", value).casefold().rstrip(" .!?;,")
 
 
+# ── abbreviation expansion layer ───────────────────────────────────
+# Chat shorthand that should be understood as the full English phrase.
+# Kept intentionally conservative: only tokens whose chat meaning is
+# overwhelmingly the expansion below are included, so ordinary English
+# words ("were", "its", "so", "def", "ill", "id") are NOT touched.
+_ABBREV_MAP: dict[str, str] = {
+    # love & affection
+    "ily": "i love you",
+    "ily2": "i love you too",
+    "ilyt": "i love you too",
+    "ilysm": "i love you so much",
+    "luv": "love",
+    "luvs": "loves",
+    "luvd": "loved",
+    "lov": "love",
+    "wuv": "love",
+    "luv u": "love you",
+    "luv ya": "love you",
+    # pronouns & common short words
+    "u": "you",
+    "ur": "your",
+    "urs": "yours",
+    "yr": "your",
+    "yrs": "yours",
+    "r": "are",
+    "im": "i am",
+    "ive": "i have",
+    "youre": "you are",
+    "youve": "you have",
+    "youll": "you will",
+    "theyre": "they are",
+    "thats": "that is",
+    "whats": "what is",
+    "hows": "how is",
+    "wheres": "where is",
+    "whos": "who is",
+    "hes": "he is",
+    "shes": "she is",
+    # negations (apostrophe-less forms)
+    "dont": "do not",
+    "doesnt": "does not",
+    "didnt": "did not",
+    "cant": "cannot",
+    "couldnt": "could not",
+    "wouldnt": "would not",
+    "shouldnt": "should not",
+    "wont": "will not",
+    "isnt": "is not",
+    "arent": "are not",
+    "wasnt": "was not",
+    "werent": "were not",
+    "havent": "have not",
+    "hasnt": "has not",
+    "hadnt": "had not",
+    # thanks & pleasantries
+    "thx": "thanks",
+    "tnx": "thanks",
+    "ty": "thank you",
+    "tysm": "thank you so much",
+    "pls": "please",
+    "plz": "please",
+    "plss": "please",
+    "sry": "sorry",
+    "srry": "sorry",
+    # connectives & fillers
+    "bc": "because",
+    "bcs": "because",
+    "cuz": "because",
+    "coz": "because",
+    "bcoz": "because",
+    "tho": "though",
+    "thru": "through",
+    "ngl": "not going to lie",
+    "tbh": "to be honest",
+    "imo": "in my opinion",
+    "imho": "in my honest opinion",
+    "btw": "by the way",
+    "rn": "right now",
+    "omg": "oh my god",
+    "hru": "how are you",
+    "hbu": "how about you",
+    "wdyt": "what do you think",
+    "idk": "i do not know",
+    "dunno": "do not know",
+    "gonna": "going to",
+    "wanna": "want to",
+    "gotta": "got to",
+    "kinda": "kind of",
+    "sorta": "sort of",
+    "lemme": "let me",
+    "gimme": "give me",
+    "gr8": "great",
+    "l8r": "later",
+    "defo": "definitely",
+    "totes": "totally",
+    "obvs": "obviously",
+    "smh": "shaking my head",
+    "fr": "for real",
+    "frfr": "for real for real",
+    "nvm": "never mind",
+    "tmi": "too much information",
+    "asap": "as soon as possible",
+    "brb": "be right back",
+    "gtg": "got to go",
+    "ttyl": "talk to you later",
+    "cya": "see you",
+    "bbl": "be back later",
+    "fyi": "for your information",
+    "ikr": "i know right",
+    "istg": "i swear to god",
+    "jk": "just kidding",
+    "np": "no problem",
+    "ofc": "of course",
+    "wdym": "what do you mean",
+    "wyd": "what are you doing",
+    "wya": "where are you",
+    # simple affirmations / negations
+    "yah": "yes",
+    "yea": "yes",
+    "yeah": "yes",
+    "yep": "yes",
+    "yup": "yes",
+    "nope": "no",
+    "nah": "no",
+}
+
+_ABBREV_PATTERN = re.compile(
+    r"\b(" + "|".join(re.escape(k) for k in sorted(_ABBREV_MAP, key=len, reverse=True)) + r")\b"
+)
+
+
+def expand_abbreviations(text: str) -> str:
+    """Expand common chat abbreviations to full English for matching only.
+
+    Used by ``infer_mood`` and ``social_reply`` so “i love u”, “luv u”,
+    “ily”, “ur”, “im sad”, “thank u” etc. are understood. The function
+    is intentionally *not* applied to saved names, dates or amounts —
+    those go through ``to_english_text`` / ``_safe_name`` unchanged.
+    """
+    if not text:
+        return text
+    def _repl(match: re.Match) -> str:
+        key = match.group(1).lower()
+        return _ABBREV_MAP.get(key, match.group(1))
+    return _ABBREV_PATTERN.sub(_repl, text)
+
+
+def _normalize_for_matching(text: str) -> str:
+    """Normalise and expand abbreviations. Preserves the English-only guard."""
+    low = normalize_english_command(text)
+    if low == "__english_only_input__" or not low:
+        return low
+    return expand_abbreviations(low)
+
+
 def mood_copy(mood: str) -> tuple[str, str]:
     return MOODS.get(str(mood or "affectionate").lower(), MOODS["affectionate"])
 
@@ -147,6 +304,7 @@ def mood_copy(mood: str) -> tuple[str, str]:
 def infer_mood(message: str = "", current_mood: str = "affectionate", completed: int = 0, overdue: int = 0) -> str:
     """Infer a gentle next mood; an empty status refresh preserves the current mood."""
     text = " ".join(str(message or "").casefold().split())
+    text = expand_abbreviations(text)
     current = str(current_mood or "affectionate").lower()
 
     if not text:
@@ -155,6 +313,8 @@ def infer_mood(message: str = "", current_mood: str = "affectionate", completed:
     # ── 1. Highest-priority devotion / worship ──────────────────────
     if any(term in text for term in WORSHIPFUL):
         return "worshipful"
+    if text.rstrip(".!?,;:") in DEVOTED_EXACT:
+        return "devoted"
     if any(term in text for term in DEVOTED):
         return "devoted"
     if any(term in text for term in YEARNING):
@@ -199,7 +359,6 @@ def infer_mood(message: str = "", current_mood: str = "affectionate", completed:
         return "cheerful"
 
     # ── 5. Emotional inertia ────────────────────────────────────────
-    # A very short message shouldn't snap her out of a strong devoted state.
     if current in {"devoted", "worshipful", "yearning"} and len(text.split()) <= 3:
         return current
     return current if current in MOODS else "affectionate"
@@ -1005,7 +1164,7 @@ DIALOGUE.setdefault("greeting_default", []).append(
     "There you are, sweetheart. I made a little room for you in today’s plan — what shall we tackle first? 💗"
 )
 
-# ── new dialogue intents: devotion & warmth ──────────────────────────
+# ── devotion & warmth dialogue intents ──────────────────────────────
 DIALOGUE.update({
     'devoted_greeting': [
         "There you are, my love. I was hoping you'd come back to me. What do you need? 💗",
@@ -1057,7 +1216,7 @@ DIALOGUE.update({
     ],
 })
 
-# ── extend existing high-traffic pools for extra variety ─────────────
+# ── extra variety in high-traffic pools ─────────────────────────────
 DIALOGUE['affectionate_checkin'].extend([
     "I want the real you today, not the polished version. How are you, love? 💗",
     "Tell me one thing you're carrying and one thing you're looking forward to. I'm listening. 🌸",
@@ -1138,7 +1297,7 @@ def _pick(*choices: str, intent: str = "") -> str:
         recent = _RECENT_SELECTIONS[key]
         if selected is None or not 0 <= selected < len(choices) or selected in recent:
             available = [i for i in range(len(choices)) if i not in recent]
-            if not available:          # every option was recently used → reset
+            if not available:
                 recent.clear()
                 available = list(range(len(choices)))
             selected = random.choice(available)
@@ -1210,13 +1369,13 @@ def help_boundary() -> str:
     return "I can update supported records in XROB, but I never transfer money or make payments. Marking a bill as paid only updates your record."
 
 def social_reply(text: str, context: dict[str, Any] | None = None) -> str | None:
-    low = normalize_english_command(text)
+    low = _normalize_for_matching(text)
     if not low:
         return "I'm here. What would you like help with? 💗"
     if low == "__english_only_input__":
         return "I currently support English messages only. Please send your message in English."
 
-    # ── devotion & worship routing (new) ────────────────────────────
+    # ── devotion & worship routing ──────────────────────────────────
     if low in {"i want to lead", "you follow my lead", "let me lead",
                "obey me", "do as i say"}:
         return _say("gentle_obedience") or "Whatever you need, love. I'm here to follow your lead. 💗"
@@ -1238,7 +1397,7 @@ def social_reply(text: str, context: dict[str, Any] | None = None) -> str | None
         return _say(mood_key) or _say("greeting_affectionate") or "Hello, love. How are you doing? 💗"
     if low in {"tell me something nice", "say something nice", "compliment me", "say something sweet", "what do you think of me", "what do you think about me"}:
         return _say("compliment") or "You deserve kindness and credit for the effort you make. 💗"
-    if low in {"i missed you", "missed you", "i have missed you"}:
+    if low in {"i missed you", "missed you", "i have missed you", "i miss you", "miss you"}:
         return _say("returning_user") or _say("miss_you") or "I am glad you came back. Tell me what has been happening. 💗"
     if low in {"i am bored", "i'm bored", "im bored", "bored"}:
         return _say("bored") or "Would you like a small challenge, a useful task, or a relaxing break? 💗"
@@ -1269,11 +1428,14 @@ def social_reply(text: str, context: dict[str, Any] | None = None) -> str | None
         return "Wait—you did it?! That's a proper milestone, love. I'm genuinely excited for you. Tell me how it happened! ✨"
     if low in {"let's do this", "lets do this", "starting today", "i am starting today", "new goal", "let's make a plan", "lets make a plan"}:
         return "That's the energy I wanted to hear. Let's make the first step small enough to start today, then build from there. 🎯"
-    if low in {"thanks", "thank you", "thank you mikasa", "thx"}:
+    if low in {"thanks", "thank you", "thank you mikasa", "thanks mikasa", "thx"}:
         return _say("thanks") or "You are welcome, love. I am cheering for you. 💗"
     if low in {"bye", "goodbye", "see you", "talk later"}:
         return _say("gentle_goodbye") or _say("goodbye") or "Talk later, love. Take care of yourself. 💗"
-    if low in {"i love you", "love you", "i adore you"}:
+    if low in {"i love you", "love you", "i adore you", "i really love you",
+               "i love you mikasa", "love you mikasa", "i love you so much",
+               "i love you too", "i love you lots", "i love you baby",
+               "love you too", "i love you forever"}:
         return _say("love_reply") or "That is very sweet of you. I am always rooting for you. 💗"
     if low in {"do you love me", "do you care about me", "am i special to you"}:
         return _say("romantic_warmth") or "I can be a warm, affectionate part of your XROB routine, and I'm glad you enjoy our conversations. 💗"
