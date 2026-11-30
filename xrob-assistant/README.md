@@ -1,49 +1,72 @@
-# XROB Assistant 1.4.0 — local-only Mikasa
+# XROB Assistant 1.5.12
 
-**Bundled Mikasa persona:** 7.1.0 · **Reply preference:** Moroccan Darija · **Runtime:** deterministic local rules only
+## Release 1.5.12 — Opt-in meal reminders and synchronized Mikasa avatar
 
-XROB Assistant is a local-first personal manager for planning, fitness, weight history, routines, bills, documents, meals, recipes, shopping and Telegram reminders. Its SQLite database, calculations, validation and record changes run on the Home Assistant add-on host.
+- Added a per-Home-meal checkbox: **Remind me when this meal has zero ready plates**. It is off by default; existing meals stay quiet after upgrade. Outside meals never generate cooking reminders.
+- Meal preparation reminders are created, displayed, and delivered only when the meal opted in and its ready stock is zero. Disabling the option cancels open reminders; increasing stock clears them. Re-enabling an empty meal creates a fresh reminder.
+- After Telegram confirms a bot profile-photo change, XROB selects the same local photo for Mikasa's website/chat avatar.
+- Open browser tabs check an inexpensive avatar version endpoint and reload the image only when it changes.
+- Tightened frontend focus, disabled-control, reduced-motion, and meal-reminder styles; retained the single-file HTML/CSS/JS frontend.z
+- Replaced a remaining Darija fallback in the website chat with English.
 
-## Mikasa in 1.4.0
+## Release 1.5.11 — English-only Mikasa
 
-- **No AI cloud provider:** no OpenAI client, API endpoint, API key option, cloud inference, or outbound prompt/data sharing.
-- **No Ollama:** no Ollama client, endpoint, service, model pull or local language-model runtime.
-- Mikasa uses the existing deterministic command router and persona rules in `rootfs/mikasa_persona.py`. She understands the phrases and commands explicitly implemented there, plus exact phrase/reply pairs that you teach in the Knowledge database. This release does not pretend to provide general-purpose model understanding.
-- The saved reply-language preference defaults to Moroccan Darija. Existing built-in and user-taught Darija phrases are preserved. The language setting is not a general translator: command responses that have no built-in Darija wording may remain in English, and unsupported phrases are not translated by a model.
-- **Learning inbox:** unresolved messages are grouped and stored with occurrence counts; you can teach an exact reply, ignore an entry, reopen it or delete it.
-- **Activity log:** stores what Mikasa received and replied, the source, routing intent, operation category, outcome, persona version and technical errors. It can be filtered, searched, exported or cleared in Mikasa Studio.
-- Activity logs are stored in the same local SQLite database, default ON and capped at the newest 5,000 entries. The conversation history is separately retained up to 1,000 entries. Logs may include personal messages and values Mikasa returned; keep exports private.
-- The activity log helps the next engineering iteration identify missing phrases, weak routing and failures. It does not automatically rewrite `mikasa_persona.py`, train a model or modify source code.
+This release makes Mikasa English-only and removes the unused wording-correction feature.
 
-## Install / upgrade
+### What's changed
 
-1. Back up your Home Assistant add-on configuration and `/config/xrob_assistant.db`.
-2. Copy the `xrob-assistant` add-on folder to your add-on repository or project location.
-3. Rebuild and restart the XROB Assistant add-on in Home Assistant.
-4. Open **Mikasa Studio → Activity log** and confirm logging is enabled.
-5. Test a known command, a phrase she does not know, and the Knowledge database. Export the activity log when you want to use it for a future `mikasa_persona.py` improvement.
+- Mikasa replies, help messages, Telegram guidance, reminders and dashboard copy use English.
+- Non-English input is not routed into commands or saved custom replies. Mikasa responds that English is currently supported.
+- The conversation-language preference is fixed to English; API requests attempting to select another language are rejected.
+- The Activity page focuses on commands, completed actions, unmatched messages and errors. The old wording-correction interface and API are removed.
+- Existing non-English custom-knowledge entries are disabled during a one-time database migration. Existing database records and conversation history are retained; old message text is not deleted from the database.
+- Mikasa's Telegram profile-photo import and avatar selection remain available.
+- Existing planner, fitness, meals, bills, routines, settings, weekly meal planning, configurable calorie intensity and activity heatmap features are retained.
 
-The database migration removes only obsolete Mikasa cloud/model preference keys. It does not drop application records, custom knowledge, learned phrases, conversation history, or legacy cache tables. Existing user data remains in place.
+## Installation
 
-## Automated verification
+1. Back up the Home Assistant add-on configuration and database.
+2. Replace the local add-on source folder with this release.
+3. Reload the local add-on repository.
+4. Install/update XROB Assistant to 1.5.12 and restart the add-on.
+5. Hard-refresh the dashboard in the browser.
 
-Run from the project folder:
+The database remains at `/config/xrob_assistant.db`. The English-only migration preserves existing records and disables saved knowledge entries whose locale is not English.
+
+## Telegram setup
+
+Configure `telegram_bot_token` and `telegram_allowed_chat_id` in the add-on options, save and restart, then open your bot and send `/start`. Only the configured Telegram chat is accepted.
+
+Useful commands include:
+
+- `/today`, `/tomorrow`, `/tasks`, `/routines`
+- `/fitness`, `/fitnessweek`, `weight 82.4`, `treadmill 30`
+- `/meals`, `/mealplan`, `/shopping`, `/additem`
+- `task Study tomorrow at 18:00`, `task done Study`, `paid Electricity`
+- `/cancel` to stop an active guided entry
+
+Destructive actions require explicit confirmation. XROB does not make payments.
+
+## Mikasa
+
+Mikasa is a deterministic local assistant. She uses supported command handlers and saved XROB records; she is not a general-purpose language model and does not use a cloud AI service or Ollama. Telegram delivery and optional persona update checks are separate network features.
+
+Mikasa's workspace provides chat and an Activity log. The floating chat is available throughout the dashboard. Telegram-sourced profile photos can be imported and selected when Telegram returns available photos for the configured bot; if no photos are returned, the currently selected avatar is preserved.
+
+## Data and backups
+
+Application records are stored in `/config/xrob_assistant.db`. The add-on creates local database snapshots before migrations and supports manual backups from Settings. These snapshots are useful safeguards but do not replace a full Home Assistant backup.
+
+## Development and verification
+
+- Backend: `rootfs/main.py`
+- Mikasa persona: `rootfs/mikasa_persona.py`
+- Self-contained web interface: `rootfs/www/index.html`
+- Home Assistant integration: `homeassistant_custom_component/xrob_assistant/`
+- Regression tests: `tests/test_release.py`
+
+Run tests from the project directory:
 
 ```bash
-PYTHONPATH=rootfs python -m pytest -q
-python -m py_compile rootfs/main.py rootfs/mikasa_persona.py
-node --check rootfs/www/app.js
+PYTHONPATH=rootfs pytest -q
 ```
-
-The tests use temporary SQLite databases. They verify the local command router, learning inbox, activity journal, old-setting migration, resource endpoints and static assets. A test pass does not replace a live Home Assistant add-on startup / Telegram delivery check.
-
-## Network features that remain
-
-There is no AI inference traffic. Telegram bot delivery and the optional Mikasa persona updater still need Internet access because they are separate existing app features. The optional updater retrieves the persona script from its configured GitHub raw source; it is not a model service. Disable that updater in the Learning inbox if you also want persona files to be updated manually only.
-
-## Security / limitations
-
-- Do not expose port 8090 publicly without an authenticated access layer.
-- Telegram access remains restricted by the configured allowed chat ID.
-- Deletions continue to require the existing confirmation flow.
-- Mikasa can only answer/operate supported rules and app features. Natural-language understanding beyond those implemented rules must be added as explicit code or later trained locally; no hidden AI fallback exists.
