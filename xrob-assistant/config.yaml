@@ -1,6 +1,6 @@
 name: XROB Assistant
 description: Personal planner, fitness tracker, bills, routines, meals and local deterministic Mikasa assistant with Telegram integration
-version: 1.5.7
+version: 1.5.11
 slug: xrob_assistant
 init: false
 startup: services
