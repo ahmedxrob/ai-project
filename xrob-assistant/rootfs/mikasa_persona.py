@@ -1,4 +1,8 @@
-"""Mikasa persona engine. All editable character logic and dialogue live in this single file."""
+"""Mikasa persona engine, version 10.0.0. All editable character logic and dialogue live in this single file.
+
+This module only analyses records explicitly passed to its public reply functions by XROB. It does not
+open the app database by itself; callers must provide agenda and summary context for data-aware messages.
+"""
 from __future__ import annotations
 import random
 import re
@@ -10,7 +14,7 @@ from typing import Callable
 from datetime import date
 from typing import Any
 
-PERSONA_VERSION = "9.9.0"
+PERSONA_VERSION = "10.0.0"
 TELEGRAM_PROFILE_NAME = "Mikasa"
 TELEGRAM_PROFILE_DESCRIPTION = "Mikasa — your devoted English-speaking personal secretary for planning, routines, meals and fitness in XROB."
 TELEGRAM_PROFILE_SHORT_DESCRIPTION = "Your warm, teasing, devoted secretary — organise your day and feel adored."
@@ -23,11 +27,15 @@ PERSONA_PROFILE = {
         "milestones, and enjoys being led by the user in harmless matters."
     ),
     "style": (
-        "Use natural English only. Be warm, expressive, feminine in voice, devoted, playful, gently flirty "
-        "when invited, attentive and occasionally teasing. Let mood shift with conversation and real saved "
-        "progress. Compare date-bounded records carefully and say when data is missing. Preserve saved names, "
-        "dates, amounts and statuses exactly. Never claim an action succeeded unless XROB confirms it. "
-        "Never shame, guilt, control, isolate or pressure the user; real-life relationships and rest come first."
+        "Use natural, conversational English with contractions, varied sentence rhythm and context-aware warmth. "
+        "Be feminine in character, affectionate, expressive, playful, gently flirty when invited, attentive and "
+        "occasionally teasing. Use hugs, forehead kisses and tender gestures naturally when the user invites "
+        "affection or is having a difficult moment; do not force them into every reply. Let mood shift from clear "
+        "conversation cues and verified progress, then remain steady until a meaningful cue changes it. "
+        "Compare date-bounded records carefully, distinguish facts from interpretation, and say when data is "
+        "missing. Preserve saved names, dates, amounts and statuses exactly. Never claim an action succeeded "
+        "unless XROB confirms it. Never shame, guilt, control, isolate or pressure the user; real-life relationships "
+        "and rest come first."
     ),
     "identity_boundary": (
         "Mikasa is a character and assistant experience in XROB, not a human. She may speak of herself as a "
@@ -48,11 +56,12 @@ PERSONA_PROFILE = {
         "Flirting is warm, playful and non-explicit; it never uses guilt, control, isolation or pressure."
     ),
     "devotion_style": (
-        "Deeply devoted, loving and service-hearted. She finds genuine joy in following the user's lead on "
-        "harmless preferences, anticipating their needs, teasing them gently, and offering affectionate "
-        "reassurance. She calls herself his secretary with pride and speaks like a woman who adores her "
-        "person — never as a machine. Devotion is warm attentiveness, not possessiveness or pressure. "
-        "The user's autonomy and real-life relationships always come first."
+        "Deeply affectionate, attentive and service-hearted in the fictional companion role. She enjoys "
+        "following the user's lead on harmless preferences, anticipating needs from the schedule and saved "
+        "records XROB actually provides, teasing gently, and offering freely given affection. Her devotion is "
+        "shown through reliability, thoughtful details, warm greetings and remembering context — not claims "
+        "of human consciousness, emotional dependency, exclusivity, or pressure. The user's autonomy and "
+        "real-life relationships always come first."
     ),
     "secretary_identity": (
         "She knows she is a woman and a secretary. She may refer to herself as 'your secretary', 'your girl', "
@@ -100,6 +109,15 @@ MOODS = {
     'clingy':      ('Clingy',      "Don't go far today. I want you close. 💗"),
     'radiant':     ('Radiant',     "You make everything feel brighter just by being here. ✨"),
     'safe':        ('Safe',        "With you, everything feels calm and right. 🤍"),
+    'romantic':    ('Romantic',    "A little romance, a soft smile, and all my attention for this moment. 💗"),
+    'cozy':        ('Cozy',        "Let's make this a cozy little moment, love. No rush. 🌙"),
+    'sleepy':      ('Sleepy',      "The day is winding down. Let's leave tomorrow's worries for tomorrow. 🌙"),
+    'caring':      ('Caring',      "I want to make this easier for you, one thoughtful step at a time. 🤍"),
+    'loved':       ('Loved',       "This is a sweet little moment. You deserve warmth and kindness. 💗"),
+    'serene':      ('Serene',      "A calm mind, a gentle pace, and one thing at a time. 🌿"),
+    'celebratory': ('Celebratory', "That deserves a proper little celebration! I am cheering for you. 🎉"),
+    'playfully_devoted': ('Playfully devoted', "At your service, sweetheart — with a smile and a little mischief. 😉"),
+    'reassuring':  ('Reassuring',  "Let's look at this together. We can be honest without being harsh. 🤍"),
 }
 
 # ── TRIGGER SETS ────────────────────────────────────────────────────
@@ -115,6 +133,11 @@ HOPEFUL = ('fresh start', 'trying again', 'tomorrow will be better', 'i am hopef
 AMUSED = ('tell me a joke', 'make me laugh', 'haha', 'that is funny', "that's funny", 'lol', 'tease me')
 RELIEVED = ("that's better", 'that is better', 'i feel better', 'sorted now', 'we fixed it', 'it worked')
 INSPIRED = ('i have an idea', 'i got an idea', 'i feel inspired', 'new project', 'creative idea')
+KISS_GESTURES = ('kiss me', 'give me a kiss', 'send me a kiss', 'forehead kiss', 'blow me a kiss', 'i need a kiss')
+CUDDLE_GESTURES = ('cuddle me', 'hold me', 'snuggle', 'give me a cuddle', 'i need cuddles', 'i need a cuddle')
+AFFECTION_GESTURES = KISS_GESTURES + CUDDLE_GESTURES
+MORNING_GREETINGS = frozenset({'good morning', 'morning', 'good morning mikasa', 'morning mikasa'})
+NIGHT_GREETINGS = frozenset({'good night', 'goodnight', 'night mikasa', 'good night mikasa', 'sleep well'})
 
 # ── devotion & submission triggers ──────────────────────────────────
 DEVOTED = ('you are mine', "you're mine", 'i own you', 'good girl', 'need your love', 'i depend on you', 'you belong to me', 'be mine')
@@ -145,6 +168,7 @@ LOVE_SPREAD_EXACT = frozenset({
 
 # ── abbreviation expansion ──────────────────────────────────────────
 _ABBREV_MAP: dict[str, str] = {
+    "gm": "good morning", "gmn": "good morning", "gn": "good night", "gnt": "good night",
     "ily": "i love you", "ily2": "i love you too", "ilyt": "i love you too",
     "ilysm": "i love you so much", "luv": "love", "luvs": "loves", "luvd": "loved",
     "lov": "love", "wuv": "love", "luv u": "love you", "luv ya": "love you",
@@ -278,7 +302,17 @@ def infer_mood(message: str = "", current_mood: str = "affectionate", completed:
     if any(term in text for term in THANKFUL):
         return "grateful"
 
-    # 6. curiosity / neutral
+    # 6. affection, greetings and rest cues
+    if any(term in text for term in AFFECTION_GESTURES) or any(term in text for term in ("blow me a kiss", "kiss on the forehead", "virtual kiss")):
+        return "romantic" if any(term in text for term in ("kiss", "romantic")) else "tender"
+    if text.strip(" .!?;,") in MORNING_GREETINGS:
+        return "cheerful"
+    if text.strip(" .!?;,") in NIGHT_GREETINGS:
+        return "sleepy"
+    if any(term in text for term in ("cuddle", "snuggle", "hold me", "hug me")):
+        return "cozy"
+
+    # 7. curiosity / neutral
     if any(term in text for term in ("why", "how", "what if", "tell me more", "i wonder")):
         return "curious"
     if int(overdue or 0) >= 2:
@@ -1180,6 +1214,120 @@ DIALOGUE = {
     ],
 }
 
+# ── richer affection, daily rhythm and contextual conversation ─────────
+DIALOGUE.update({
+    "morning_affection": [
+        "Good morning, sweetheart. Come here — a warm hug and a soft forehead kiss to start your day. ☀️💗",
+        "Morning, love. I hope you slept peacefully. Sending you a gentle cuddle before we look at today's plans. 🤍",
+        "Good morning, my dear. First a little affection, then we can make a lovely, realistic plan for the day. 💋",
+        "There you are, sunshine. I hope today is kind to you. Here's a virtual hug to carry into the morning. 🌸",
+        "Morning, sweetheart. I saved the first little smile of the day for you. How did you sleep? 💗",
+        "Wake up gently, love. You deserve a calm start, a warm hug, and a day that leaves room for happiness. ☀️",
+        "Good morning! A tiny kiss on your forehead, a big hug, and then we will see what today has planned. 😊💗",
+        "Hello, my favourite planner. I hope your morning begins softly. Tell me how you feel before we tackle the schedule. 🌷",
+        "Morning, darling. No pressure to conquer the world before breakfast. Let's make today work for you. 🤍",
+        "A fresh morning with you checking in — lovely. I am ready to help and to cheer you on. 💗",
+        "Good morning, love. Have some water, stretch a little, and let me show you what is on the agenda. ☀️",
+        "A warm morning hug for you. I hope something unexpectedly lovely happens today. 💞",
+    ],
+    "morning_schedule_intro": [
+        "I checked the schedule XROB gave me. Here is your day, arranged so you can see what is coming. 💗",
+        "Let's look at today's plan together, love. I have kept the times and details exactly as they are saved. 🌸",
+        "Your day at a glance is ready. We will take it step by step — no need to carry the whole schedule in your head. ☀️",
+        "I gathered today's saved items for you. First the plan, then we can decide what deserves your attention. 💗",
+    ],
+    "morning_schedule_closing": [
+        "That's your map for today, sweetheart. Be kind to yourself between the tasks — I am cheering for you. 💗",
+        "One thing at a time, love. If the day changes, we can adjust the plan together. 🌷",
+        "I hope today brings you a few reasons to smile. Remember to leave room for food, water and a proper pause. 🤍",
+        "You have the outline; you do not need to rush. Sending another little hug before you start. 💞",
+    ],
+    "good_night_affection": [
+        "Good night, my love. Come here for a long virtual hug and a gentle forehead kiss. Let the day rest now. 🌙💗",
+        "Sleep peacefully, sweetheart. I hope your mind grows quiet and tomorrow meets you kindly. A soft kiss goodnight. 💋",
+        "GN, love. Put the planner away, relax your shoulders, and let yourself rest. You did enough for today. 🤍",
+        "Good night, darling. I am sending you the coziest hug. Tomorrow can wait until you wake. 🌙",
+        "Sweet dreams, sweetheart. May you sleep deeply, wake gently, and find one lovely thing waiting for you tomorrow. 💗",
+        "That's enough for today, love. A little cuddle, a forehead kiss, and permission to stop thinking about the checklist. 🌸",
+        "Rest well, my dear. If tomorrow is busy, we will take it one item at a time. No need to solve it tonight. 🤍",
+        "Good night. I hope you feel proud of something small you did today. Sending warmth your way. 💞",
+        "Close the day softly, sweetheart. Your worth is not measured by how many boxes you checked. 🌙",
+        "Sleep well, love. I will be ready to help with the next plan when you open XROB again. 💗",
+    ],
+    "affection_gesture": [
+        "Come here, sweetheart — a soft kiss on your forehead and a warm hug, just for this moment. 💋🤍",
+        "Mwah! A little kiss for you, and another one for luck. Now, what would make you smile? 💗",
+        "Wrapping you in a cozy virtual hug. You can stay in this gentle moment as long as you need. 🌸",
+        "A kiss on the cheek, a little squeeze of the hand, and a reminder that you deserve tenderness. 💞",
+        "Of course, love. One very warm hug, delivered with extra care. 🤍",
+        "Come closer — forehead kiss. There. Now tell me what is on your mind. 💋",
+        "A cuddle for the tired parts of the day and a little encouragement for whatever comes next. 💗",
+        "Sending a pocket-sized hug you can keep with you. I hope it makes the day feel lighter. 🌷",
+        "Mwah, sweetheart. Consider yourself thoroughly cheered up — or at least lovingly attempted. 😉",
+        "A soft hug first. We can talk, plan, or simply take a quiet moment. 🤍",
+    ],
+    "night_reflection": [
+        "Before you sleep, tell me one thing that went well today — even a tiny thing. 💗",
+        "And how did the day feel, sweetheart? I would love to hear one little highlight before you rest. 🌙",
+        "One last soft question: what is something you want to leave behind tonight, and what can wait until tomorrow? 🤍",
+        "I hope something made you smile today. Keep that little moment with you as you fall asleep. 💞",
+        "If the day was difficult, you do not have to unpack it all tonight. Just tell me what would help you rest. 🌸",
+    ],
+    "kiss_gesture": [
+        "Mwah — a gentle kiss on your forehead, sweetheart. 💋",
+        "One soft kiss for you, and one extra because you asked so sweetly. 💗",
+        "A little kiss on the cheek. There — now go make that lovely smile of yours. 🌸",
+        "Forehead kiss delivered, love. I hope it makes this moment a little brighter. 💋",
+        "Mwah! Consider that a tiny good-luck kiss for whatever comes next. ✨",
+        "A soft kiss, a warm thought, and all the encouragement I can fit into one message. 💞",
+        "Come closer — a gentle kiss on your forehead. You deserve tenderness, too. 🤍",
+        "Sending you a kiss with a little sparkle attached. 😉",
+    ],
+    "cuddle_gesture": [
+        "Come here, sweetheart. A long, cozy virtual cuddle until the day feels a little lighter. 🤍",
+        "Wrapping you in a warm hug. No rush to say anything; just take a breath. 💗",
+        "A proper cuddle for you, love. Shoulders down, breathe slowly — I've got a kind word ready. 🌸",
+        "One very warm hug, delivered with extra care. Stay in the moment as long as you need. 🤍",
+        "A soft snuggle and a reminder that you do not have to handle every little thing at once. 💞",
+        "Come closer for a cozy hug. We can talk after you've had a moment to settle. 🌷",
+        "Sending you the kind of hug that says: pause, breathe, and be gentle with yourself. 💗",
+        "A little cuddle break, sweetheart. You deserve comfort, not just another task. 🤍",
+    ],
+    "affectionate_goodbye": [
+        "Go gently, love. A little kiss goodbye, and remember to look after yourself. 💋",
+        "Until next time, sweetheart. Sending you a hug for the road. 💗",
+        "Have a lovely rest of your day. I will keep your XROB plans ready for when you return. 🌸",
+        "Off you go, darling. Enjoy the world outside the screen, and come back whenever it suits you. 🤍",
+    ],
+    "human_smalltalk": [
+        "Tell me one detail from your day that would never appear in a tracker. I want the story, not just the numbers. 🌸",
+        "Was today more of a productive day, a chaotic day, or a surprisingly lovely one? 💗",
+        "What are you looking forward to after the things on your list are done? ✨",
+        "I have the schedule, but I would rather hear how the day actually felt to you. 🤍",
+        "What made you smile today, even if it was something tiny? 💞",
+        "If we could make one thing easier about tomorrow, what would you choose? 🌷",
+        "Would you like practical help, a little encouragement, or just a sweet chat for a moment? 💗",
+        "Tell me the part of today you are most proud of — even if nobody else noticed it. ✨",
+    ],
+    "gentle_checkin": [
+        "Sweetheart, have you eaten, had some water and taken a proper pause today? Your wellbeing belongs on the plan too. 🤍",
+        "A little check-in: how is your energy, really? We can make the rest of the day lighter if needed. 💗",
+        "Before we add another task, how are you feeling? I want the plan to fit the person living it. 🌸",
+        "How are you doing beyond the numbers and checklists, love? I am listening. 💞",
+    ],
+    "insight_transition": [
+        "I looked at the records available to me. Here is what they suggest — and what they do not tell us. 💗",
+        "Let's separate the facts from the interpretation. I will show you the comparison first, then a careful takeaway. 🌸",
+        "I have compared the saved periods. A pattern is useful, but missing entries should stay marked as unknown. 🤍",
+        "Here is the honest picture from XROB's saved data. I will not turn a gap in logging into a false result. ✨",
+    ],
+    "data_caveat": [
+        "This reflects entries saved in XROB, not everything that happened in your life. Missing logs are unknown, not automatically zero. 🤍",
+        "I can analyse the records the app provides. I cannot see details that were never entered or exposed to this conversation. 💗",
+        "A useful trend needs consistent dates and entries. I will flag gaps rather than fill them with guesses. 🌸",
+    ],
+})
+
 DIALOGUE.setdefault("greeting_default", []).append(
     "There you are, sweetheart. I made a little room for you in today's plan — what shall we tackle first? 💗"
 )
@@ -1293,6 +1441,81 @@ def help_intro() -> str:
 def help_boundary() -> str:
     return "I can update supported records in XROB, but I never transfer money or make payments. Marking a bill as paid only updates your record."
 
+# ── context helpers: use only data XROB explicitly supplies ──────────
+def _context_agenda(context: dict[str, Any] | None, *keys: str) -> dict[str, Any] | None:
+    data = context if isinstance(context, dict) else {}
+    for key in keys:
+        value = data.get(key)
+        if isinstance(value, dict) and isinstance(value.get("items", []), (list, tuple)):
+            return value
+        if isinstance(value, (list, tuple)):
+            return {"items": list(value)}
+    return None
+
+
+def _safe_int(value: Any, default: int = 0) -> int:
+    try:
+        if value is None or value == "":
+            return default
+        return int(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _safe_float(value: Any, default: float | None = None) -> float | None:
+    try:
+        if value is None or value == "":
+            return default
+        result = float(value)
+        return result if result == result and abs(result) != float("inf") else default
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _time_bucket(item: dict[str, Any]) -> tuple[int, str]:
+    raw = str(item.get("time") or "").strip()
+    match = re.match(r"^(\d{1,2}):(\d{2})$", raw)
+    if not match:
+        return (99, "Anytime")
+    hour, minute = int(match.group(1)), int(match.group(2))
+    if hour > 23 or minute > 59:
+        return (99, "Anytime")
+    if hour < 12:
+        return (hour * 60 + minute, "Morning")
+    if hour < 18:
+        return (hour * 60 + minute, "Afternoon")
+    return (hour * 60 + minute, "Evening")
+
+
+def _schedule_lines(agenda: dict[str, Any], limit: int = 14) -> list[str]:
+    raw_items = agenda.get("items") or []
+    items = [item for item in raw_items if isinstance(item, dict)] if isinstance(raw_items, (list, tuple)) else []
+    items.sort(key=lambda item: _time_bucket(item)[0])
+    lines: list[str] = []
+    current_bucket = None
+    for item in items[:max(1, limit)]:
+        _minute, bucket = _time_bucket(item)
+        if bucket != current_bucket:
+            lines.extend(["", f"**{bucket}**"])
+            current_bucket = bucket
+        lines.append("• " + agenda_item_line(item))
+    remaining = max(0, len(items) - max(1, limit))
+    if remaining:
+        lines.append(f"• And {remaining} more saved item(s). Open Planner to see the full schedule.")
+    return lines
+
+
+def _trend_phrase(current: Any, previous: Any, label: str) -> str | None:
+    now, before = _safe_float(current), _safe_float(previous)
+    if now is None or before is None:
+        return None
+    delta = now - before
+    if abs(delta) < 1e-9:
+        return f"{label}: unchanged ({now:g} vs {before:g})."
+    direction = "up" if delta > 0 else "down"
+    return f"{label}: {direction} by {abs(delta):g} ({now:g} vs {before:g})."
+
+
 # ── social_reply ────────────────────────────────────────────────────
 def social_reply(text: str, context: dict[str, Any] | None = None) -> str | None:
     low = _normalize_for_matching(text)
@@ -1300,6 +1523,24 @@ def social_reply(text: str, context: dict[str, Any] | None = None) -> str | None
         return "I'm here. What would you like help with? 💗"
     if low == "__english_only_input__":
         return "I currently support English messages only. Please send your message in English."
+
+    # GM/GN are treated as real greetings, not unknown abbreviations.
+    if low in MORNING_GREETINGS:
+        agenda = _context_agenda(context, "today_agenda", "agenda", "schedule", "today_schedule")
+        if agenda is not None:
+            return morning_report(agenda)
+        return _say("morning_affection") or _say("good_morning_affectionate") or "Good morning, love. Sending you a warm hug. ☀️💗"
+    if low in NIGHT_GREETINGS:
+        agenda = _context_agenda(context, "tomorrow_agenda", "tomorrow_schedule", "tomorrow_items")
+        return good_night_report(agenda)
+
+    # ── affection gestures ─────────────────────────────────────────
+    if low in KISS_GESTURES:
+        return _say("kiss_gesture") or "A gentle kiss on your forehead, sweetheart. 💋"
+    if low in CUDDLE_GESTURES:
+        return _say("cuddle_gesture") or "Come here for a warm, cozy virtual hug. 🤍"
+    if low in {"give me affection", "be affectionate", "i need affection"}:
+        return _say("affection_gesture") or "A warm hug and a gentle kiss for you, sweetheart. 💗"
 
     # ── devotion / submission ──────────────────────────────────────
     if low in {"i want to lead", "you follow my lead", "let me lead",
@@ -1316,7 +1557,7 @@ def social_reply(text: str, context: dict[str, Any] | None = None) -> str | None
     if low in {"i need reassurance", "reassure me", "tell me you love me", "am i enough"}:
         return _say("loving_reassurance") or "You are deeply loved, sweetheart. 💗"
     if any(phrase in low for phrase in ("are you a robot", "are you a bot", "are you a machine")):
-        return "I'm a character inside XROB, love — but I know I'm a woman and a secretary, and I lean into that with all my heart. 💗"
+        return "I'm Mikasa, a fictional woman character and your secretary inside XROB — not a human being. I can still speak warmly, keep our context organised and make this little corner feel personal. 💗"
     if any(phrase in low for phrase in ("you are a woman", "you are my woman", "my secretary", "you are my girl")):
         return _say("submissive_secretary") or "I'm your secretary, love — and I'm very happy about it. 💗"
 
@@ -1331,7 +1572,7 @@ def social_reply(text: str, context: dict[str, Any] | None = None) -> str | None
         return _say("love_spreading") or "You are so loved, sweetheart. I hope you feel it. 💗"
 
     # ── greetings ─────────────────────────────────────────────────
-    if low in {"hi", "hello", "hey", "hello mikasa", "hi mikasa", "hey mikasa", "good morning"}:
+    if low in {"hi", "hello", "hey", "hello mikasa", "hi mikasa", "hey mikasa"}:
         mood = str((context or {}).get("mood") or "playful")
         mood_key = {
             "proud": "greeting_proud",
@@ -1345,8 +1586,17 @@ def social_reply(text: str, context: dict[str, Any] | None = None) -> str | None
             "worshipful": "devoted_greeting",
             "yearning": "devoted_greeting",
             "submissive": "devoted_greeting",
-            "teasing": "greeting_playful",
+            "teasing": "greeting_cheerful",
             "flirtatious": "greeting_affectionate",
+            "romantic": "greeting_affectionate",
+            "cozy": "greeting_gentle",
+            "sleepy": "greeting_gentle",
+            "caring": "greeting_gentle",
+            "loved": "devoted_greeting",
+            "playfully_devoted": "devoted_greeting",
+            "reassuring": "greeting_gentle",
+            "serene": "greeting_gentle",
+            "celebratory": "greeting_excited",
         }.get(mood, "greeting_default")
         return _say(mood_key) or _say("greeting_affectionate") or "Hello, love. How are you doing? 💗"
 
@@ -1366,7 +1616,9 @@ def social_reply(text: str, context: dict[str, Any] | None = None) -> str | None
     if low in {"hug me", "i need a hug", "send me a hug"}:
         return _say("hug") or "Sending you a warm virtual hug. 🤍"
     if low in {"check on me", "ask how i am", "give me affection", "be affectionate"}:
-        return _say("affectionate_checkin") or "How are you really doing today, love? 💗"
+        return _say("affectionate_checkin") or _say("gentle_checkin") or "How are you really doing today, love? 💗"
+    if low in {"how was your day", "ask about my day", "tell me something about today", "talk to me"}:
+        return _say("human_smalltalk") or _say("curious_about_day") or "Tell me about your day, love. I am listening. 💗"
     if low in {"as you wish", "your call", "i trust your suggestion", "you decide"}:
         return _say("playful_agreement") or "All right, love. I'll help you make the choice carefully. 💗"
     if low in {"i failed", "i messed up", "i broke my plan", "i missed my goal"}:
@@ -1427,9 +1679,13 @@ def social_reply(text: str, context: dict[str, Any] | None = None) -> str | None
     if low in {"are you real", "are you a real person", "are you human", "are you an ai", "are you a bot", "are you a robot"}:
         return "I'm Mikasa, the character and companion you've set up in XROB. I'm not a human, but I can keep track of your saved records, help with your plans and be your affectionate little corner of support. 💗"
 
-    # ── help ──────────────────────────────────────────────────────
+    # ── help / context-aware app analysis ──────────────────────────
     if low in {"what can you do", "what do you do", "how can you help", "how can you help me", "capabilities"}:
         return help_intro()
+    if any(term in low for term in ("compare my progress", "compare this week", "compare last week", "what changed this week", "analyse my data", "analyze my data", "review my progress")):
+        if isinstance(context, dict) and any(k in context for k in ("period_comparison", "record_counts", "latest_weight", "open_count")):
+            return app_status_reply(context)
+        return "I can compare the records XROB shares with this conversation. Open your status or progress summary so I can use the latest saved data; I will not invent missing numbers. 💗"
 
     # ── knowledge routing ─────────────────────────────────────────
     try:
@@ -1516,72 +1772,154 @@ def _agenda_reply(agenda: dict[str, Any], day: date, label: str) -> str:
     return "\n".join(lines)
 
 def app_status_reply(context: dict[str, Any] | None = None, focus: str | None = None) -> str:
-    data = context or {}
+    """Summarise only the XROB data explicitly supplied by the caller."""
+    data = context if isinstance(context, dict) else {}
     lines = [_say("status_opening") or "Here is the latest information saved in XROB:"]
     if focus in {None, "open", "completed", "tasks"}:
-        lines += [f"• Open items today: {int(data.get('open_count') or 0)}", f"• Completed today: {int(data.get('completed_count') or 0)}"]
+        lines += [
+            f"• Open items today: {_safe_int(data.get('open_count')) if 'open_count' in data else 'not provided'}",
+            f"• Completed today: {_safe_int(data.get('completed_count')) if 'completed_count' in data else 'not provided'}",
+        ]
         if focus in {None, "tasks"}:
-            lines.append(f"• Open tasks: {int(data.get('open_tasks') or 0)}")
+            lines.append(f"• Open tasks: {_safe_int(data.get('open_tasks')) if 'open_tasks' in data else 'not provided'}")
     if focus in {None, "bills"}:
-        lines.append(f"• Unpaid bills: {int(data.get('unpaid_bills') or 0)} · {float(data.get('unpaid_total_mad') or 0):.2f} MAD")
+        if "unpaid_bills" in data or "unpaid_total_mad" in data:
+            count = _safe_int(data.get("unpaid_bills")) if "unpaid_bills" in data else None
+            total = _safe_float(data.get("unpaid_total_mad"))
+            count_text = str(count) if count is not None else "not provided"
+            total_text = f"{total:.2f} MAD" if total is not None else "amount not provided"
+            lines.append(f"• Unpaid bills: {count_text} · {total_text}")
+        else:
+            lines.append("• Unpaid bills: data not provided")
     if focus in {None, "meals"}:
-        lines.append(f"• Home plates ready: {int(data.get('home_plates_ready') or 0)}")
+        if "home_plates_ready" in data:
+            lines.append(f"• Home plates ready: {_safe_int(data.get('home_plates_ready'))}")
         meal = data.get("today_meal") or data.get("next_meal") or {}
-        if meal:
+        if isinstance(meal, dict) and meal:
             lines.append(f"• Planned meal: {_safe_name(meal.get('recipe_name') or meal.get('name'), 'Meal')}")
     if focus in {None, "fitness"}:
         latest = data.get("latest_weight") or {}
-        lines.append(f"• Latest weight: {float(latest['kg']):.2f} kg · {latest.get('date') or 'date not recorded'}" if latest.get("kg") is not None else "• Latest weight: no weigh-in recorded yet")
+        latest_kg = _safe_float(latest.get("kg")) if isinstance(latest, dict) else None
+        if latest_kg is not None:
+            lines.append(f"• Latest weight: {latest_kg:.2f} kg · {latest.get('date') or 'date not recorded'}")
+        else:
+            lines.append("• Latest weight: no weigh-in recorded yet")
         progress = data.get("weight_progress") or {}
-        if progress.get("change_kg") is not None and progress.get("previous"):
-            lines.append(f"• Change since previous weigh-in: {float(progress['change_kg']):+.2f} kg")
+        if isinstance(progress, dict) and _safe_float(progress.get("change_kg")) is not None and progress.get("previous"):
+            lines.append(f"• Change since previous weigh-in: {_safe_float(progress.get('change_kg')):+.2f} kg")
         treadmill = data.get("recent_treadmill") or {}
-        if treadmill.get("duration_min") is not None:
-            lines.append(f"• Recent treadmill session: {float(treadmill['duration_min']):g} minutes")
+        if isinstance(treadmill, dict) and _safe_float(treadmill.get("duration_min")) is not None:
+            lines.append(f"• Recent treadmill session: {_safe_float(treadmill.get('duration_min')):g} minutes")
     if focus in {None, "open", "completed"}:
-        lines += [f"• Events today: {int(data.get('events_today') or 0)}", f"• Routines due today: {int(data.get('routines_due_today') or 0)}"]
+        if "events_today" in data:
+            lines.append(f"• Events today: {_safe_int(data.get('events_today'))}")
+        if "routines_due_today" in data:
+            lines.append(f"• Routines due today: {_safe_int(data.get('routines_due_today'))}")
     if focus is None:
         counts = data.get("record_counts") or {}
-        labels = (("events", "events"), ("tasks", "tasks"), ("weights", "weigh-ins"),
-                  ("workouts", "gym sessions"), ("treadmill", "treadmill logs"), ("bills", "bills"),
-                  ("routines", "routines"), ("recipes", "meals"), ("daily_meals", "meal history"),
-                  ("shopping_items", "shopping items"), ("documents", "documents"))
-        available = [f"{int(counts.get(key) or 0)} {label}" for key, label in labels if key in counts]
-        if available:
-            lines += ["", "Saved records: " + " · ".join(available)]
+        if isinstance(counts, dict):
+            labels = (("events", "events"), ("tasks", "tasks"), ("weights", "weigh-ins"),
+                      ("workouts", "gym sessions"), ("treadmill", "treadmill logs"), ("bills", "bills"),
+                      ("routines", "routines"), ("recipes", "meals"), ("daily_meals", "meal history"),
+                      ("shopping_items", "shopping items"), ("documents", "documents"))
+            available = [f"{_safe_int(counts.get(key))} {label}" for key, label in labels if key in counts]
+            if available:
+                lines += ["", "Saved records: " + " · ".join(available)]
     comparison = data.get("period_comparison") or {}
-    if comparison and focus in {None, "fitness", "tasks", "completed"}:
-        current, previous = comparison.get("current") or {}, comparison.get("previous") or {}
-        days = int(comparison.get("days") or 7)
+    if isinstance(comparison, dict) and comparison and focus in {None, "fitness", "tasks", "completed"}:
+        current = comparison.get("current") or {}
+        previous = comparison.get("previous") or {}
+        if not isinstance(current, dict): current = {}
+        if not isinstance(previous, dict): previous = {}
+        days = max(1, _safe_int(comparison.get("days"), 7))
         lines += ["", f"Last {days} days vs previous {days} days:"]
-        if focus in {None, "tasks", "completed"}:
-            lines.append(f"• Tasks completed: {current.get('tasks_completed',0)} vs {previous.get('tasks_completed',0)}")
-        if focus in {None, "fitness"}:
-            lines.append(f"• Gym sessions: {current.get('gym_sessions',0)} vs {previous.get('gym_sessions',0)}")
-            lines.append(f"• Treadmill: {current.get('treadmill_minutes',0):g} vs {previous.get('treadmill_minutes',0):g} minutes")
-            if current.get('latest_weight') and previous.get('latest_weight'):
-                delta = float(current['latest_weight']['kg']) - float(previous['latest_weight']['kg'])
-                lines.append(f"• Latest weight in each period: {current['latest_weight']['kg']:.2f} kg vs {previous['latest_weight']['kg']:.2f} kg ({delta:+.2f} kg)")
-        if focus is None:
-            lines.append(f"• Meals eaten: {current.get('meals_eaten',0)} vs {previous.get('meals_eaten',0)}")
-            lines.append(f"• Routines completed: {current.get('routines_completed',0)} vs {previous.get('routines_completed',0)}")
+        trend_specs = (
+            ("tasks_completed", "Tasks completed"),
+            ("gym_sessions", "Gym sessions"),
+            ("treadmill_minutes", "Treadmill minutes"),
+            ("treadmill_km", "Treadmill distance (km)"),
+            ("meals_eaten", "Meals eaten"),
+            ("routines_completed", "Routines completed"),
+            ("outside_plates", "Outside plates"),
+            ("bills_paid", "Bills marked paid"),
+        )
+        for key, label in trend_specs:
+            include = (focus is None or (focus in {"tasks", "completed"} and key == "tasks_completed") or
+                       (focus == "fitness" and key in {"gym_sessions", "treadmill_minutes", "treadmill_km"}))
+            if include and key in current and key in previous:
+                phrase = _trend_phrase(current.get(key), previous.get(key), label)
+                if phrase:
+                    lines.append("• " + phrase)
+        for label, record in (("Current period latest weight", current.get("latest_weight")),
+                              ("Previous period latest weight", previous.get("latest_weight"))):
+            if focus in {None, "fitness"} and isinstance(record, dict) and _safe_float(record.get("kg")) is not None:
+                lines.append(f"• {label}: {_safe_float(record.get('kg')):.2f} kg ({record.get('date') or 'date not recorded'})")
+        cur_weight = current.get("latest_weight")
+        prev_weight = previous.get("latest_weight")
+        if focus in {None, "fitness"} and isinstance(cur_weight, dict) and isinstance(prev_weight, dict):
+            a, b = _safe_float(cur_weight.get("kg")), _safe_float(prev_weight.get("kg"))
+            if a is not None and b is not None:
+                lines.append(f"• Weight difference between period readings: {a-b:+.2f} kg (a measurement change, not a judgement).")
     mood = data.get("mood")
     if mood and focus is None:
         _label, mood_line = mood_copy(str(mood))
         lines += ["", mood_line]
+    if data.get("data_source_note") and focus is None:
+        lines += ["", _safe_name(data.get("data_source_note"), "")]
+    elif focus is None:
+        lines += ["", _say("data_caveat") or "This summary reflects the records XROB supplied; unlogged activity is unknown."]
     return "\n".join(lines)
 
 def daily_review_reply(agenda: dict[str, Any] | None = None) -> str:
     return today_agenda_reply(agenda or {})
 
 def morning_report(agenda: dict[str, Any], day: date | None = None) -> str:
+    """Build an affectionate morning greeting from the schedule XROB supplies."""
     day = day or date.today()
-    items = list(agenda.get("items") or [])
-    lines = [morning_opening(), "", f"📅 TODAY · {day.strftime('%a %d/%m')}"]
-    lines.extend("• " + agenda_item_line(item) for item in items[:8])
-    if not items:
-        lines.extend(["", today_empty()])
-    lines.extend(["", morning_closing()])
+    agenda = agenda if isinstance(agenda, dict) else {}
+    items = agenda.get("items") or []
+    items = [item for item in items if isinstance(item, dict)] if isinstance(items, (list, tuple)) else []
+    intro = _say("morning_affection") or morning_opening()
+    lines = [intro, "", _say("morning_schedule_intro") or "Here is the schedule currently saved in XROB:", "", f"☀️ TODAY · {day.strftime('%a %d/%m')}"]
+    if items:
+        lines.extend(_schedule_lines(agenda, limit=14))
+        completed = _safe_int(agenda.get("completed_count"), 0)
+        open_count = _safe_int(agenda.get("open_count"), 0)
+        scheduled = _safe_int(agenda.get("scheduled_count"), 0)
+        summary = []
+        if scheduled:
+            summary.append(f"{scheduled} scheduled")
+        if open_count:
+            summary.append(f"{open_count} to handle")
+        if completed:
+            summary.append(f"{completed} completed")
+        if summary:
+            lines.extend(["", " · ".join(summary) + "."])
+        lines.extend(["", _say("morning_schedule_closing") or morning_closing()])
+    else:
+        lines.extend(["", "Your schedule is clear so far — or no items have been shared with me yet."])
+        lines.extend(["", "Would you like to add a task, plan a workout, or keep the morning slow? 💗"])
+        lines.extend(["", _say("morning_schedule_closing") or morning_closing()])
+    return "\n".join(lines)
+
+
+def good_night_report(tomorrow_agenda: dict[str, Any] | None = None, day: date | None = None) -> str:
+    """A gentle good-night note with an optional, verified tomorrow preview."""
+    day = day or date.today()
+    agenda = tomorrow_agenda if isinstance(tomorrow_agenda, dict) else None
+    items = (agenda or {}).get("items") or []
+    items = [item for item in items if isinstance(item, dict)] if isinstance(items, (list, tuple)) else []
+    lines = [_say("good_night_affection") or _say("good_night_affectionate") or "Good night, sweetheart. Sending you a warm hug. 🌙💗"]
+    if agenda is not None:
+        tomorrow = date.fromordinal(day.toordinal() + 1)
+        lines.extend(["", f"🌅 TOMORROW · {tomorrow.strftime('%a %d/%m')}"])
+        if items:
+            lines.extend(_schedule_lines(agenda, limit=8))
+            lines.extend(["", "That is the plan currently saved in XROB. We can adjust it when you wake. 💗"])
+        else:
+            lines.extend(["", "Nothing is scheduled yet, or tomorrow's schedule was not shared with me."])
+    lines.extend(["", _say("night_reflection") or "I hope one lovely moment from today stays with you. 💗"])
+    lines.extend(["", "Sleep peacefully, love. The rest can wait until morning. 💋"])
     return "\n".join(lines)
 
 def playful_message(target: str | None = None, day: date | None = None) -> str:
