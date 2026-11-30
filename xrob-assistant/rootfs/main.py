@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '1.5.14'
+APP_VERSION = '1.5.19'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -49,10 +49,10 @@ def _frontend_inline_script_csp_sources() -> str:
 FRONTEND_SCRIPT_CSP_SOURCES = _frontend_inline_script_csp_sources()
 TOKEN = os.getenv('XROB_TELEGRAM_TOKEN', '').strip()
 ALLOWED_CHAT = os.getenv('XROB_TELEGRAM_CHAT_ID', '').strip()
-MIKASA_PERSONA_SOURCE = 'bundled'
-MIKASA_GITHUB_RAW_URL = 'https://raw.githubusercontent.com/ahmedxrob/ai-project/main/xrob-assistant/rootfs/mikasa_persona.py'
+MIKASA_PERSONA_SOURCE = 'bundled file'
+MIKASA_GITHUB_RAW_URL = 'https://raw.githubusercontent.com/ahmedxrob/ai-project/main/mikasa_persona.py'
 MIKASA_GITHUB_RAW_HOST = 'raw.githubusercontent.com'
-MIKASA_UPDATE_CHECK_INTERVAL_SECONDS = 24 * 60 * 60
+MIKASA_PERSONA_MAX_BYTES = 1024 * 1024
 _MIKASA_UPDATE_LOCK = asyncio.Lock()
 _DATABASE_BACKUP_LOCK = threading.Lock()
 _MANUAL_BACKUP_LOCK = threading.Lock()
@@ -61,7 +61,7 @@ MANUAL_BACKUP_COOLDOWN_SECONDS = 60
 DATABASE_BACKUP_RETENTION = 14
 
 _MIKASA_REQUIRED_API = (
-    'PERSONA_VERSION', 'TELEGRAM_PROFILE_DESCRIPTION', 'TELEGRAM_PROFILE_SHORT_DESCRIPTION',
+    'PERSONA_VERSION', 'TELEGRAM_PROFILE_DESCRIPTION', 'TELEGRAM_PROFILE_SHORT_DESCRIPTION', 'infer_mood',
     'start_message', 'unclear_message', 'morning_opening', 'morning_closing', 'playful_message',
     'social_reply', 'normalize_english_command', 'to_english_text', 'command_prefix', 'help_intro', 'help_boundary', 'reminder_task',
     'reminder_routine', 'routine_moved_to_tomorrow', 'routine_already_tomorrow', 'event_countdown_reply', 'event_not_found_reply', 'reminder_bill', 'reminder_bill_early', 'reminder_cook',
@@ -85,7 +85,7 @@ def _load_persona_file(path: Path, module_name: str):
     spec.loader.exec_module(module)
     missing = [name for name in _MIKASA_REQUIRED_API if not hasattr(module, name)]
     if missing:
-        raise ImportError('incomplete Mikasa voice pack; missing: ' + ', '.join(missing))
+        raise ImportError('incomplete Mikasa persona file; missing required functions: ' + ', '.join(missing))
     return module
 
 
@@ -99,65 +99,37 @@ def _persona_version_order(value: Any) -> tuple[int, int, int, int]:
 
 
 def _load_mikasa_persona_module():
-    """Load the newest valid persona from /config or the bundled application.
-
-    A stale /config/mikasa_persona.py must not silently shadow a newer voice
-    shipped with an app update. A same-version or newer config override remains
-    preferred, so user edits are still supported.
-    """
+    """Load one self-contained Mikasa source file; config copy wins equal versions."""
     global MIKASA_PERSONA_SOURCE
-    override = DATA / 'mikasa_persona.py'
     app_dir = Path(__file__).resolve().parent
-    bundled_candidates = (
-        app_dir / 'mikasa_persona.py',
-        app_dir / 'rootfs' / 'mikasa_persona.py',
-        Path('/rootfs/mikasa_persona.py'),
-    )
-    bundled_path = next((candidate for candidate in bundled_candidates if candidate.is_file()), None)
-    bundled_module = None
-    override_module = None
-
-    if bundled_path is not None:
+    candidates = [
+        (DATA / 'mikasa_persona.py', 'GitHub/local single file', 2),
+        (app_dir / 'mikasa_persona.py', 'bundled single file', 1),
+        (app_dir / 'rootfs' / 'mikasa_persona.py', 'bundled single file', 1),
+        (Path('/rootfs/mikasa_persona.py'), 'bundled single file', 1),
+    ]
+    valid = []
+    errors = []
+    seen = set()
+    for path, source, priority in candidates:
         try:
-            bundled_module = _load_persona_file(bundled_path, 'xrob_mikasa_persona_bundled')
+            resolved = path.resolve()
+            if resolved in seen or not resolved.is_file() or path.is_symlink():
+                continue
+            seen.add(resolved)
+            module = _load_persona_file(resolved, f'xrob_mikasa_{len(valid)}')
+            version = str(getattr(module, 'PERSONA_VERSION', 'unknown'))
+            valid.append((_persona_version_order(version), priority, module, source, resolved))
         except Exception as exc:
-            print(f'Bundled Mikasa voice could not be loaded: {exc}', flush=True)
-
-    if override.is_file() and override.resolve() not in {p.resolve() for p in bundled_candidates if p.exists()}:
-        try:
-            override_module = _load_persona_file(override, 'xrob_mikasa_persona_override')
-        except Exception as exc:
-            print(f'Mikasa voice override could not be loaded; using bundled voice: {exc}', flush=True)
-
-    if override_module is not None and bundled_module is not None:
-        override_version = getattr(override_module, 'PERSONA_VERSION', 'unknown')
-        bundled_version = getattr(bundled_module, 'PERSONA_VERSION', 'unknown')
-        if _persona_version_order(override_version) >= _persona_version_order(bundled_version):
-            MIKASA_PERSONA_SOURCE = 'config override'
-            print(f'Loaded Mikasa voice pack {override_version} from /config/mikasa_persona.py', flush=True)
-            return override_module
-        print(
-            f'Ignoring stale Mikasa config voice {override_version}; bundled version '
-            f'{bundled_version} is newer.',
-            flush=True,
-        )
-
-    if bundled_module is not None:
-        MIKASA_PERSONA_SOURCE = 'bundled'
-        print(f'Loaded bundled Mikasa voice pack {getattr(bundled_module, "PERSONA_VERSION", "unknown")} from {bundled_path}', flush=True)
-        return bundled_module
-
-    if override_module is not None:
-        MIKASA_PERSONA_SOURCE = 'config override'
-        print(f'Loaded Mikasa voice pack {getattr(override_module, "PERSONA_VERSION", "unknown")} from /config/mikasa_persona.py', flush=True)
-        return override_module
-
-    searched = ', '.join(str(path) for path in bundled_candidates)
-    raise FileNotFoundError(
-        'No valid Mikasa voice file was found. Expected a complete persona beside '
-        f'main.py, in a rootfs directory, or at {override}. Checked: {searched}'
-    )
-
+            errors.append(f'{path}: {exc}')
+    if not valid:
+        raise FileNotFoundError('No valid Mikasa persona file found. ' + ' | '.join(errors))
+    valid.sort(key=lambda entry: (entry[0], entry[1]))
+    _version, _priority, module, source, path = valid[-1]
+    MIKASA_PERSONA_SOURCE = source
+    module.__xrob_source_path__ = str(path)
+    print(f'Loaded Mikasa {getattr(module, "PERSONA_VERSION", "unknown")} from {path} ({source})', flush=True)
+    return module
 
 
 mikasa_persona = _load_mikasa_persona_module()
@@ -178,6 +150,7 @@ CREATE TABLE IF NOT EXISTS notification_log (id INTEGER PRIMARY KEY, kind TEXT N
 CREATE TABLE IF NOT EXISTS app_migrations (name TEXT PRIMARY KEY, applied_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS telegram_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS telegram_inbox (update_id INTEGER PRIMARY KEY, chat_id TEXT NOT NULL, reply TEXT NOT NULL, sent_at TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS mikasa_response_history (intent TEXT PRIMARY KEY, last_variant INTEGER NOT NULL DEFAULT -1, selections INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS mikasa_learning_log (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  fingerprint TEXT NOT NULL UNIQUE,
@@ -448,6 +421,31 @@ def _enable_database_wal() -> None:
     finally:
         connection.close()
 
+def _select_mikasa_response_variant(intent: str, count: int) -> int:
+    """Choose a dialogue variant without repeating the previous one for this intent."""
+    count = max(1, int(count))
+    if count == 1:
+        return 0
+    key = str(intent or 'general')[:120]
+    with connect() as c:
+        c.execute('BEGIN IMMEDIATE')
+        row = c.execute('SELECT last_variant FROM mikasa_response_history WHERE intent=?', (key,)).fetchone()
+        previous = int(row['last_variant']) if row else -1
+        available = [idx for idx in range(count) if idx != previous]
+        selected = random.choice(available or list(range(count)))
+        c.execute("INSERT INTO mikasa_response_history(intent,last_variant,selections,updated_at) "
+                  "VALUES(?,?,1,CURRENT_TIMESTAMP) ON CONFLICT(intent) DO UPDATE SET "
+                  "last_variant=excluded.last_variant,selections=mikasa_response_history.selections+1,updated_at=CURRENT_TIMESTAMP",
+                  (key, selected))
+        return selected
+
+
+def _configure_mikasa_variant_selector() -> None:
+    setter = getattr(mikasa_persona, 'set_variant_selector', None)
+    if callable(setter):
+        setter(_select_mikasa_response_variant)
+
+
 def init_db():
     # Snapshot existing user data before schema migrations. A failed backup is
     # non-fatal, but is always visible in the add-on log.
@@ -620,6 +618,7 @@ def init_db():
             if not has_treadmill:
                 c.execute("INSERT INTO routines(name,interval_days,last_done,next_due,category,routine_time,routine_late_time) VALUES(?,1,NULL,?,'fitness','10:00',NULL)", ('Treadmill check', date.today().isoformat()))
             c.execute("INSERT INTO app_migrations(name) VALUES('seed_treadmill_check_routine_v1')")
+    _configure_mikasa_variant_selector()
 
 def rows(sql, params=()):
     with connect() as c: return [dict(r) for r in c.execute(sql, params).fetchall()]
@@ -655,7 +654,7 @@ async def lifespan(app):
         maintain_meal_schedule()
     except Exception as exc:
         print(f'Initial meal schedule maintenance warning: {exc}', flush=True)
-    background = [asyncio.create_task(meal_schedule_loop()), asyncio.create_task(mikasa_update_loop())]
+    background = [asyncio.create_task(meal_schedule_loop())]
     if TOKEN and ALLOWED_CHAT:
         background.extend([asyncio.create_task(telegram_poll()), asyncio.create_task(reminder_loop())])
     elif TOKEN:
@@ -805,7 +804,6 @@ TELEGRAM_PREFERENCE_DEFAULTS = {
     'playful_messages_enabled': '0',
     'playful_frequency': 'few',
     'mikasa_learning_enabled': '1',
-    'mikasa_auto_update_enabled': '0',
     'mikasa_photo_rotation_enabled': '0',
     'mikasa_photo_rotation_interval': 'weekly',
 }
@@ -831,7 +829,6 @@ def get_telegram_preferences() -> dict[str, Any]:
         'playful_messages_enabled': values['playful_messages_enabled'] == '1',
         'playful_frequency': values['playful_frequency'],
         'mikasa_learning_enabled': values['mikasa_learning_enabled'] == '1',
-        'mikasa_auto_update_enabled': values['mikasa_auto_update_enabled'] == '1',
         'mikasa_photo_rotation_enabled': values['mikasa_photo_rotation_enabled'] == '1',
         'mikasa_photo_rotation_interval': values['mikasa_photo_rotation_interval'],
         'telegram_configured': bool(TOKEN and ALLOWED_CHAT),
@@ -853,7 +850,6 @@ def save_telegram_settings(payload: Payload):
         ('morning_report_enabled', 'morning_report_enabled'),
         ('playful_messages_enabled', 'playful_messages_enabled'),
         ('mikasa_learning_enabled', 'mikasa_learning_enabled'),
-        ('mikasa_auto_update_enabled', 'mikasa_auto_update_enabled'),
         ('mikasa_photo_rotation_enabled', 'mikasa_photo_rotation_enabled'),
     ):
         if field in data:
@@ -1273,106 +1269,158 @@ def delete_mikasa_photo(filename: str):
     return {'deleted': True, 'filename': filename, 'count': _mikasa_photo_gallery_payload()['count']}
 
 
-# Mikasa voice-only GitHub updater --------------------------------------------
-def _mikasa_version_tuple(value: str) -> tuple[int, ...]:
-    match = re.search(r'(?<!\d)(\d+(?:\.\d+){1,3})(?!\d)', str(value or ''))
+# Mikasa single-file updater ---------------------------------------------------
+def _mikasa_version_tuple(value: str) -> tuple[int, int, int, int]:
+    """Normalize numeric versions so 9.7.0 equals 9.7.0.0."""
+    match = re.fullmatch(r'\s*(\d+(?:\.\d+){1,3})\s*', str(value or ''))
     if not match:
-        raise ValueError('The persona file does not declare a numeric version.')
-    return tuple(int(part) for part in match.group(1).split('.'))
+        raise ValueError('The Mikasa persona must declare a numeric version such as 9.8.0.')
+    parts = tuple(int(part) for part in match.group(1).split('.'))
+    return (parts + (0, 0, 0, 0))[:4]
 
 
 def _mikasa_update_status() -> dict[str, Any]:
     return {
         'current_version': str(getattr(mikasa_persona, 'PERSONA_VERSION', 'unknown')),
         'source': MIKASA_PERSONA_SOURCE,
-        'auto_update_enabled': _telegram_setting_get('mikasa_auto_update_enabled', '0') == '1',
+        'github_file': 'mikasa_persona.py',
+        'github_url': MIKASA_GITHUB_RAW_URL,
         'last_checked': _telegram_setting_get('mikasa_update_last_checked', ''),
         'last_result': _telegram_setting_get('mikasa_update_last_result', ''),
-        'latest_version': _telegram_setting_get('mikasa_update_latest_version', ''),
     }
 
 
-async def _download_mikasa_persona_source() -> str:
-    """Fetch only the fixed project-owned raw GitHub file over HTTPS."""
+async def _fetch_mikasa_persona_file() -> bytes:
+    import httpx
     parsed = urlparse(MIKASA_GITHUB_RAW_URL)
     if parsed.scheme != 'https' or parsed.hostname != MIKASA_GITHUB_RAW_HOST:
-        raise RuntimeError('Mikasa update source is not the trusted HTTPS GitHub raw host.')
-    import httpx
+        raise RuntimeError('Mikasa update URL is not the trusted HTTPS GitHub raw host.')
+    chunks: list[bytes] = []
+    total = 0
     async with httpx.AsyncClient(timeout=25, follow_redirects=False) as client:
-        response = await client.get(MIKASA_GITHUB_RAW_URL, headers={'Accept': 'text/plain', 'Cache-Control': 'no-cache'})
-        response.raise_for_status()
-        final_url = urlparse(str(response.url))
-        if final_url.scheme != 'https' or final_url.hostname != MIKASA_GITHUB_RAW_HOST:
-            raise RuntimeError('GitHub redirected the persona update outside the trusted raw host.')
-        if len(response.content) > 512 * 1024:
-            raise RuntimeError('The downloaded Mikasa file is unexpectedly large; update cancelled.')
-        return response.content.decode('utf-8')
-
+        async with client.stream(
+            'GET', MIKASA_GITHUB_RAW_URL,
+            headers={'Accept': 'text/plain', 'Cache-Control': 'no-cache'},
+        ) as response:
+            response.raise_for_status()
+            final_url = urlparse(str(response.url))
+            if final_url.scheme != 'https' or final_url.hostname != MIKASA_GITHUB_RAW_HOST:
+                raise RuntimeError('GitHub redirected the Mikasa update outside the trusted raw host.')
+            content_length = response.headers.get('content-length')
+            if content_length and content_length.isdigit() and int(content_length) > MIKASA_PERSONA_MAX_BYTES:
+                raise RuntimeError('The Mikasa Python file exceeds the 1 MB limit.')
+            async for chunk in response.aiter_bytes():
+                total += len(chunk)
+                if total > MIKASA_PERSONA_MAX_BYTES:
+                    raise RuntimeError('The Mikasa Python file exceeds the 1 MB limit.')
+                chunks.append(chunk)
+    raw = b''.join(chunks)
+    if not raw:
+        raise RuntimeError('The GitHub Mikasa Python file is empty.')
+    try:
+        source = raw.decode('utf-8')
+        compile(source, 'mikasa_persona.py', 'exec')
+    except (UnicodeDecodeError, SyntaxError) as exc:
+        raise RuntimeError(f'The GitHub Mikasa file is not valid UTF-8 Python: {exc}') from exc
+    return raw
 
 async def _check_and_install_mikasa_update() -> dict[str, Any]:
-    """Check GitHub, validate a persona, back up the override, then hot-load it."""
+    """Fetch, validate and atomically install exactly one Python file."""
     global mikasa_persona, MIKASA_PERSONA_SOURCE
+    checked_at = datetime.now().astimezone().isoformat(timespec='seconds')
     async with _MIKASA_UPDATE_LOCK:
-        checked_at = datetime.now().astimezone().isoformat(timespec='seconds')
+        stage: Path | None = None
+        target = DATA / 'mikasa_persona.py'
+        backup_path: Path | None = None
+        previous_module = mikasa_persona
+        previous_source = MIKASA_PERSONA_SOURCE
+        replaced = False
         try:
-            source = await _download_mikasa_persona_source()
-            temp_path = DATA / '.mikasa_persona.download.py'
-            temp_path.write_text(source, encoding='utf-8')
-            try:
-                candidate = _load_persona_file(temp_path, 'xrob_mikasa_persona_remote_candidate')
-                remote_version = str(getattr(candidate, 'PERSONA_VERSION', '')).strip()
-                current_version = str(getattr(mikasa_persona, 'PERSONA_VERSION', 'unknown'))
-                if _mikasa_version_tuple(remote_version) <= _mikasa_version_tuple(current_version):
-                    temp_path.unlink(missing_ok=True)
-                    _telegram_setting_set('mikasa_update_last_checked', checked_at)
-                    _telegram_setting_set('mikasa_update_latest_version', remote_version)
-                    _telegram_setting_set('mikasa_update_last_result', f'Already up to date · {current_version}')
-                    return {'updated': False, 'message': f'Mikasa is already up to date ({current_version}).', **_mikasa_update_status()}
-
-                override = DATA / 'mikasa_persona.py'
-                backup_path = None
-                if override.exists():
-                    backup_dir = DATA / 'backups'
-                    backup_dir.mkdir(parents=True, exist_ok=True)
-                    stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
-                    backup_path = backup_dir / f'mikasa_persona-{current_version}-{stamp}.py'
-                    shutil.copy2(override, backup_path)
-                elif Path(getattr(mikasa_persona, '__xrob_source_path__', '')).is_file():
-                    backup_dir = DATA / 'backups'
-                    backup_dir.mkdir(parents=True, exist_ok=True)
-                    stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
-                    backup_path = backup_dir / f'mikasa_persona-bundled-{current_version}-{stamp}.py'
-                    shutil.copy2(Path(mikasa_persona.__xrob_source_path__), backup_path)
-
-                # Atomic replacement: the active file is never partially written.
-                os.replace(temp_path, override)
+            raw = await _fetch_mikasa_persona_file()
+            DATA.mkdir(parents=True, exist_ok=True)
+            stage = DATA / f'.mikasa_persona.{os.getpid()}.{clock.time_ns()}.candidate.py'
+            stage.write_bytes(raw)
+            candidate = _load_persona_file(stage, f'xrob_mikasa_candidate_{os.getpid()}')
+            remote_version = str(getattr(candidate, 'PERSONA_VERSION', '')).strip()
+            remote_order = _mikasa_version_tuple(remote_version)
+            current_version = str(getattr(previous_module, 'PERSONA_VERSION', 'unknown'))
+            current_order = _mikasa_version_tuple(current_version)
+            if remote_order <= current_order:
+                message = f'Mikasa is already up to date ({current_version}).'
                 try:
-                    loaded = _load_persona_file(override, 'xrob_mikasa_persona_override')
-                except Exception:
-                    if backup_path and backup_path.exists():
-                        shutil.copy2(backup_path, override)
-                    else:
-                        override.unlink(missing_ok=True)
-                    raise
-                mikasa_persona = loaded
-                MIKASA_PERSONA_SOURCE = 'config override'
-                _telegram_setting_set('mikasa_update_last_checked', checked_at)
-                _telegram_setting_set('mikasa_update_latest_version', remote_version)
+                    _telegram_setting_set('mikasa_update_last_checked', checked_at)
+                    _telegram_setting_set('mikasa_update_last_result', message)
+                except Exception as status_error:
+                    print(f'Mikasa update status could not be saved: {type(status_error).__name__}', flush=True)
+                return {'checked': True, 'updated': False, 'message': message, **_mikasa_update_status()}
+
+            if target.is_symlink():
+                raise RuntimeError('The local Mikasa destination is a symbolic link; update cancelled.')
+            backup_dir = DATA / 'backups' / 'mikasa_persona'
+            backup_dir.mkdir(parents=True, exist_ok=True)
+            active_source = target if target.is_file() else Path(
+                getattr(previous_module, '__xrob_source_path__', getattr(previous_module, '__file__', ''))
+            )
+            if active_source.is_file() and not active_source.is_symlink():
+                stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
+                backup_path = backup_dir / f'mikasa_persona-{current_version}-{stamp}.py'
+                shutil.copy2(active_source, backup_path)
+
+            # The candidate has already been imported and API-validated from a staging file.
+            # Replacing the same-directory target is atomic; no other Mikasa files are touched.
+            os.replace(stage, target)
+            stage = None
+            replaced = True
+            if target.read_bytes() != raw:
+                raise RuntimeError('The installed Mikasa file does not match the validated download.')
+
+            candidate.__file__ = str(target)
+            candidate.__xrob_source_path__ = str(target)
+            mikasa_persona = candidate
+            MIKASA_PERSONA_SOURCE = 'GitHub single file'
+            _configure_mikasa_variant_selector()
+            try:
                 _record_mikasa_learning_persona_version(remote_version)
-                _telegram_setting_set('mikasa_update_last_result', f'Updated to {remote_version} · activity history preserved')
-                return {
-                    'updated': True,
-                    'cleared_missed_messages': 0,
-                    'message': f'Mikasa updated to {remote_version}. Her new voice is active now; your missed-message inbox was preserved.',
-                    'backup': str(backup_path) if backup_path else '',
-                    **_mikasa_update_status(),
-                }
-            finally:
-                temp_path.unlink(missing_ok=True)
+            except Exception as learning_error:
+                # Version history is informational; it must not invalidate a sound persona update.
+                print(f'Mikasa version history could not be recorded: {type(learning_error).__name__}', flush=True)
+
+            message = f'Mikasa was updated to {remote_version}. Only mikasa_persona.py was changed; XROB and your database were not upgraded.'
+            try:
+                _telegram_setting_set('mikasa_update_last_checked', checked_at)
+                _telegram_setting_set('mikasa_update_last_result', message)
+            except Exception as status_error:
+                print(f'Mikasa update status could not be saved: {type(status_error).__name__}', flush=True)
+            return {
+                'checked': True, 'updated': True,
+                'backup': backup_path.name if backup_path else '',
+                'message': message, **_mikasa_update_status(),
+            }
+        except HTTPException:
+            raise
         except Exception as exc:
-            _telegram_setting_set('mikasa_update_last_checked', checked_at)
-            _telegram_setting_set('mikasa_update_last_result', f'Update failed · {str(exc)[:240]}')
-            raise HTTPException(502, f'Mikasa update failed safely: {exc}')
+            mikasa_persona = previous_module
+            MIKASA_PERSONA_SOURCE = previous_source
+            if replaced:
+                try:
+                    if backup_path and backup_path.is_file():
+                        rollback = DATA / f'.mikasa_persona.rollback.{os.getpid()}.py'
+                        shutil.copy2(backup_path, rollback)
+                        os.replace(rollback, target)
+                    else:
+                        target.unlink(missing_ok=True)
+                    _configure_mikasa_variant_selector()
+                except Exception as rollback_error:
+                    print(f'CRITICAL: Mikasa persona rollback failed: {type(rollback_error).__name__}', flush=True)
+            try:
+                _telegram_setting_set('mikasa_update_last_checked', checked_at)
+                _telegram_setting_set('mikasa_update_last_result', f'Update failed safely · {str(exc)[:220]}')
+            except Exception as status_error:
+                print(f'Mikasa update failure status could not be saved: {type(status_error).__name__}', flush=True)
+            raise HTTPException(502, f'Mikasa update failed safely; her current file was preserved: {exc}') from exc
+        finally:
+            if stage and stage.exists():
+                stage.unlink(missing_ok=True)
 
 
 @app.get('/api/mikasa/update-status')
@@ -1380,26 +1428,9 @@ def read_mikasa_update_status():
     return _mikasa_update_status()
 
 
-@app.post('/api/mikasa/update')
-async def install_mikasa_update():
+@app.post('/api/mikasa/update/check')
+async def check_mikasa_update():
     return await _check_and_install_mikasa_update()
-
-
-async def mikasa_update_loop():
-    """Check once per day when the user has explicitly enabled auto-updates."""
-    while True:
-        try:
-            if _telegram_setting_get('mikasa_auto_update_enabled', '0') == '1':
-                last = _telegram_setting_get('mikasa_update_last_checked', '')
-                try:
-                    checked = datetime.fromisoformat(last) if last else None
-                except ValueError:
-                    checked = None
-                if checked is None or (datetime.now().astimezone() - checked.astimezone()).total_seconds() >= MIKASA_UPDATE_CHECK_INTERVAL_SECONDS:
-                    await _check_and_install_mikasa_update()
-        except Exception as exc:
-            print(f'Mikasa automatic update warning: {exc}', flush=True)
-        await asyncio.sleep(15 * 60)
 
 
 # Mikasa unmatched-message history (legacy storage retained) ----------------
@@ -1651,7 +1682,7 @@ def export_mikasa_coverage_report():
     ])
     return PlainTextResponse(
         '\n'.join(lines).rstrip() + '\n',
-        headers={'Content-Disposition': 'attachment; filename="mikasa-message-coverage-v1.5.14.txt"'},
+        headers={'Content-Disposition': 'attachment; filename="mikasa-message-coverage-v1.5.19.txt"'},
     )
 
 
@@ -5472,7 +5503,7 @@ def _mikasa_app_knowledge_reply(raw: str) -> str | None:
         return (
             "Your XROB records are kept in the add-on's local configuration database. Mikasa has no cloud AI integration and no "
             "Ollama or local language-model runtime. Her supported commands, calculations, conversations and activity "
-            "journal run locally. Telegram delivery and the optional persona updater are separate network features, not AI inference, love. 🤍"
+            "journal run locally. Telegram delivery and the optional single-file Mikasa updater are separate network features, not AI inference, love. 🤍"
         )
 
     return None
@@ -6806,36 +6837,24 @@ def _mikasa_comparison_reply(raw: str) -> str | None:
         lines.append(f"• Latest recorded weight in each period: {current_weight['kg']:.2f} kg ({current_weight['date']}) vs {previous_weight['kg']:.2f} kg ({previous_weight['date']}) · {abs(delta):.2f} kg {direction}")
     elif fitness_only:
         lines.append('• Weight: there is not a weigh-in in both periods, so I cannot compare them yet.')
-    lines.extend(['', 'These are totals and measurements recorded in XROB, not estimates. I’m proud of your consistency, love. 💗'])
+    lines.extend(['', mikasa_persona.comparison_praise() if hasattr(mikasa_persona, 'comparison_praise') else 'These are totals and measurements recorded in XROB, not estimates. I am proud of your consistency, love. 💗'])
     return '\n'.join(lines)
 
 
 def _mikasa_mood_state(raw: str = '') -> dict[str, str]:
-    """Maintain a gentle character mood from the conversation and actual day context."""
-    low = _normalize_telegram_command_text(raw)
-    caring_terms = ('sad', 'stressed', 'anxious', 'overwhelmed', 'lonely', 'exhausted', 'tired', 'rough day', 'bad day')
-    concerned_terms = ('worried', 'i feel sick', 'i feel unwell', 'i am not okay', 'i’m not okay', 'i am hurt')
-    excited_terms = ('new personal best', 'i reached my goal', 'goal reached', 'i hit my goal', 'milestone', 'i achieved', 'i passed my exam')
-    determined_terms = ("let's do this", 'lets do this', 'starting today', 'new goal', 'make a plan', "let's make a plan")
-    success_terms = ('i did it', 'i finished', 'i completed', 'done ', 'task done', 'i made it')
+    """Delegate emotional transitions to the independently updateable Mikasa persona file."""
+    current = str(_telegram_setting_get('mikasa_mood', 'affectionate') or 'affectionate')
     try:
         agenda = build_today_agenda()
         completed = int(agenda.get('completed_count') or 0)
         overdue = sum(1 for item in (agenda.get('items') or []) if item.get('status') == 'overdue')
     except Exception:
         completed, overdue = 0, 0
-    if any(term in low for term in caring_terms): mood = 'gentle'
-    elif any(term in low for term in concerned_terms): mood = 'concerned'
-    elif any(term in low for term in excited_terms): mood = 'excited'
-    elif any(term in low for term in determined_terms): mood = 'determined'
-    elif any(term in low for term in success_terms) or completed >= 3: mood = 'proud'
-    elif overdue >= 2: mood = 'focused'
-    elif low in {'hi', 'hello', 'hey', 'good morning', 'good evening', 'hello mikasa', 'hi mikasa'}: mood = 'playful'
-    elif completed >= 1: mood = 'cheerful'
-    else: mood = 'affectionate'
+    infer = getattr(mikasa_persona, 'infer_mood', None)
+    mood = str(infer(raw, current, completed, overdue) if callable(infer) else current)
     label, message = mikasa_persona.mood_copy(mood)
     updated = datetime.now().isoformat(timespec='seconds')
-    if _telegram_setting_get('mikasa_mood') != mood:
+    if raw and mood != current:
         _telegram_setting_set('mikasa_mood', mood)
         _telegram_setting_set('mikasa_mood_updated_at', updated)
     return {'mood': mood, 'label': label, 'message': message,
@@ -7013,12 +7032,12 @@ def _mikasa_weight_progress_reply(raw: str) -> str | None:
     progress = build_weight_progress()
     latest = progress.get('latest')
     if not latest:
-        return "I haven't found a saved weigh-in yet. Record your weight on the Fitness page and I'll track the changes with you. 🤍"
+        intro = mikasa_persona.weight_no_data_reply() if hasattr(mikasa_persona, 'weight_no_data_reply') else "I have not found a saved weigh-in yet."
+        return intro + " Record your weight on the Fitness page and I will track the changes with you."
     current = f"{float(latest['kg']):.2f} kg ({_telegram_date_label(latest['date'])})"
     previous = progress.get('previous')
     if not previous:
-        return (f"Your latest saved weight is {current}. I only have one measurement so far, "
-                "so I can't tell whether it has increased or decreased yet. Add another weigh-in on a different day and I'll compare them. 💗")
+        return mikasa_persona.weight_single_reply(current) if hasattr(mikasa_persona, 'weight_single_reply') else f"Your latest saved weight is {current}. Add another weigh-in on a different day and I will compare them. 💗"
     change = float(progress['change_kg'] or 0)
     amount = f"{abs(change):.2f} kg"
     previous_label = f"{float(previous['kg']):.2f} kg ({_telegram_date_label(previous['date'])})"
@@ -7036,8 +7055,9 @@ def _mikasa_weight_progress_reply(raw: str) -> str | None:
         if all_time > 0.01: overall = f" Since your first saved weigh-in, it has increased by {all_time:.2f} kg."
         elif all_time < -0.01: overall = f" Since your first saved weigh-in, it has decreased by {abs(all_time):.2f} kg."
         else: overall = " Since your first saved weigh-in, it has remained unchanged."
-    return (f"Here is your weight summary:\n\n• Latest: {current}\n• {comparison}{overall}\n\n"
-            "This summary uses only weigh-ins saved in XROB; it is not an estimate. 💗")
+    opening = mikasa_persona.weight_summary_opening() if hasattr(mikasa_persona, 'weight_summary_opening') else "Here is your weight summary:"
+    closing = mikasa_persona.weight_summary_closing() if hasattr(mikasa_persona, 'weight_summary_closing') else "This summary uses only weigh-ins saved in XROB; it is not an estimate. 💗"
+    return f"{opening}\n\n• Latest: {current}\n• {comparison}{overall}\n\n{closing}"
 
 
 def _telegram_social_reply(raw: str) -> str | None:
