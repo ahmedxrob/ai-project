@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '1.5.19'
+APP_VERSION = '1.5.21'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -50,7 +50,7 @@ FRONTEND_SCRIPT_CSP_SOURCES = _frontend_inline_script_csp_sources()
 TOKEN = os.getenv('XROB_TELEGRAM_TOKEN', '').strip()
 ALLOWED_CHAT = os.getenv('XROB_TELEGRAM_CHAT_ID', '').strip()
 MIKASA_PERSONA_SOURCE = 'bundled file'
-MIKASA_GITHUB_RAW_URL = 'https://raw.githubusercontent.com/ahmedxrob/ai-project/main/mikasa_persona.py'
+MIKASA_GITHUB_RAW_URL = 'https://raw.githubusercontent.com/ahmedxrob/ai-project/main/xrob-assistant/rootfs/mikasa_persona.py'
 MIKASA_GITHUB_RAW_HOST = 'raw.githubusercontent.com'
 MIKASA_PERSONA_MAX_BYTES = 1024 * 1024
 _MIKASA_UPDATE_LOCK = asyncio.Lock()
@@ -1283,7 +1283,7 @@ def _mikasa_update_status() -> dict[str, Any]:
     return {
         'current_version': str(getattr(mikasa_persona, 'PERSONA_VERSION', 'unknown')),
         'source': MIKASA_PERSONA_SOURCE,
-        'github_file': 'mikasa_persona.py',
+        'github_file': 'xrob-assistant/rootfs/mikasa_persona.py',
         'github_url': MIKASA_GITHUB_RAW_URL,
         'last_checked': _telegram_setting_get('mikasa_update_last_checked', ''),
         'last_result': _telegram_setting_get('mikasa_update_last_result', ''),
@@ -1302,6 +1302,16 @@ async def _fetch_mikasa_persona_file() -> bytes:
             'GET', MIKASA_GITHUB_RAW_URL,
             headers={'Accept': 'text/plain', 'Cache-Control': 'no-cache'},
         ) as response:
+            if response.status_code == 404:
+                raise RuntimeError(
+                    'GitHub returned 404 for xrob-assistant/rootfs/mikasa_persona.py. '
+                    'Check that the file exists at that exact path on the main branch.'
+                )
+            if response.status_code in (401, 403):
+                raise RuntimeError(
+                    'GitHub denied access to xrob-assistant/rootfs/mikasa_persona.py. '
+                    'If the repository is private, the updater needs authenticated access.'
+                )
             response.raise_for_status()
             final_url = urlparse(str(response.url))
             if final_url.scheme != 'https' or final_url.hostname != MIKASA_GITHUB_RAW_HOST:
@@ -1682,7 +1692,7 @@ def export_mikasa_coverage_report():
     ])
     return PlainTextResponse(
         '\n'.join(lines).rstrip() + '\n',
-        headers={'Content-Disposition': 'attachment; filename="mikasa-message-coverage-v1.5.19.txt"'},
+        headers={'Content-Disposition': 'attachment; filename="mikasa-message-coverage-v1.5.21.txt"'},
     )
 
 
