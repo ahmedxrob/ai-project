@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '1.5.24'
+APP_VERSION = '1.5.25'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -46,6 +46,7 @@ _MIKASA_REQUIRED_API = (
     'routine_completed', 'app_status_reply', 'agenda_item_line', 'agenda_conversation_line', 'today_agenda_reply',
     'tomorrow_agenda_reply', 'daily_review_reply', 'morning_report', 'ensure_voice', 'command_reply',
     'photo_changed_message', 'photo_liked_reply', 'photo_change_requested_reply', 'photo_unavailable_reply',
+    'daily_rating_reminder', 'daily_rating_reply', 'daily_rating_mood',
 )
 
 
@@ -218,6 +219,8 @@ CREATE INDEX IF NOT EXISTS idx_daily_meals_date ON daily_meals(plan_date, status
 CREATE TABLE IF NOT EXISTS meal_cook_reminders (id INTEGER PRIMARY KEY, recipe_id INTEGER NOT NULL, due_date TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', created_at TEXT DEFAULT CURRENT_TIMESTAMP, UNIQUE(recipe_id,due_date), FOREIGN KEY(recipe_id) REFERENCES recipes(id) ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS idx_meal_cook_reminders_date ON meal_cook_reminders(due_date,status);
 CREATE TABLE IF NOT EXISTS meal_schedule_skips (plan_date TEXT PRIMARY KEY, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS daily_ratings (rating_date TEXT PRIMARY KEY, answers_json TEXT NOT NULL DEFAULT '{}', score REAL, categories_json TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'draft', completed_at TEXT, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS idx_daily_ratings_updated ON daily_ratings(updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_meal_schedule_skips_date ON meal_schedule_skips(plan_date);
 CREATE TRIGGER IF NOT EXISTS weights_no_duplicate_date_insert BEFORE INSERT ON weights WHEN EXISTS (SELECT 1 FROM weights WHERE date=NEW.date) BEGIN SELECT RAISE(ABORT, 'weight date already exists'); END;
 CREATE TRIGGER IF NOT EXISTS weights_no_duplicate_date_update BEFORE UPDATE OF date ON weights WHEN EXISTS (SELECT 1 FROM weights WHERE date=NEW.date AND id!=NEW.id) BEGIN SELECT RAISE(ABORT, 'weight date already exists'); END;
@@ -656,7 +659,7 @@ async def add_security_and_cache_headers(request, call_next):
     response.headers.setdefault('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
     response.headers.setdefault(
         'Content-Security-Policy',
-        "default-src 'self'; script-src 'self' 'sha256-BenP24vSqryR2CkL37BrzvNxpwQyQbK1YKyAo2D0pNQ='; "
+        "default-src 'self'; script-src 'self' 'sha256-Lfk19/fBay5teID6UyHQ2qvMayFbHCKO0Z75iy5SDow='; "
         "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
         "object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
     )
@@ -914,6 +917,434 @@ def save_app_settings(payload: Payload):
     for key, value in values.items():
         _telegram_setting_set(key, str(value))
     return get_app_preferences()
+
+
+# Daily rating (beta) ---------------------------------------------------------
+# The score is a configurable reflection aid, not a measure of personal worth.
+DAILY_RATING_DEFAULTS: dict[str, Any] = {
+    'enabled': True,
+    'reminder_time': '22:00',
+    'category_weights': {'responsibility': 5, 'selfcare': 4, 'happiness': 3},
+    'category_labels': {'responsibility': 'Responsibility', 'selfcare': 'Self-care', 'happiness': 'Happiness'},
+    'criteria': {
+        'study': {'label': 'Study', 'enabled': True, 'weight': 4},
+        'prayer': {'label': 'Prayer', 'enabled': True, 'weight': 4},
+        'healthy_eating': {'label': 'Eat healthy', 'enabled': True, 'weight': 3},
+        'brush_teeth': {'label': 'Brush teeth', 'enabled': True, 'weight': 3},
+        'prepare_food': {'label': 'Prepare food', 'enabled': True, 'weight': 2},
+        'shower': {'label': 'Shower', 'enabled': True, 'weight': 3},
+        'nails': {'label': 'Nail care', 'enabled': True, 'weight': 2},
+        'treadmill': {'label': 'Treadmill', 'enabled': True, 'weight': 3},
+        'outside_meal': {'label': 'Eat an outside meal', 'enabled': True, 'weight': 2},
+        'movies_matches': {'label': 'Watch a movie or match', 'enabled': True, 'weight': 2},
+        'gaming': {'label': 'Play games', 'enabled': True, 'weight': 2},
+    },
+}
+
+DAILY_RATING_ROUTINE_MATCHERS = {
+    'shower': ("%shower%",),
+    'nails': ("%nail%",),
+    'treadmill': ("%treadmill%",),
+}
+
+
+def _daily_rating_config() -> dict[str, Any]:
+    config = json.loads(json.dumps(DAILY_RATING_DEFAULTS))
+    try:
+        stored = json.loads(_telegram_setting_get('daily_rating_preferences', '{}'))
+    except (TypeError, ValueError, json.JSONDecodeError):
+        stored = {}
+    if not isinstance(stored, dict):
+        stored = {}
+    if isinstance(stored.get('category_weights'), dict):
+        for key in config['category_weights']:
+            try:
+                config['category_weights'][key] = max(1, min(10, int(stored['category_weights'].get(key, config['category_weights'][key]))))
+            except (TypeError, ValueError):
+                pass
+    if isinstance(stored.get('category_labels'), dict):
+        for key, default_label in config['category_labels'].items():
+            label = str(stored['category_labels'].get(key) or default_label).strip()
+            if label and len(label) <= 60:
+                config['category_labels'][key] = label
+    if isinstance(stored.get('criteria'), dict):
+        for key, defaults in config['criteria'].items():
+            saved = stored['criteria'].get(key)
+            if not isinstance(saved, dict):
+                continue
+            defaults['label'] = str(saved.get('label') or defaults['label']).strip()[:60] or defaults['label']
+            if isinstance(saved.get('enabled'), bool):
+                defaults['enabled'] = saved['enabled']
+            try:
+                defaults['weight'] = max(1, min(10, int(saved.get('weight', defaults['weight']))))
+            except (TypeError, ValueError):
+                pass
+    if isinstance(stored.get('enabled'), bool):
+        config['enabled'] = stored['enabled']
+    reminder_time = str(stored.get('reminder_time') or config['reminder_time'])
+    if re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d', reminder_time):
+        config['reminder_time'] = reminder_time
+    return config
+
+
+def _daily_rating_bool(value: Any, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ('1', 'true', 'yes', 'on'):
+            return True
+        if low in ('0', 'false', 'no', 'off'):
+            return False
+    return default
+
+
+def _daily_rating_validate_config(data: dict[str, Any]) -> dict[str, Any]:
+    current = _daily_rating_config()
+    if 'enabled' in data:
+        if not isinstance(data['enabled'], bool):
+            raise HTTPException(400, 'Daily rating reminder enabled must be true or false.')
+        current['enabled'] = data['enabled']
+    if 'reminder_time' in data:
+        value = str(data.get('reminder_time') or '').strip()
+        if not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d', value):
+            raise HTTPException(400, 'Choose a valid reminder time in 24-hour HH:MM format.')
+        current['reminder_time'] = value
+    category_labels = data.get('category_labels', {})
+    if category_labels is not None and not isinstance(category_labels, dict):
+        raise HTTPException(400, 'Category names must be an object.')
+    for key in current['category_labels']:
+        if key not in (category_labels or {}):
+            continue
+        label = str(category_labels[key] or '').strip()
+        if not label or len(label) > 60:
+            raise HTTPException(400, f'{key} category name must contain 1–60 characters.')
+        current['category_labels'][key] = label
+    category_weights = data.get('category_weights', {})
+    if category_weights is not None and not isinstance(category_weights, dict):
+        raise HTTPException(400, 'Category intensity settings must be an object.')
+    for key in current['category_weights']:
+        if key not in (category_weights or {}):
+            continue
+        try:
+            value = int(category_weights[key])
+        except (TypeError, ValueError):
+            raise HTTPException(400, f'{key} intensity must be between 1 and 10.')
+        if not 1 <= value <= 10:
+            raise HTTPException(400, f'{key} intensity must be between 1 and 10.')
+        current['category_weights'][key] = value
+    criteria = data.get('criteria', {})
+    if criteria is not None and not isinstance(criteria, dict):
+        raise HTTPException(400, 'Criterion settings must be an object.')
+    for key, saved in (criteria or {}).items():
+        if key not in current['criteria'] or not isinstance(saved, dict):
+            raise HTTPException(400, f'Unknown daily rating criterion: {key}.')
+        target = current['criteria'][key]
+        if 'label' in saved:
+            label = str(saved.get('label') or '').strip()
+            if not label or len(label) > 60:
+                raise HTTPException(400, f'{key} label must contain 1–60 characters.')
+            target['label'] = label
+        if 'enabled' in saved:
+            if not isinstance(saved['enabled'], bool):
+                raise HTTPException(400, f'{key} enabled must be true or false.')
+            target['enabled'] = saved['enabled']
+        if 'weight' in saved:
+            try:
+                weight = int(saved['weight'])
+            except (TypeError, ValueError):
+                raise HTTPException(400, f'{key} intensity must be between 1 and 10.')
+            if not 1 <= weight <= 10:
+                raise HTTPException(400, f'{key} intensity must be between 1 and 10.')
+            target['weight'] = weight
+    return current
+
+
+def _daily_rating_automatic(day_key: str) -> dict[str, Any]:
+    # Read routine and outside-meal evidence directly from their existing app records.
+    automatic: dict[str, Any] = {'routines': {}, 'outside_meal': {'found': False, 'done': False, 'status': 'not_logged', 'name': ''}}
+    for criterion, patterns in DAILY_RATING_ROUTINE_MATCHERS.items():
+        clauses = ' OR '.join('lower(name) LIKE ?' for _ in patterns)
+        matches = rows(f'SELECT id,name,next_due FROM routines WHERE {clauses} ORDER BY name COLLATE NOCASE,id', patterns)
+        details = []
+        for routine in matches:
+            logged = one('SELECT 1 AS yes FROM routine_logs WHERE routine_id=? AND completed_at=? LIMIT 1', (routine['id'], day_key)) is not None
+            treadmill_logged = False
+            if criterion == 'treadmill':
+                treadmill_logged = one('SELECT 1 AS yes FROM treadmill WHERE date=? LIMIT 1', (day_key,)) is not None
+            # A late routine may have been rolled to tomorrow by its existing
+            # reminder workflow. Preserve today's rating obligation from that
+            # reminder log so the roll-forward feature cannot hide a missed task.
+            late_alerted = one("SELECT 1 AS yes FROM notification_log WHERE kind='routine-late' AND item_id=? AND reminder_date=? LIMIT 1", (routine['id'], day_key)) is not None
+            done = bool(logged or treadmill_logged)
+            due = bool(done or late_alerted or (routine.get('next_due') and str(routine['next_due'])[:10] <= day_key))
+            details.append({'id': int(routine['id']), 'name': str(routine['name']), 'due': due, 'done': done})
+        due_items = [item for item in details if item['due']]
+        done_count = sum(1 for item in due_items if item['done'])
+        found = bool(matches)
+        status = 'not_configured' if not found else 'not_due' if not due_items else 'completed' if done_count == len(due_items) else 'missed'
+        automatic['routines'][criterion] = {
+            'found': found, 'due': bool(due_items), 'done': bool(due_items) and done_count == len(due_items),
+            'status': status, 'name': ', '.join(item['name'] for item in details),
+            'routines': details, 'due_count': len(due_items), 'done_count': done_count,
+            'score': round((10 * done_count / len(due_items)), 1) if due_items else None,
+        }
+    meal = one('''SELECT r.name AS name,dm.status AS status FROM daily_meals dm
+                  JOIN recipes r ON r.id=dm.recipe_id
+                  WHERE dm.plan_date=? AND r.meal_source='outside' ORDER BY dm.id DESC LIMIT 1''', (day_key,))
+    if meal:
+        eaten = str(meal.get('status') or '').lower() == 'eaten'
+        automatic['outside_meal'] = {'found': True, 'done': eaten, 'status': 'eaten' if eaten else str(meal.get('status') or 'pending'), 'name': str(meal.get('name') or '')}
+    return automatic
+
+
+def _daily_rating_normalize_answers(raw: Any, existing: dict[str, Any] | None = None) -> dict[str, Any]:
+    answers = dict(existing or {})
+    if isinstance(raw, dict):
+        allowed = {'study_necessary', 'study_rating', 'prayer', 'healthy_eating', 'brush_teeth', 'prepare_food', 'movies_matches', 'gaming'}
+        for key in allowed:
+            if key in raw:
+                answers[key] = raw[key]
+    answers['study_necessary'] = _daily_rating_bool(answers.get('study_necessary'), True)
+    rating = answers.get('study_rating')
+    if rating in ('', None):
+        answers['study_rating'] = None
+    else:
+        try:
+            rating = int(rating)
+        except (TypeError, ValueError):
+            raise HTTPException(400, 'Study rating must be a whole number from 1 to 10.')
+        if not 1 <= rating <= 10:
+            raise HTTPException(400, 'Study rating must be a whole number from 1 to 10.')
+        answers['study_rating'] = rating
+    prayer = str(answers.get('prayer') or '').strip().lower()
+    if prayer not in ('', 'yes', 'no', 'little'):
+        raise HTTPException(400, 'Prayer must be Yes, No or A little.')
+    answers['prayer'] = prayer or None
+    healthy_eating = str(answers.get('healthy_eating') or '').strip().lower()
+    if healthy_eating not in ('', 'yes', 'no'):
+        raise HTTPException(400, 'Healthy eating must be Yes or No.')
+    answers['healthy_eating'] = healthy_eating or None
+    brush = str(answers.get('brush_teeth') or '').strip().lower()
+    if brush not in ('', 'yes', 'no'):
+        raise HTTPException(400, 'Brush teeth must be Yes or No.')
+    answers['brush_teeth'] = brush or None
+    for key in ('prepare_food', 'movies_matches', 'gaming'):
+        answers[key] = _daily_rating_bool(answers.get(key), False)
+    return answers
+
+
+def _daily_rating_calculate(day_key: str, answers: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+    automatic = _daily_rating_automatic(day_key)
+    criteria = config['criteria']
+    categories: dict[str, Any] = {}
+    states: dict[str, Any] = {}
+    missing: list[str] = []
+
+    def active(key: str) -> bool:
+        return bool(criteria.get(key, {}).get('enabled', True))
+    def weight(key: str) -> int:
+        return int(criteria.get(key, {}).get('weight', 1))
+    def weighted_average(items: list[tuple[float, int]]) -> float | None:
+        total = sum(w for _, w in items)
+        return round(sum(value * w for value, w in items) / total, 2) if total else None
+
+    responsibility_items: list[tuple[float, int]] = []
+    if active('study'):
+        if not answers.get('study_necessary', True):
+            states['study'] = {'status': 'excluded', 'score': None, 'reason': 'Study was not necessary today'}
+        elif answers.get('study_rating') is None:
+            states['study'] = {'status': 'awaiting', 'score': None}
+            missing.append('Study rating')
+        else:
+            value = float(answers['study_rating'])
+            responsibility_items.append((value, weight('study')))
+            states['study'] = {'status': 'rated', 'score': value}
+    if active('prayer'):
+        prayer_scores = {'yes': 10.0, 'little': 5.0, 'no': 0.0}
+        prayer = answers.get('prayer')
+        if prayer not in prayer_scores:
+            states['prayer'] = {'status': 'awaiting', 'score': None}
+            missing.append('Prayer')
+        else:
+            value = prayer_scores[prayer]
+            responsibility_items.append((value, weight('prayer')))
+            states['prayer'] = {'status': prayer, 'score': value}
+    if active('healthy_eating'):
+        healthy = answers.get('healthy_eating')
+        if healthy not in ('yes', 'no'):
+            states['healthy_eating'] = {'status': 'awaiting', 'score': None}
+            missing.append('Healthy eating')
+        else:
+            value = 10.0 if healthy == 'yes' else 0.0
+            responsibility_items.append((value, weight('healthy_eating')))
+            states['healthy_eating'] = {'status': healthy, 'score': value}
+    responsibility = weighted_average(responsibility_items)
+    categories['responsibility'] = {'label': config['category_labels']['responsibility'], 'score': responsibility, 'weight': config['category_weights']['responsibility'], 'items': [key for key in ('study', 'prayer', 'healthy_eating') if key in states]}
+
+    care_items: list[tuple[float, int]] = []
+    if active('brush_teeth'):
+        brush = answers.get('brush_teeth')
+        if brush not in ('yes', 'no'):
+            states['brush_teeth'] = {'status': 'awaiting', 'score': None}
+            missing.append('Brushing teeth')
+        else:
+            value = 10.0 if brush == 'yes' else 0.0
+            care_items.append((value, weight('brush_teeth')))
+            states['brush_teeth'] = {'status': brush, 'score': value}
+    for key in ('shower', 'nails', 'treadmill'):
+        auto = automatic['routines'][key]
+        if not active(key):
+            states[key] = {'status': 'disabled', 'score': None, **auto}
+        elif not auto['found']:
+            states[key] = {'status': 'not_configured', 'score': None, **auto}
+        elif not auto['due']:
+            states[key] = {'status': 'not_due', 'score': None, **auto}
+        else:
+            value = float(auto['score'] if auto['score'] is not None else 0)
+            care_items.append((value, weight(key)))
+            states[key] = {'status': auto['status'], 'score': value, **auto}
+    care_base = weighted_average(care_items)
+    if care_base is None and active('brush_teeth'):
+        care_base = None
+    care_bonus = weight('prepare_food') * 0.15 if active('prepare_food') and answers.get('prepare_food') else 0.0
+    if active('prepare_food'):
+        states['prepare_food'] = {'status': 'bonus' if answers.get('prepare_food') else 'optional', 'score': None, 'bonus': round(care_bonus, 2)}
+    care_score = round(min(10.0, care_base + care_bonus), 2) if care_base is not None else None
+    categories['selfcare'] = {'label': config['category_labels']['selfcare'], 'score': care_score, 'weight': config['category_weights']['selfcare'], 'bonus': round(care_bonus, 2), 'items': [key for key in ('brush_teeth', 'shower', 'nails', 'treadmill', 'prepare_food') if key in states]}
+
+    joy_enabled = [key for key in ('outside_meal', 'movies_matches', 'gaming') if active(key)]
+    joy_bonus = 0.0
+    if active('outside_meal'):
+        outside = automatic['outside_meal']
+        joy_states = {'found': outside['found'], 'done': outside['done'], 'status': outside['status'], 'name': outside['name']}
+        states['outside_meal'] = {'status': 'bonus' if outside['done'] else ('pending' if outside['found'] else 'not_logged'), 'score': None, **joy_states}
+        if outside['done']:
+            joy_bonus += weight('outside_meal') * 0.35
+    for key in ('movies_matches', 'gaming'):
+        if active(key):
+            done = bool(answers.get(key))
+            states[key] = {'status': 'bonus' if done else 'optional', 'score': None}
+            if done:
+                joy_bonus += weight(key) * 0.35
+    happiness_score = round(min(10.0, 5.0 + joy_bonus), 2) if joy_enabled else None
+    categories['happiness'] = {'label': config['category_labels']['happiness'], 'score': happiness_score, 'weight': config['category_weights']['happiness'], 'bonus': round(joy_bonus, 2), 'items': joy_enabled}
+
+    weighted_categories = [(float(info['score']), int(info['weight'])) for info in categories.values() if info['score'] is not None and int(info['weight']) > 0]
+    overall = weighted_average(weighted_categories)
+    return {
+        'score': round(overall, 1) if overall is not None else None,
+        'categories': categories,
+        'criteria': states,
+        'automatic': automatic,
+        'complete': not missing,
+        'missing': missing,
+    }
+
+
+def _daily_rating_date(raw: Any = None) -> str:
+    value = str(raw or date.today().isoformat())
+    try:
+        parsed = date.fromisoformat(value)
+    except (TypeError, ValueError):
+        raise HTTPException(400, 'Choose a valid daily rating date.')
+    if parsed > date.today():
+        raise HTTPException(400, 'Daily ratings can only be filled for today or a past date.')
+    return parsed.isoformat()
+
+
+def _daily_rating_record(day_key: str) -> dict[str, Any] | None:
+    record = one('SELECT * FROM daily_ratings WHERE rating_date=?', (day_key,))
+    if not record:
+        return None
+    try:
+        record['answers'] = json.loads(record.pop('answers_json') or '{}')
+    except (TypeError, ValueError):
+        record['answers'] = {}
+    try:
+        record['saved_categories'] = json.loads(record.pop('categories_json') or '{}')
+    except (TypeError, ValueError):
+        record['saved_categories'] = {}
+    return record
+
+
+def _daily_rating_history(limit: int = 14) -> list[dict[str, Any]]:
+    history = rows('SELECT rating_date,score,status,categories_json,updated_at FROM daily_ratings ORDER BY rating_date DESC LIMIT ?', (limit,))
+    for item in history:
+        try:
+            item['categories'] = json.loads(item.pop('categories_json') or '{}')
+        except (TypeError, ValueError):
+            item['categories'] = {}
+    return history
+
+
+def _daily_rating_response(day_key: str) -> dict[str, Any]:
+    config = _daily_rating_config()
+    record = _daily_rating_record(day_key)
+    answers = _daily_rating_normalize_answers(record.get('answers') if record else {})
+    computed = _daily_rating_calculate(day_key, answers, config)
+    status = str(record.get('status') or 'draft') if record else 'draft'
+    if status == 'complete' and record:
+        computed['score'] = round(float(record['score']), 1) if record.get('score') is not None else computed['score']
+        if record.get('saved_categories'):
+            computed['categories'] = record['saved_categories']
+    return {
+        'date': day_key, 'config': config, 'answers': answers,
+        'score': computed['score'], 'categories': computed['categories'],
+        'criteria': computed['criteria'], 'automatic': computed['automatic'],
+        'complete': computed['complete'], 'missing': computed['missing'],
+        'status': status, 'completed_at': record.get('completed_at') if record else None,
+        'history': _daily_rating_history(),
+    }
+
+
+@app.get('/api/daily-rating/settings')
+def read_daily_rating_settings():
+    return _daily_rating_config()
+
+
+@app.post('/api/daily-rating/settings')
+def save_daily_rating_settings(payload: Payload):
+    config = _daily_rating_validate_config(payload.data)
+    _telegram_setting_set('daily_rating_preferences', json.dumps(config, ensure_ascii=False, separators=(',', ':')))
+    return config
+
+
+@app.get('/api/daily-rating')
+def read_daily_rating(day: str | None = None):
+    return _daily_rating_response(_daily_rating_date(day))
+
+
+@app.post('/api/daily-rating')
+def save_daily_rating(payload: Payload):
+    data = payload.data
+    day_key = _daily_rating_date(data.get('date'))
+    record = _daily_rating_record(day_key)
+    answers = _daily_rating_normalize_answers(data.get('answers'), record.get('answers') if record else None)
+    config = _daily_rating_config()
+    calculated = _daily_rating_calculate(day_key, answers, config)
+    status = 'complete' if calculated['complete'] else 'draft'
+    now = datetime.now().isoformat(timespec='seconds')
+    completed_at = now if status == 'complete' else None
+    with connect() as c:
+        c.execute('''INSERT INTO daily_ratings(rating_date,answers_json,score,categories_json,status,completed_at,updated_at)
+                     VALUES(?,?,?,?,?,?,?) ON CONFLICT(rating_date) DO UPDATE SET
+                     answers_json=excluded.answers_json,score=excluded.score,categories_json=excluded.categories_json,
+                     status=excluded.status,completed_at=excluded.completed_at,updated_at=excluded.updated_at''',
+                  (day_key, json.dumps(answers, ensure_ascii=False, separators=(',', ':')),
+                   calculated['score'], json.dumps(calculated['categories'], separators=(',', ':')),
+                   status, completed_at, now))
+    if status == 'complete' and callable(getattr(mikasa_persona, 'daily_rating_mood', None)):
+        mood = str(mikasa_persona.daily_rating_mood(float(calculated['score'] or 0)))
+        _telegram_setting_set('mikasa_mood', mood)
+        _telegram_setting_set('mikasa_mood_updated_at', now)
+    result = _daily_rating_response(day_key)
+    result['status'] = status
+    result['saved'] = True
+    return result
+
 
 
 # Mikasa Telegram profile-photo gallery --------------------------------------
@@ -1668,7 +2099,7 @@ def export_mikasa_coverage_report():
     ])
     return PlainTextResponse(
         '\n'.join(lines).rstrip() + '\n',
-        headers={'Content-Disposition': 'attachment; filename="mikasa-message-coverage-v1.5.24.txt"'},
+        headers={'Content-Disposition': 'attachment; filename="mikasa-message-coverage-v1.5.25.txt"'},
     )
 
 
@@ -4750,6 +5181,7 @@ async def reminder_loop():
                 # Meal messages follow the user's local Home Assistant timezone (TZ in run.sh).
                 # 14:00 announces the plate; 22:00 asks whether it was eaten.
                 today_meal = one("SELECT dm.id,dm.plan_date,dm.status,dm.suggestion_notified_date,dm.checkin_notified_date, r.name AS recipe_name,r.calories_kcal FROM daily_meals dm JOIN recipes r ON r.id=dm.recipe_id WHERE dm.plan_date=? LIMIT 1", (today.isoformat(),))
+                meal_checkin_message = None
                 if today_meal and today_meal['status'] == 'pending':
                     kcal = f"\n{float(today_meal['calories_kcal']):g} kcal per plate" if today_meal.get('calories_kcal') is not None else ''
                     # Do not send a stale 14:00 announcement after 22:00 if the app was offline all afternoon.
@@ -4759,10 +5191,37 @@ async def reminder_loop():
                         with connect() as c:
                             c.execute("UPDATE daily_meals SET suggestion_notified_date=? WHERE id=? AND status='pending'", (today.isoformat(), int(today_meal['id'])))
                     if now.time() >= time(22, 0) and today_meal.get('checkin_notified_date') != today.isoformat():
-                        message = (mikasa_persona.meal_checkin(today_meal['recipe_name'], kcal))
-                        await _send_telegram_text(client, message, context='notification')
+                        meal_checkin_message = mikasa_persona.meal_checkin(today_meal['recipe_name'], kcal)
+                rating_reminder_text = None
+                rating_settings = _daily_rating_config()
+                if rating_settings.get('enabled', True):
+                    try:
+                        rating_time = datetime.strptime(rating_settings.get('reminder_time', '22:00'), '%H:%M').time()
+                    except (TypeError, ValueError):
+                        rating_time = time(22, 0)
+                    rating_done = one("SELECT 1 AS yes FROM daily_ratings WHERE rating_date=? AND status='complete' LIMIT 1", (today.isoformat(),))
+                    rating_notice = one("SELECT 1 AS yes FROM notification_log WHERE kind='daily-rating' AND item_id=1 AND reminder_date=?", (today.isoformat(),))
+                    if now.time() >= rating_time and not rating_done and not rating_notice:
+                        rating_reminder_text = mikasa_persona.daily_rating_reminder()
+                # Send the two 22:00 check-ins as one message when both are due.
+                # Record notifications only after Telegram accepts the message,
+                # allowing the normal retry loop to recover from send failures.
+                if meal_checkin_message and rating_reminder_text:
+                    await _send_telegram_text(client, meal_checkin_message + "\n\n" + rating_reminder_text, context='notification')
+                    if today_meal:
                         with connect() as c:
                             c.execute("UPDATE daily_meals SET checkin_notified_date=? WHERE id=? AND status='pending'", (today.isoformat(), int(today_meal['id'])))
+                    with connect() as c:
+                        c.execute("INSERT OR IGNORE INTO notification_log(kind,item_id,reminder_date) VALUES('daily-rating',1,?)", (today.isoformat(),))
+                elif meal_checkin_message:
+                    await _send_telegram_text(client, meal_checkin_message, context='notification')
+                    if today_meal:
+                        with connect() as c:
+                            c.execute("UPDATE daily_meals SET checkin_notified_date=? WHERE id=? AND status='pending'", (today.isoformat(), int(today_meal['id'])))
+                elif rating_reminder_text:
+                    await _send_telegram_text(client, rating_reminder_text, context='notification')
+                    with connect() as c:
+                        c.execute("INSERT OR IGNORE INTO notification_log(kind,item_id,reminder_date) VALUES('daily-rating',1,?)", (today.isoformat(),))
                 reminders.extend(build_routine_reminders(now))
                 for kind, item_id, reminder_date, message in reminders:
                     already_sent = one('SELECT id FROM notification_log WHERE kind=? AND item_id=? AND reminder_date=?', (kind, item_id, reminder_date))
@@ -6893,6 +7352,7 @@ def _mikasa_app_status_context() -> dict[str, Any]:
         'home_plates_ready': int(home.get('plates') or 0),
         'today_agenda_date': today,
         'agenda_items': agenda_items,
+        'daily_rating': _mikasa_daily_rating_summary(today),
         'period_comparison': _mikasa_period_comparison_context(),
         'mood': str(_telegram_setting_get('mikasa_mood', 'affectionate') or 'affectionate'),
         'record_counts': {
@@ -7072,6 +7532,7 @@ def _mikasa_daily_review_context(day: date | None = None,
         'meal_status': str(meal.get('status') or '') if meal else '',
         'meal_name': str(meal.get('recipe_name') or '') if meal else '',
         'weigh_in_kg': round(float(weight.get('kg')), 2) if weight and weight.get('kg') is not None else None,
+        'daily_rating': _mikasa_daily_rating_summary(day_key),
     }
 
 
@@ -7146,6 +7607,36 @@ def _mikasa_weight_progress_reply(raw: str) -> str | None:
     return f"{opening}\n\n• Latest: {current}\n• {comparison}{overall}\n\n{closing}"
 
 
+
+def _mikasa_daily_rating_summary(day_key: str | None = None) -> dict[str, Any]:
+    key = day_key or date.today().isoformat()
+    record = _daily_rating_record(key)
+    automatic = _daily_rating_automatic(key)
+    if not record:
+        return {'date': key, 'status': 'not_started', 'score': None, 'categories': {},
+                'answers': {}, 'automatic': automatic}
+    return {
+        'date': key, 'status': str(record.get('status') or 'draft'),
+        'score': round(float(record['score']), 1) if record.get('score') is not None else None,
+        'categories': record.get('saved_categories') or {},
+        'answers': record.get('answers') or {}, 'automatic': automatic,
+    }
+
+
+def _mikasa_daily_rating_reply(raw: str) -> str | None:
+    low = _normalize_telegram_command_text(raw)
+    aliases = {
+        'daily rating', 'my daily rating', 'show my daily rating', 'show daily rating',
+        'my rating today', 'today rating', 'what is my score today', 'what was my score today',
+        'how was my daily rating', 'review my rating', 'daily score', 'my daily score',
+    }
+    if low not in aliases and not re.search(r'\b(daily rating|daily score|rating score)\b', low):
+        return None
+    data = _mikasa_daily_rating_summary()
+    if data.get('status') != 'complete':
+        return mikasa_persona.daily_rating_reply(data)
+    return mikasa_persona.daily_rating_reply(data)
+
 def _telegram_social_reply(raw: str) -> str | None:
     """Route English social messages and app-aware questions."""
     normalized = mikasa_persona.normalize_english_command(raw)
@@ -7160,6 +7651,9 @@ def _telegram_social_reply(raw: str) -> str | None:
     weight_reply = _mikasa_weight_progress_reply(raw)
     if weight_reply is not None:
         return weight_reply
+    rating_reply = _mikasa_daily_rating_reply(raw)
+    if rating_reply is not None:
+        return rating_reply
     if low in {'how do you work', 'how do you function'}:
         return ('I am Mikasa, the local assistant inside XROB. I use supported commands and saved XROB records, '
                 'then perform actions through validated app handlers. I do not use cloud AI or Ollama. '
