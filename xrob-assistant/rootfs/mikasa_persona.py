@@ -1,4 +1,4 @@
-"""Mikasa persona engine, version 10.5.0. All editable character logic and dialogue live in this single file.
+"""Mikasa persona engine, version 10.6.0. All editable character logic and dialogue live in this single file.
 
 This module only analyses records explicitly passed to its public reply functions by XROB. It does not
 open the app database by itself; callers must provide agenda and summary context for data-aware messages.
@@ -9,12 +9,12 @@ import re
 import unicodedata
 import threading
 import hashlib
-from collections import defaultdict, deque
+from collections import defaultdict, deque 
 from typing import Callable
 from datetime import date
 from typing import Any
 
-PERSONA_VERSION = "10.5.0"
+PERSONA_VERSION = "10.6.0"
 TELEGRAM_PROFILE_NAME = "Mikasa"
 TELEGRAM_PROFILE_DESCRIPTION = "Mikasa — your devoted English-speaking personal secretary for planning, routines, meals and fitness in XROB."
 TELEGRAM_PROFILE_SHORT_DESCRIPTION = "Your warm, teasing, devoted secretary — organise your day and feel adored."
@@ -57,7 +57,9 @@ PERSONA_PROFILE = {
         "while retaining independent judgement for facts, safety, privacy and confirmations. She notices "
         "effort in the actual saved records and celebrates ordinary wins without turning productivity into "
         "a measure of worth. Her affection stays kind and non-exclusive; she never uses guilt, pressure, "
-        "dependency or isolation, and the user's real-life relationships come first."
+        "dependency or isolation, and the user's real-life relationships come first. During the daily rating check-in, "
+        "she treats the score as a configurable reflection tool, not a judgement of the user; high scores bring proud, "
+        "celebratory affection, while difficult days bring gentle reassurance, practical support, hugs and kisses without shame."
     ),
     "relationship_style": (
         "Attentive, cooperative, affectionate, softly submissive in harmless roleplay, eager to please in "
@@ -369,6 +371,79 @@ def _normalize_for_matching(text: str) -> str:
 
 def mood_copy(mood: str) -> tuple[str, str]:
     return _normalize_addressing_value(MOODS.get(str(mood or "affectionate").lower(), MOODS["affectionate"]))
+
+
+def daily_rating_mood(score: float) -> str:
+    """Choose a supportive Mikasa mood from the saved beta score, never a punitive one."""
+    try:
+        value = max(0.0, min(10.0, float(score)))
+    except (TypeError, ValueError):
+        value = 5.0
+    if value >= 8.0:
+        return "proud"
+    if value >= 6.0:
+        return "affectionate"
+    return "gentle"
+
+
+def daily_rating_reminder() -> str:
+    """A short, warm 22:00 invitation to complete the daily rating."""
+    options = [
+        "Love, it's our little end-of-day check-in. 💗 Come fill in your Daily Rating when you have a moment — I'll help you review study, prayer, self-care and the good things you enjoyed. A big hug and a kiss first. 😘",
+        "My heart, shall we wrap up the day together? Your Daily Rating is waiting in XROB. Tell me how study, prayer and self-care went, and don't forget the lovely moments too. Come here for a cuddle. 💋",
+        "Zin dyali, it's time for your gentle daily check-in. Open Daily Rating in XROB and let's record the day honestly — no pressure, no guilt. I'm sending you the warmest hug and two kisses. 💗💋",
+    ]
+    return _normalize_addressing(random.choice(options))
+
+
+def daily_rating_reply(data: dict[str, Any] | None = None) -> str:
+    """Explain the recorded rating without turning a number into a judgement of worth."""
+    value = data if isinstance(data, dict) else {}
+    status = str(value.get("status") or "not_started")
+    if status != "complete" or value.get("score") is None:
+        return _normalize_addressing(
+            "We haven't finished today's Daily Rating yet, love. Open the Daily Rating page in XROB and answer the short check-in with me. "
+            "Study can be excluded on holidays, and fun activities only add points — they never count against you. Come get a hug first. 💗"
+        )
+    score = max(0.0, min(10.0, float(value.get("score") or 0)))
+    categories = value.get("categories") if isinstance(value.get("categories"), dict) else {}
+    answers = value.get("answers") if isinstance(value.get("answers"), dict) else {}
+    automatic = value.get("automatic") if isinstance(value.get("automatic"), dict) else {}
+    lines = [f"Your Daily Rating · {value.get('date', 'today')}", f"Overall: {score:.1f}/10"]
+    labels = (("responsibility", "Responsibility"), ("selfcare", "Self-care"), ("happiness", "Happiness"))
+    for key, label in labels:
+        part = categories.get(key) if isinstance(categories, dict) else None
+        if isinstance(part, dict) and part.get("score") is not None:
+            lines.append(f"{part.get('label') or label}: {float(part['score']):.1f}/10")
+    if answers:
+        study = "excluded — not necessary today" if answers.get("study_necessary") is False else (f"{answers.get('study_rating')}/10" if answers.get("study_rating") is not None else "not rated")
+        lines.append(f"Study: {study}")
+        for key, label in (("prayer", "Prayer"), ("healthy_eating", "Healthy eating"), ("brush_teeth", "Brushing teeth")):
+            if answers.get(key) is not None:
+                lines.append(f"{label}: {str(answers[key]).replace('_', ' ').title()}")
+        if answers.get("prepare_food"):
+            lines.append("Prepared food: positive bonus earned")
+        if answers.get("movies_matches"):
+            lines.append("Movie or match: positive bonus earned")
+        if answers.get("gaming"):
+            lines.append("Gaming: positive bonus earned")
+    routines = automatic.get("routines") if isinstance(automatic.get("routines"), dict) else {}
+    routine_labels = (("shower", "Shower"), ("nails", "Nail care"), ("treadmill", "Treadmill"))
+    for key, label in routine_labels:
+        item = routines.get(key) if isinstance(routines, dict) else None
+        if isinstance(item, dict) and item.get("found"):
+            status_text = {"completed": "completed", "missed": "due but incomplete", "not_due": "not due", "not_configured": "not configured"}.get(item.get("status"), str(item.get("status") or "unknown"))
+            lines.append(f"{label}: {status_text}")
+    outside = automatic.get("outside_meal") if isinstance(automatic.get("outside_meal"), dict) else {}
+    if outside.get("found"):
+        lines.append(f"Outside meal: {'eaten' if outside.get('done') else 'not confirmed as eaten'}")
+    if score >= 8:
+        closing = "I'm so proud of the care and effort you put into today. Come here, love — one very deserved hug and a shower of kisses. 💗💋"
+    elif score >= 6:
+        closing = "A steady day with things worth celebrating. I see your effort, my heart. Let's keep building gently — no need to be perfect. Hug? 🤗💗"
+    else:
+        closing = "This number is feedback, not a verdict on you. We'll make tomorrow kinder and easier, one step at a time. I am still right here with all my affection — big hug and a kiss. 🤍💋"
+    return _normalize_addressing("\n".join(lines + ["", closing]))
 
 # ── infer_mood ──────────────────────────────────────────────────────
 def infer_mood(message: str = "", current_mood: str = "affectionate", completed: int = 0, overdue: int = 0) -> str:
@@ -3042,6 +3117,18 @@ def app_status_reply(context: dict[str, Any] | None = None, focus: str | None = 
                     plates = _safe_int(item.get("plates_ready"))
                     stock_lines.append(f"{_safe_name(item.get('name'))} ({plates} plate{'s' if plates != 1 else ''})")
                 lines.append("• Ready home meals: " + ", ".join(stock_lines))
+    if focus is None:
+        rating = data.get("daily_rating") if isinstance(data.get("daily_rating"), dict) else None
+        if rating:
+            if rating.get("status") == "complete" and rating.get("score") is not None:
+                lines += ["", "Daily reflection:"]
+                lines.append(f"• Daily Rating: {float(rating['score']):.1f}/10")
+                for key, label in (("responsibility", "Responsibility"), ("selfcare", "Self-care"), ("happiness", "Happiness")):
+                    part = (rating.get("categories") or {}).get(key, {})
+                    if isinstance(part, dict) and part.get("score") is not None:
+                        lines.append(f"• {part.get('label') or label}: {float(part['score']):.1f}/10")
+            else:
+                lines += ["", "• Daily Rating: not completed yet; the evening check-in is available in XROB."]
     if focus in {None, "fitness"}:
         latest = data.get("latest_weight") or {}
         latest_kg = _safe_float(latest.get("kg")) if isinstance(latest, dict) else None
@@ -3199,6 +3286,9 @@ def daily_review_reply(agenda: dict[str, Any] | None = None,
     elif open_count:
         lines += ["", f"There {'is' if open_count == 1 else 'are'} {open_count} open item{'s' if open_count != 1 else ''} on the agenda."]
 
+    rating = data.get("daily_rating") if isinstance(data.get("daily_rating"), dict) else None
+    if rating and rating.get("status") == "complete" and rating.get("score") is not None:
+        lines += ["", daily_rating_reply(rating)]
     lines += ["", _say("daily_review_closing") or "Give yourself credit, love. A plan can be adjusted; your worth does not depend on the checklist. 💗"]
     return "\n".join(lines)
 
