@@ -9,7 +9,7 @@ import re
 import unicodedata
 import threading
 import hashlib
-from collections import defaultdict, deque 
+from collections import defaultdict, deque
 from typing import Callable
 from datetime import date
 from typing import Any
