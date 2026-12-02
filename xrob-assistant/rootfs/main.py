@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '1.5.25'
+APP_VERSION = '1.5.26'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -50,6 +50,47 @@ _MIKASA_REQUIRED_API = (
 )
 
 
+def _install_daily_rating_compatibility(module):
+    """Add safe defaults when an older saved persona predates Daily Rating hooks."""
+    if not callable(getattr(module, 'daily_rating_mood', None)):
+        def daily_rating_mood(score: float) -> str:
+            try:
+                value = max(0.0, min(10.0, float(score)))
+            except (TypeError, ValueError):
+                value = 5.0
+            if value >= 8.0:
+                return 'proud'
+            if value >= 6.0:
+                return 'affectionate'
+            return 'gentle'
+        module.daily_rating_mood = daily_rating_mood
+
+    if not callable(getattr(module, 'daily_rating_reminder', None)):
+        def daily_rating_reminder() -> str:
+            return (
+                "Love, it's time for your Daily Rating check-in. Open the Daily Rating page in XROB "
+                "and let's review your day gently — no pressure, no guilt. Sending you a warm hug and a kiss. 💗💋"
+            )
+        module.daily_rating_reminder = daily_rating_reminder
+
+    if not callable(getattr(module, 'daily_rating_reply', None)):
+        def daily_rating_reply(data: dict[str, Any] | None = None) -> str:
+            value = data if isinstance(data, dict) else {}
+            score = value.get('score')
+            if value.get('status') != 'complete' or score is None:
+                return (
+                    "We haven't finished today's Daily Rating yet, love. Open the page in XROB when you're ready. "
+                    "Study can be excluded when it wasn't necessary, and fun activities never count against you. 💗"
+                )
+            try:
+                score_text = f"{max(0.0, min(10.0, float(score))):.1f}/10"
+            except (TypeError, ValueError):
+                score_text = 'recorded'
+            day = str(value.get('date') or 'today')
+            return f"Your Daily Rating for {day} is {score_text}, love. I'm proud of the effort you put into today. 💗"
+        module.daily_rating_reply = daily_rating_reply
+
+
 def _load_persona_file(path: Path, module_name: str):
     """Load and validate a persona by absolute file path, not sys.path lookup."""
     path = Path(path).resolve()
@@ -60,6 +101,9 @@ def _load_persona_file(path: Path, module_name: str):
         raise ImportError(f'could not create a Python loader for Mikasa voice file: {path}')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    # Daily Rating was added after some users had already saved a persona override
+    # in /config. Preserve that persona instead of aborting add-on startup.
+    _install_daily_rating_compatibility(module)
     missing = [name for name in _MIKASA_REQUIRED_API if not hasattr(module, name)]
     if missing:
         raise ImportError('incomplete Mikasa persona file; missing required functions: ' + ', '.join(missing))
@@ -659,7 +703,7 @@ async def add_security_and_cache_headers(request, call_next):
     response.headers.setdefault('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
     response.headers.setdefault(
         'Content-Security-Policy',
-        "default-src 'self'; script-src 'self' 'sha256-Lfk19/fBay5teID6UyHQ2qvMayFbHCKO0Z75iy5SDow='; "
+        "default-src 'self'; script-src 'self' 'sha256-b+0E8BjKjP/pXBZqkQsb5EE0xsa9x3MwTDa1oiyxMQw='; "
         "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
         "object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
     )
@@ -2099,7 +2143,7 @@ def export_mikasa_coverage_report():
     ])
     return PlainTextResponse(
         '\n'.join(lines).rstrip() + '\n',
-        headers={'Content-Disposition': 'attachment; filename="mikasa-message-coverage-v1.5.25.txt"'},
+        headers={'Content-Disposition': 'attachment; filename="mikasa-message-coverage-v1.5.26.txt"'},
     )
 
 
