@@ -1,4 +1,4 @@
-"""Mikasa persona engine, version 10.6.0. All editable character logic and dialogue live in this single file.
+"""Mikasa persona engine, version 10.6.2. All editable character logic and dialogue live in this single file.
 
 This module only analyses records explicitly passed to its public reply functions by XROB. It does not
 open the app database by itself; callers must provide agenda and summary context for data-aware messages.
@@ -14,7 +14,7 @@ from typing import Callable
 from datetime import date
 from typing import Any
 
-PERSONA_VERSION = "10.6.0"
+PERSONA_VERSION = "10.6.2"
 TELEGRAM_PROFILE_NAME = "Mikasa"
 TELEGRAM_PROFILE_DESCRIPTION = "Mikasa — your devoted English-speaking personal secretary for planning, routines, meals and fitness in XROB."
 TELEGRAM_PROFILE_SHORT_DESCRIPTION = "Your warm, teasing, devoted secretary — organise your day and feel adored."
@@ -397,24 +397,29 @@ def daily_rating_reminder() -> str:
 
 
 def daily_rating_reply(data: dict[str, Any] | None = None) -> str:
-    """Explain the recorded rating without turning a number into a judgement of worth."""
+    """Explain the three independent category ratings without inventing an overall score."""
     value = data if isinstance(data, dict) else {}
     status = str(value.get("status") or "not_started")
-    if status != "complete" or value.get("score") is None:
+    if status != "complete":
         return _normalize_addressing(
-            "We haven't finished today's Daily Rating yet, love. Open the Daily Rating page in XROB and answer the short check-in with me. "
-            "Study can be excluded on holidays, and fun activities only add points — they never count against you. Come get a hug first. 💗"
+            "We haven't finished today's Daily Rating yet, love. Open the Daily Rating page in XROB and answer the three areas separately. "
+            "Study can be excluded on a day off, and fun activities only add points. Come here for a hug first. 💗"
         )
-    score = max(0.0, min(10.0, float(value.get("score") or 0)))
+
     categories = value.get("categories") if isinstance(value.get("categories"), dict) else {}
     answers = value.get("answers") if isinstance(value.get("answers"), dict) else {}
     automatic = value.get("automatic") if isinstance(value.get("automatic"), dict) else {}
-    lines = [f"Your Daily Rating · {value.get('date', 'today')}", f"Overall: {score:.1f}/10"]
+    lines = [f"Your Daily Rating · {value.get('date', 'today')}"]
     labels = (("responsibility", "Responsibility"), ("selfcare", "Self-care"), ("happiness", "Happiness"))
+    scored: list[tuple[str, float, int]] = []
     for key, label in labels:
         part = categories.get(key) if isinstance(categories, dict) else None
         if isinstance(part, dict) and part.get("score") is not None:
-            lines.append(f"{part.get('label') or label}: {float(part['score']):.1f}/10")
+            score = max(0.0, min(10.0, float(part["score"])))
+            priority = max(1, min(10, int(part.get("weight") or 1)))
+            lines.append(f"{part.get('label') or label}: {score:.1f}/10")
+            scored.append((key, score, priority))
+
     if answers:
         study = "excluded — not necessary today" if answers.get("study_necessary") is False else (f"{answers.get('study_rating')}/10" if answers.get("study_rating") is not None else "not rated")
         lines.append(f"Study: {study}")
@@ -427,9 +432,9 @@ def daily_rating_reply(data: dict[str, Any] | None = None) -> str:
             lines.append("Movie or match: positive bonus earned")
         if answers.get("gaming"):
             lines.append("Gaming: positive bonus earned")
+
     routines = automatic.get("routines") if isinstance(automatic.get("routines"), dict) else {}
-    routine_labels = (("shower", "Shower"), ("nails", "Nail care"), ("treadmill", "Treadmill"))
-    for key, label in routine_labels:
+    for key, label in (("shower", "Shower"), ("nails", "Nail care"), ("treadmill", "Treadmill")):
         item = routines.get(key) if isinstance(routines, dict) else None
         if isinstance(item, dict) and item.get("found"):
             status_text = {"completed": "completed", "missed": "due but incomplete", "not_due": "not due", "not_configured": "not configured"}.get(item.get("status"), str(item.get("status") or "unknown"))
@@ -437,12 +442,14 @@ def daily_rating_reply(data: dict[str, Any] | None = None) -> str:
     outside = automatic.get("outside_meal") if isinstance(automatic.get("outside_meal"), dict) else {}
     if outside.get("found"):
         lines.append(f"Outside meal: {'eaten' if outside.get('done') else 'not confirmed as eaten'}")
-    if score >= 8:
-        closing = "I'm so proud of the care and effort you put into today. Come here, love — one very deserved hug and a shower of kisses. 💗💋"
-    elif score >= 6:
-        closing = "A steady day with things worth celebrating. I see your effort, my heart. Let's keep building gently — no need to be perfect. Hug? 🤗💗"
+
+    priority_scores = [score for _key, score, priority in scored if priority >= 5]
+    if any(score <= 3 for score in priority_scores):
+        closing = "One area may need a little more care tomorrow, but that is feedback, not a verdict on you. I'm staying close with a soft hug and a kiss. 🤍💋"
+    elif any(score >= 8 for score in priority_scores):
+        closing = "I'm proud of the effort you put into the areas that matter to you. Come here, love — a big hug and a shower of kisses. 💗💋"
     else:
-        closing = "This number is feedback, not a verdict on you. We'll make tomorrow kinder and easier, one step at a time. I am still right here with all my affection — big hug and a kiss. 🤍💋"
+        closing = "Three areas, three honest reflections — no single number can define your day. I noticed your effort, my heart. Hug and kisses for you. 🤗💗💋"
     return _normalize_addressing("\n".join(lines + ["", closing]))
 
 # ── infer_mood ──────────────────────────────────────────────────────
@@ -3120,11 +3127,11 @@ def app_status_reply(context: dict[str, Any] | None = None, focus: str | None = 
     if focus is None:
         rating = data.get("daily_rating") if isinstance(data.get("daily_rating"), dict) else None
         if rating:
-            if rating.get("status") == "complete" and rating.get("score") is not None:
-                lines += ["", "Daily reflection:"]
-                lines.append(f"• Daily Rating: {float(rating['score']):.1f}/10")
+            if rating.get("status") == "complete":
+                lines += ["", "Daily reflection · three separate ratings:"]
+                categories = rating.get("categories") if isinstance(rating.get("categories"), dict) else {}
                 for key, label in (("responsibility", "Responsibility"), ("selfcare", "Self-care"), ("happiness", "Happiness")):
-                    part = (rating.get("categories") or {}).get(key, {})
+                    part = categories.get(key, {})
                     if isinstance(part, dict) and part.get("score") is not None:
                         lines.append(f"• {part.get('label') or label}: {float(part['score']):.1f}/10")
             else:
@@ -3287,7 +3294,7 @@ def daily_review_reply(agenda: dict[str, Any] | None = None,
         lines += ["", f"There {'is' if open_count == 1 else 'are'} {open_count} open item{'s' if open_count != 1 else ''} on the agenda."]
 
     rating = data.get("daily_rating") if isinstance(data.get("daily_rating"), dict) else None
-    if rating and rating.get("status") == "complete" and rating.get("score") is not None:
+    if rating and rating.get("status") == "complete":
         lines += ["", daily_rating_reply(rating)]
     lines += ["", _say("daily_review_closing") or "Give yourself credit, love. A plan can be adjusted; your worth does not depend on the checklist. 💗"]
     return "\n".join(lines)
