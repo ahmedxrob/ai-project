@@ -1,5 +1,5 @@
 from __future__ import annotations
-import asyncio, base64, json, os, sqlite3, re, math, random, importlib.util, hashlib, unicodedata, shutil, ipaddress
+import asyncio, json, os, sqlite3, re, math, random, importlib.util, hashlib, unicodedata, shutil, ipaddress
 from contextlib import asynccontextmanager, contextmanager
 import threading
 import time as clock
@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '1.5.21'
+APP_VERSION = '1.5.24'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -23,30 +23,6 @@ MIKASA_PHOTO_MAX_BYTES = 10 * 1024 * 1024
 WWW = Path(__file__).resolve().parent / 'www'
 
 
-def _frontend_inline_script_csp_sources() -> str:
-    """Return CSP SHA-256 sources for the self-contained frontend scripts.
-
-    The dashboard ships its CSS and JavaScript inside index.html. A strict
-    `script-src 'self'` policy blocks that inline JavaScript, leaving the page
-    rendered but permanently stuck on its initial Connecting state. Hashing
-    the exact bundled script keeps the policy strict without enabling
-    `unsafe-inline` for scripts.
-    """
-    try:
-        html = (WWW / 'index.html').read_text(encoding='utf-8')
-    except OSError:
-        return ''
-    blocks = re.findall(r'<script\b[^>]*>(.*?)</script\s*>', html, flags=re.IGNORECASE | re.DOTALL)
-    sources = []
-    for script in blocks:
-        if not script.strip():
-            continue
-        digest = hashlib.sha256(script.encode('utf-8')).digest()
-        sources.append("'sha256-" + base64.b64encode(digest).decode('ascii') + "'")
-    return ' '.join(sources)
-
-
-FRONTEND_SCRIPT_CSP_SOURCES = _frontend_inline_script_csp_sources()
 TOKEN = os.getenv('XROB_TELEGRAM_TOKEN', '').strip()
 ALLOWED_CHAT = os.getenv('XROB_TELEGRAM_CHAT_ID', '').strip()
 MIKASA_PERSONA_SOURCE = 'bundled file'
@@ -680,7 +656,7 @@ async def add_security_and_cache_headers(request, call_next):
     response.headers.setdefault('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
     response.headers.setdefault(
         'Content-Security-Policy',
-        f"default-src 'self'; script-src 'self' {FRONTEND_SCRIPT_CSP_SOURCES}; "
+        "default-src 'self'; script-src 'self' 'sha256-BenP24vSqryR2CkL37BrzvNxpwQyQbK1YKyAo2D0pNQ='; "
         "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
         "object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
     )
@@ -1692,7 +1668,7 @@ def export_mikasa_coverage_report():
     ])
     return PlainTextResponse(
         '\n'.join(lines).rstrip() + '\n',
-        headers={'Content-Disposition': 'attachment; filename="mikasa-message-coverage-v1.5.21.txt"'},
+        headers={'Content-Disposition': 'attachment; filename="mikasa-message-coverage-v1.5.24.txt"'},
     )
 
 
@@ -6925,18 +6901,23 @@ def _mikasa_app_status_context() -> dict[str, Any]:
         },
         'latest_workout': one('SELECT date,name,duration_min FROM workouts ORDER BY date DESC,id DESC LIMIT 1'),
         'latest_bill': one("SELECT name,amount_mad,due_date,status,paid_at FROM bills ORDER BY COALESCE(paid_at,due_date) DESC,id DESC LIMIT 1"),
+        'upcoming_events': rows('SELECT title,start_at FROM events WHERE start_at>=? ORDER BY start_at,id LIMIT 5',
+                                (datetime.now().isoformat(timespec='minutes'),)),
         'meal_stock': rows("SELECT name,meal_source,plates_ready,remind_when_empty FROM recipes WHERE is_active=1 ORDER BY meal_source,name COLLATE NOCASE LIMIT 25"),
         'shopping_open': int(one('SELECT COUNT(*) AS n FROM shopping_items WHERE checked=0')['n'] or 0),
     }
 
 
 def _mikasa_app_status_focus(raw: str) -> str | None:
+    """Map natural-language review requests to the relevant saved XROB domain."""
     low = _normalize_telegram_command_text(raw)
     focus_aliases = {
         'meals': {
             'how are my meals', 'meal stock', 'how much food do i have', 'what is for dinner',
             "what's for dinner", 'what am i eating today', 'what is my meal today',
             'show my meal plan', 'what is my next meal', 'whats my next meal',
+            'review my meals', 'analyse my meals', 'analyze my meals', 'review my eating history',
+            'how am i doing with food', 'how many outside meals did i have', 'meal review',
         },
         'open': {
             'what is left today', "what's left today", 'what do i have left', 'what needs my attention',
@@ -6946,17 +6927,60 @@ def _mikasa_app_status_focus(raw: str) -> str | None:
             'what did i finish today', 'what have i completed today', 'show todays progress',
             "what's done today", 'what did i get done', 'show completed today',
         },
-    }
-    focus_aliases['fitness'] = {
-        'fitness', 'my fitness', 'show me fitness', 'show my fitness', 'fitness status',
-        'fitness progress', 'show my fitness progress', 'how is my fitness',
-        'how is my workout progress', 'workout progress', 'my fitness records', 'show me fitness', 'fitness check',
+        'fitness': {
+            'fitness', 'my fitness', 'show me fitness', 'show my fitness', 'fitness status',
+            'fitness progress', 'show my fitness progress', 'how is my fitness',
+            'how is my workout progress', 'workout progress', 'my fitness records', 'fitness check',
+            'review my fitness', 'analyse my fitness', 'analyze my fitness', 'review my workouts',
+            'how is my gym progress', 'analyse my treadmill', 'analyze my treadmill',
+            'review my training', 'fitness review',
+        },
+        'tasks': {
+            'review my tasks', 'how are my tasks going', 'help me prioritize my tasks',
+            'help me prioritise my tasks', 'what is overdue', 'show my open tasks',
+        },
+        'bills': {
+            'review my bills', 'what bills are unpaid', 'how much do i owe', 'show my unpaid bills',
+            'show my bills', 'bill review',
+        },
+        'routines': {
+            'review my routines', 'review my habits', 'how consistent are my routines',
+            'what routines are due', 'routine review',
+        },
+        'events': {
+            'review my events', 'what events are coming up', 'what is on my calendar',
+            'show upcoming events', 'what do i have scheduled', 'event review',
+        },
     }
     for focus, aliases in focus_aliases.items():
         if low in aliases:
             return focus
-    return None
 
+    # Accept natural polite phrasing without requiring one exact template.
+    candidate = re.sub(
+        r'^(?:(?:please\s+)?(?:can|could|would) you\s+|i want you to\s+|please\s+)+',
+        '', low,
+    ).strip()
+    candidate = re.sub(r'\s+please$', '', candidate).strip()
+    for focus, aliases in focus_aliases.items():
+        if candidate in aliases:
+            return focus
+
+    # Light intent matching for requests such as "can you analyse my gym and treadmill history?"
+    review_verb = r'\b(?:review|analyse|analyze|summari[sz]e|check|look at)\b'
+    if re.search(review_verb, low):
+        domains = (
+            ('meals', r'\b(?:meal|meals|food|eating|diet)\b'),
+            ('fitness', r'\b(?:fitness|gym|workout|workouts|training|treadmill|weight)\b'),
+            ('tasks', r'\b(?:task|tasks|to-do|todo)\b'),
+            ('bills', r'\b(?:bill|bills|payment|payments|expense|expenses)\b'),
+            ('routines', r'\b(?:routine|routines|habit|habits)\b'),
+            ('events', r'\b(?:event|events|calendar|schedule)\b'),
+        )
+        for focus, pattern in domains:
+            if re.search(pattern, low):
+                return focus
+    return None
 
 def _is_mikasa_status_request(raw: str) -> bool:
     low = _normalize_telegram_command_text(raw)
@@ -6964,11 +6988,26 @@ def _is_mikasa_status_request(raw: str) -> bool:
         '/status', 'status', 'app status', 'xrob status', 'my progress', 'progress',
         'how am i doing', 'how am i doing today', 'give me my status',
         'show my progress', 'show me my progress', 'app overview', 'my app overview',
-        'how am i doing with everything', 'how are things going', 'give me an overview', 'my progress', 'show my progress', 'progress summary',
-        'show me my app status', 'how are my meals', 'meal stock', 'how much food do i have',
-        'my progress', 'progress summary', 'show my progress',
+        'how am i doing with everything', 'how are things going', 'give me an overview',
+        'progress summary', 'show me my app status', 'how are my meals',
+        'meal stock', 'how much food do i have', 'review my data',
+        'analyse my data', 'analyze my data', 'review all my data',
+        'review my progress', 'give me a full review', 'how am i doing overall',
+        'show me my overall progress', 'give me an overall review', 'my weekly review',
     }
-    return low in aliases
+    if low in aliases:
+        return True
+    candidate = re.sub(
+        r'^(?:(?:please\s+)?(?:can|could|would) you\s+|i want you to\s+|please\s+)+',
+        '', low,
+    ).strip()
+    candidate = re.sub(r'\s+please$', '', candidate).strip()
+    if candidate in aliases:
+        return True
+    return bool(re.fullmatch(
+        r'(?:review|analyse|analyze|summari[sz]e|compare) my (?:all )?(?:data|records|progress|activity|history)',
+        candidate,
+    ))
 
 
 def _is_mikasa_next_step_request(raw: str) -> bool:
@@ -6997,6 +7036,43 @@ def _mikasa_context_for_message(raw: str) -> dict[str, int]:
         'mood': mood_name, 'mood_label': mood_label, 'mood_message': mood_message,
     }
 
+
+
+def _mikasa_daily_review_context(day: date | None = None,
+                                 agenda: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Collect today's concrete planner, routine, meal and fitness evidence."""
+    day = day or date.today()
+    day_key = day.isoformat()
+    agenda = agenda if isinstance(agenda, dict) else build_today_agenda(day)
+    task_count = one("""SELECT COUNT(*) AS n FROM tasks
+                       WHERE lower(status)='done' AND substr(COALESCE(completed_at,''),1,10)=?""", (day_key,)) or {}
+    routine_count = one("""SELECT COUNT(*) AS n FROM routine_logs
+                          WHERE substr(COALESCE(completed_at,''),1,10)=?""", (day_key,)) or {}
+    gym = one("""SELECT COUNT(*) AS sessions, COALESCE(SUM(duration_min),0) AS minutes
+                FROM workouts WHERE date=?""", (day_key,)) or {}
+    treadmill = one("""SELECT COUNT(*) AS sessions, COALESCE(SUM(duration_min),0) AS minutes
+                     FROM treadmill WHERE date=?""", (day_key,)) or {}
+    meal = one("""SELECT dm.status, r.name AS recipe_name
+                 FROM daily_meals dm JOIN recipes r ON r.id=dm.recipe_id
+                 WHERE dm.plan_date=? ORDER BY dm.id DESC LIMIT 1""", (day_key,))
+    weight = one("SELECT kg FROM weights WHERE date=? ORDER BY id DESC LIMIT 1", (day_key,))
+    items = agenda.get('items') or []
+    overdue_count = sum(1 for item in items if isinstance(item, dict) and item.get('status') == 'overdue')
+    return {
+        'date': day_key,
+        'completed_count': int(agenda.get('completed_count') or 0),
+        'open_count': int(agenda.get('open_count') or 0),
+        'overdue_count': overdue_count,
+        'tasks_completed': int(task_count.get('n') or 0),
+        'routines_completed': int(routine_count.get('n') or 0),
+        'gym_sessions': int(gym.get('sessions') or 0),
+        'gym_minutes': round(float(gym.get('minutes') or 0), 1),
+        'treadmill_sessions': int(treadmill.get('sessions') or 0),
+        'treadmill_minutes': round(float(treadmill.get('minutes') or 0), 1),
+        'meal_status': str(meal.get('status') or '') if meal else '',
+        'meal_name': str(meal.get('recipe_name') or '') if meal else '',
+        'weigh_in_kg': round(float(weight.get('kg')), 2) if weight and weight.get('kg') is not None else None,
+    }
 
 
 def _is_mikasa_daily_review_request(raw: str) -> bool:
@@ -7088,22 +7164,26 @@ def _telegram_social_reply(raw: str) -> str | None:
         return ('I am Mikasa, the local assistant inside XROB. I use supported commands and saved XROB records, '
                 'then perform actions through validated app handlers. I do not use cloud AI or Ollama. '
                 'Requests I cannot match are recorded in the Activity log for review. 💗')
-    knowledge = _mikasa_app_knowledge_reply(raw)
-    if knowledge is not None:
-        return knowledge
     countdown = _mikasa_event_countdown_reply(normalized)
     if countdown is not None:
         return countdown
     if _is_mikasa_daily_review_request(normalized):
-        return mikasa_persona.daily_review_reply(build_today_agenda())
+        agenda = build_today_agenda()
+        context = _mikasa_daily_review_context(agenda=agenda)
+        return mikasa_persona.daily_review_reply(agenda, context)
     if low in {'what do you know about me', 'what do you remember about me', 'what do you know about my records',
                'what information do you have about me', 'what data do you have about me', 'what do you know about my progress'}:
         return mikasa_persona.app_status_reply(_mikasa_app_status_context())
-    if low in ('what can you do', 'what do you do', 'how can you help', 'how can you help me', 'what can you help with', 'capabilities'):
-        return _telegram_capabilities_message()
+    # Data-review intents must run before general knowledge replies so that
+    # Mikasa analyses live XROB records instead of returning generic advice.
     focus = _mikasa_app_status_focus(normalized)
     if focus or _is_mikasa_status_request(normalized):
         return mikasa_persona.app_status_reply(_mikasa_app_status_context(), focus=focus)
+    if low in ('what can you do', 'what do you do', 'how can you help', 'how can you help me', 'what can you help with', 'capabilities'):
+        return _telegram_capabilities_message()
+    knowledge = _mikasa_app_knowledge_reply(raw)
+    if knowledge is not None:
+        return knowledge
     if _is_mikasa_next_step_request(normalized):
         return mikasa_persona.today_agenda_reply(build_today_agenda())
     return mikasa_persona.social_reply(raw, _mikasa_context_for_message(raw))
