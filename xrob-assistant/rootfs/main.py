@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '1.5.27'
+APP_VERSION = '1.5.29'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -37,7 +37,7 @@ MANUAL_BACKUP_COOLDOWN_SECONDS = 60
 DATABASE_BACKUP_RETENTION = 14
 
 _MIKASA_REQUIRED_API = (
-    'PERSONA_VERSION', 'TELEGRAM_PROFILE_DESCRIPTION', 'TELEGRAM_PROFILE_SHORT_DESCRIPTION', 'infer_mood',
+    'PERSONA_VERSION', 'TELEGRAM_PROFILE_DESCRIPTION', 'TELEGRAM_PROFILE_SHORT_DESCRIPTION',
     'start_message', 'unclear_message', 'morning_opening', 'morning_closing', 'playful_message',
     'social_reply', 'normalize_english_command', 'to_english_text', 'command_prefix', 'help_intro', 'help_boundary', 'reminder_task',
     'reminder_routine', 'routine_moved_to_tomorrow', 'routine_already_tomorrow', 'event_countdown_reply', 'event_not_found_reply', 'reminder_bill', 'reminder_bill_early', 'reminder_cook',
@@ -46,25 +46,12 @@ _MIKASA_REQUIRED_API = (
     'routine_completed', 'app_status_reply', 'agenda_item_line', 'agenda_conversation_line', 'today_agenda_reply',
     'tomorrow_agenda_reply', 'daily_review_reply', 'morning_report', 'ensure_voice', 'command_reply',
     'photo_changed_message', 'photo_liked_reply', 'photo_change_requested_reply', 'photo_unavailable_reply',
-    'daily_rating_reminder', 'daily_rating_reply', 'daily_rating_mood',
+    'daily_rating_reminder', 'daily_rating_reply',
 )
 
 
 def _install_daily_rating_compatibility(module):
     """Add safe defaults when an older saved persona predates Daily Rating hooks."""
-    if not callable(getattr(module, 'daily_rating_mood', None)):
-        def daily_rating_mood(score: float) -> str:
-            try:
-                value = max(0.0, min(10.0, float(score)))
-            except (TypeError, ValueError):
-                value = 5.0
-            if value >= 8.0:
-                return 'proud'
-            if value >= 6.0:
-                return 'affectionate'
-            return 'gentle'
-        module.daily_rating_mood = daily_rating_mood
-
     if not callable(getattr(module, 'daily_rating_reminder', None)):
         def daily_rating_reminder() -> str:
             return (
@@ -487,7 +474,9 @@ def init_db():
         # conversations and historical translation-cache tables are preserved.
         c.execute("DELETE FROM telegram_state WHERE key IN ("
                   "'setting:mikasa_ai_enabled','setting:mikasa_ai_model',"
-                  "'setting:mikasa_ai_timeout','setting:mikasa_cloud_data_enabled')")
+                  "'setting:mikasa_ai_timeout','setting:mikasa_cloud_data_enabled',"
+                  "'setting:mikasa_mood','setting:mikasa_mood_auto_next_at',"
+                  "'setting:mikasa_mood_last_interaction_at')")
         # English-only assistant migration: keep historical rows for traceability,
         # but disable saved reply entries that were created in other languages.
         english_migration = c.execute(
@@ -679,7 +668,7 @@ async def lifespan(app):
         maintain_meal_schedule()
     except Exception as exc:
         print(f'Initial meal schedule maintenance warning: {exc}', flush=True)
-    background = [asyncio.create_task(meal_schedule_loop()), asyncio.create_task(mikasa_mood_loop())]
+    background = [asyncio.create_task(meal_schedule_loop())]
     if TOKEN and ALLOWED_CHAT:
         background.extend([asyncio.create_task(telegram_poll()), asyncio.create_task(reminder_loop())])
     elif TOKEN:
@@ -705,7 +694,7 @@ async def add_security_and_cache_headers(request, call_next):
     response.headers.setdefault('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
     response.headers.setdefault(
         'Content-Security-Policy',
-        "default-src 'self'; script-src 'self' 'sha256-xYDp8l00AfqexuMfI8OlKg5NrbfkUwX30azRMIyCcAM='; "
+        "default-src 'self'; script-src 'self' 'sha256-NiVGh4d4wmtL0Gz6HNRtdv8Anu+YE94Jv4eosprtLUQ='; "
         "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
         "object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
     )
@@ -970,7 +959,7 @@ def save_app_settings(payload: Payload):
 DAILY_RATING_DEFAULTS: dict[str, Any] = {
     'enabled': True,
     'reminder_time': '22:00',
-    'category_weights': {'responsibility': 5, 'selfcare': 4, 'happiness': 3},
+    'category_weights': {'responsibility': 5, 'selfcare': 5, 'happiness': 5},
     'category_labels': {'responsibility': 'Responsibility', 'selfcare': 'Self-care', 'happiness': 'Happiness'},
     'criteria': {
         'study': {'label': 'Study', 'enabled': True, 'weight': 4},
@@ -1183,21 +1172,59 @@ def _daily_rating_normalize_answers(raw: Any, existing: dict[str, Any] | None = 
 
 
 def _daily_rating_calculate(day_key: str, answers: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+    """Calculate three separate 0–10 ratings from weighted criteria.
+
+    Criterion intensity weights the items within a category. Category importance
+    then adjusts that category's own result around neutral 5/10. Optional activities
+    are bonus-only: skipping them never enters the denominator and cannot lower a score.
+    """
     automatic = _daily_rating_automatic(day_key)
-    criteria = config['criteria']
+    criteria = config.get('criteria') if isinstance(config.get('criteria'), dict) else {}
+    category_weights = config.get('category_weights') if isinstance(config.get('category_weights'), dict) else {}
+    category_labels = config.get('category_labels') if isinstance(config.get('category_labels'), dict) else {}
     categories: dict[str, Any] = {}
     states: dict[str, Any] = {}
     missing: list[str] = []
 
     def active(key: str) -> bool:
-        return bool(criteria.get(key, {}).get('enabled', True))
+        item = criteria.get(key) if isinstance(criteria.get(key), dict) else {}
+        return bool(item.get('enabled', True))
+
     def weight(key: str) -> int:
-        return int(criteria.get(key, {}).get('weight', 1))
+        item = criteria.get(key) if isinstance(criteria.get(key), dict) else {}
+        try:
+            return max(1, min(10, int(item.get('weight', 1))))
+        except (TypeError, ValueError):
+            return 1
+
     def weighted_average(items: list[tuple[float, int]]) -> float | None:
         total = sum(w for _, w in items)
-        return round(sum(value * w for value, w in items) / total, 2) if total else None
+        return sum(value * w for value, w in items) / total if total else None
+
+    def importance_for(category: str) -> int:
+        try:
+            return max(1, min(10, int(category_weights.get(category, 5))))
+        except (TypeError, ValueError):
+            return 5
+
+    def category_score(category: str, items: list[tuple[float, int]], *,
+                       bonus_earned: int = 0, bonus_available: int = 0,
+                       neutral_if_empty: bool = False, enabled_count: int = 0) -> float | None:
+        base = weighted_average(items)
+        if base is None:
+            if enabled_count == 0:
+                return None
+            base = 5.0
+        # Optional activities add up to five points in proportion to their configured
+        # intensity. An unchecked activity adds zero; it is not treated as a score of 5.
+        if bonus_available > 0 and bonus_earned > 0:
+            base = min(10.0, base + 5.0 * min(bonus_earned, bonus_available) / bonus_available)
+        importance = importance_for(category)
+        calibrated = 5.0 + (base - 5.0) * (importance / 5.0)
+        return round(max(0.0, min(10.0, calibrated)), 2)
 
     responsibility_items: list[tuple[float, int]] = []
+    responsibility_enabled = sum(active(key) for key in ('study', 'prayer', 'healthy_eating'))
     if active('study'):
         if not answers.get('study_necessary', True):
             states['study'] = {'status': 'excluded', 'score': None, 'reason': 'Study was not necessary today'}
@@ -1227,10 +1254,18 @@ def _daily_rating_calculate(day_key: str, answers: dict[str, Any], config: dict[
             value = 10.0 if healthy == 'yes' else 0.0
             responsibility_items.append((value, weight('healthy_eating')))
             states['healthy_eating'] = {'status': healthy, 'score': value}
-    responsibility = weighted_average(responsibility_items)
-    categories['responsibility'] = {'label': config['category_labels']['responsibility'], 'score': responsibility, 'weight': config['category_weights']['responsibility'], 'items': [key for key in ('study', 'prayer', 'healthy_eating') if key in states]}
+    responsibility_importance = importance_for('responsibility')
+    responsibility = category_score('responsibility', responsibility_items, enabled_count=responsibility_enabled)
+    categories['responsibility'] = {
+        'label': str(category_labels.get('responsibility') or 'Responsibility'), 'score': responsibility,
+        'weight': responsibility_importance, 'importance': responsibility_importance,
+        'items': [key for key in ('study', 'prayer', 'healthy_eating') if key in states],
+    }
 
     care_items: list[tuple[float, int]] = []
+    care_enabled = sum(active(key) for key in ('brush_teeth', 'shower', 'nails', 'treadmill', 'prepare_food'))
+    care_bonus_available = weight('prepare_food') if active('prepare_food') else 0
+    care_bonus_earned = 0
     if active('brush_teeth'):
         brush = answers.get('brush_teeth')
         if brush not in ('yes', 'no'):
@@ -1241,44 +1276,63 @@ def _daily_rating_calculate(day_key: str, answers: dict[str, Any], config: dict[
             care_items.append((value, weight('brush_teeth')))
             states['brush_teeth'] = {'status': brush, 'score': value}
     for key in ('shower', 'nails', 'treadmill'):
-        auto = automatic['routines'][key]
+        auto = automatic.get('routines', {}).get(key, {'found': False, 'due': False, 'status': 'not_configured'})
         if not active(key):
             states[key] = {'status': 'disabled', 'score': None, **auto}
-        elif not auto['found']:
+        elif not auto.get('found'):
             states[key] = {'status': 'not_configured', 'score': None, **auto}
-        elif not auto['due']:
+        elif not auto.get('due'):
             states[key] = {'status': 'not_due', 'score': None, **auto}
         else:
-            value = float(auto['score'] if auto['score'] is not None else 0)
+            value = float(auto.get('score') if auto.get('score') is not None else 0)
             care_items.append((value, weight(key)))
-            states[key] = {'status': auto['status'], 'score': value, **auto}
-    care_base = weighted_average(care_items)
-    if care_base is None and active('brush_teeth'):
-        care_base = None
-    care_bonus = weight('prepare_food') * 0.15 if active('prepare_food') and answers.get('prepare_food') else 0.0
+            states[key] = {'status': auto.get('status', 'missed'), 'score': value, **auto}
     if active('prepare_food'):
-        states['prepare_food'] = {'status': 'bonus' if answers.get('prepare_food') else 'optional', 'score': None, 'bonus': round(care_bonus, 2)}
-    care_score = round(min(10.0, care_base + care_bonus), 2) if care_base is not None else None
-    categories['selfcare'] = {'label': config['category_labels']['selfcare'], 'score': care_score, 'weight': config['category_weights']['selfcare'], 'bonus': round(care_bonus, 2), 'items': [key for key in ('brush_teeth', 'shower', 'nails', 'treadmill', 'prepare_food') if key in states]}
+        prepared = bool(answers.get('prepare_food'))
+        care_bonus_earned = care_bonus_available if prepared else 0
+        states['prepare_food'] = {
+            'status': 'bonus' if prepared else 'neutral', 'score': 10.0 if prepared else None,
+            'bonus': prepared,
+        }
+    care_importance = importance_for('selfcare')
+    care_score = category_score('selfcare', care_items, bonus_earned=care_bonus_earned,
+                                bonus_available=care_bonus_available, enabled_count=care_enabled)
+    categories['selfcare'] = {
+        'label': str(category_labels.get('selfcare') or 'Self-care'), 'score': care_score,
+        'weight': care_importance, 'importance': care_importance,
+        'items': [key for key in ('brush_teeth', 'shower', 'nails', 'treadmill', 'prepare_food') if key in states],
+    }
 
-    joy_enabled = [key for key in ('outside_meal', 'movies_matches', 'gaming') if active(key)]
-    joy_bonus = 0.0
+    happiness_items: list[tuple[float, int]] = []
+    happiness_enabled = [key for key in ('outside_meal', 'movies_matches', 'gaming') if active(key)]
+    happiness_bonus_available = sum(weight(key) for key in happiness_enabled)
+    happiness_bonus_earned = 0
     if active('outside_meal'):
-        outside = automatic['outside_meal']
-        joy_states = {'found': outside['found'], 'done': outside['done'], 'status': outside['status'], 'name': outside['name']}
-        states['outside_meal'] = {'status': 'bonus' if outside['done'] else ('pending' if outside['found'] else 'not_logged'), 'score': None, **joy_states}
-        if outside['done']:
-            joy_bonus += weight('outside_meal') * 0.35
+        outside = automatic.get('outside_meal', {'found': False, 'done': False, 'status': 'not_logged', 'name': ''})
+        done = bool(outside.get('done'))
+        if done:
+            happiness_bonus_earned += weight('outside_meal')
+        states['outside_meal'] = {
+            'status': 'bonus' if done else ('neutral' if not outside.get('found') else 'pending'),
+            'score': 10.0 if done else None, 'bonus': done, **outside,
+        }
     for key in ('movies_matches', 'gaming'):
         if active(key):
             done = bool(answers.get(key))
-            states[key] = {'status': 'bonus' if done else 'optional', 'score': None}
             if done:
-                joy_bonus += weight(key) * 0.35
-    happiness_score = round(min(10.0, 5.0 + joy_bonus), 2) if joy_enabled else None
-    categories['happiness'] = {'label': config['category_labels']['happiness'], 'score': happiness_score, 'weight': config['category_weights']['happiness'], 'bonus': round(joy_bonus, 2), 'items': joy_enabled}
+                happiness_bonus_earned += weight(key)
+            states[key] = {'status': 'bonus' if done else 'neutral', 'score': 10.0 if done else None, 'bonus': done}
+    happiness_importance = importance_for('happiness')
+    happiness_score = category_score('happiness', happiness_items,
+                                      bonus_earned=happiness_bonus_earned,
+                                      bonus_available=happiness_bonus_available,
+                                      neutral_if_empty=True, enabled_count=len(happiness_enabled))
+    categories['happiness'] = {
+        'label': str(category_labels.get('happiness') or 'Happiness'), 'score': happiness_score,
+        'weight': happiness_importance, 'importance': happiness_importance,
+        'items': happiness_enabled,
+    }
 
-    # Keep the three areas independent. There is deliberately no overall score.
     return {
         'categories': categories,
         'criteria': states,
@@ -1303,14 +1357,13 @@ def _daily_rating_record(day_key: str) -> dict[str, Any] | None:
     record = one('SELECT * FROM daily_ratings WHERE rating_date=?', (day_key,))
     if not record:
         return None
-    try:
-        record['answers'] = json.loads(record.pop('answers_json') or '{}')
-    except (TypeError, ValueError):
-        record['answers'] = {}
-    try:
-        record['saved_categories'] = json.loads(record.pop('categories_json') or '{}')
-    except (TypeError, ValueError):
-        record['saved_categories'] = {}
+    for column, output in (('answers_json', 'answers'), ('categories_json', 'saved_categories')):
+        raw = record.pop(column, '{}')
+        try:
+            decoded = json.loads(raw or '{}')
+        except (TypeError, ValueError, json.JSONDecodeError):
+            decoded = {}
+        record[output] = decoded if isinstance(decoded, dict) else {}
     return record
 
 
@@ -1318,11 +1371,17 @@ def _daily_rating_history(limit: int = 14) -> list[dict[str, Any]]:
     history = rows('SELECT rating_date,status,categories_json,updated_at FROM daily_ratings ORDER BY rating_date DESC LIMIT ?', (limit,))
     for item in history:
         try:
-            item['categories'] = json.loads(item.pop('categories_json') or '{}')
-        except (TypeError, ValueError):
-            item['categories'] = {}
+            decoded = json.loads(item.pop('categories_json') or '{}')
+        except (TypeError, ValueError, json.JSONDecodeError):
+            decoded = {}
+        item['categories'] = decoded if isinstance(decoded, dict) else {}
         # The legacy aggregate column is not queried or exposed.
     return history
+
+
+@app.get('/api/daily-rating/history')
+def read_daily_rating_history():
+    return _daily_rating_history(180)
 
 
 def _daily_rating_response(day_key: str) -> dict[str, Any]:
@@ -1361,33 +1420,6 @@ def read_daily_rating(day: str | None = None):
     return _daily_rating_response(_daily_rating_date(day))
 
 
-def _daily_rating_mood_from_categories(categories: dict[str, Any], config: dict[str, Any]) -> str:
-    """Choose a supportive mood from separate category ratings, never an aggregate."""
-    weights = config.get('category_weights') if isinstance(config.get('category_weights'), dict) else {}
-    ranked = []
-    for key in ('responsibility', 'selfcare', 'happiness'):
-        value = categories.get(key) if isinstance(categories, dict) else None
-        score = value.get('score') if isinstance(value, dict) else None
-        if score is None:
-            continue
-        try:
-            ranked.append((key, max(0.0, min(10.0, float(score))), max(1, min(10, int(weights.get(key, 1))))))
-        except (TypeError, ValueError):
-            continue
-    if not ranked:
-        return 'affectionate'
-    priority = [item for item in ranked if item[2] >= 5]
-    considered = priority or ranked
-    if any(score <= 3.0 for _key, score, _weight in considered):
-        return 'gentle'
-    strong = [(key, score, weight) for key, score, weight in considered if score >= 8.0]
-    if strong:
-        if any(key == 'happiness' for key, _score, _weight in strong):
-            return 'cheerful'
-        return 'proud'
-    return 'affectionate'
-
-
 @app.post('/api/daily-rating')
 def save_daily_rating(payload: Payload):
     data = payload.data
@@ -1407,11 +1439,6 @@ def save_daily_rating(payload: Payload):
                   (day_key, json.dumps(answers, ensure_ascii=False, separators=(',', ':')),
                    None, json.dumps(calculated['categories'], separators=(',', ':')),
                    status, completed_at, now))
-    if status == 'complete':
-        mood = _daily_rating_mood_from_categories(calculated['categories'], config)
-        _telegram_setting_set('mikasa_mood', mood)
-        _telegram_setting_set('mikasa_mood_updated_at', now)
-        _schedule_mikasa_auto_mood(datetime.fromisoformat(now))
     result = _daily_rating_response(day_key)
     result['status'] = status
     result['saved'] = True
@@ -4729,8 +4756,7 @@ def build_today_agenda(day: date | None = None) -> dict[str, Any]:
         add('weight', int(weight['id']), f"Weight · {float(weight['kg']):g} kg",
             'Weigh-in logged', 'completed')
 
-    # Three independent daily-rating check-ins are recurring planner entries.
-    # They share the configured reminder time but remain separate by category.
+    # One daily Planner appointment opens the full three-category check-in.
     rating_config = _daily_rating_config()
     rating_record = _daily_rating_record(day_key)
     rating_complete = bool(rating_record and rating_record.get('status') == 'complete')
@@ -4747,12 +4773,22 @@ def build_today_agenda(day: date | None = None) -> dict[str, Any]:
         rating_status = 'due'
     else:
         rating_status = 'scheduled'
-    labels = rating_config.get('category_labels') or {}
-    for key, fallback in (('responsibility', 'Responsibility'), ('selfcare', 'Self-care'), ('happiness', 'Happiness')):
-        title = str(labels.get(key) or fallback).strip() or fallback
-        add('daily-rating', None, f'Daily Rating · {title}',
-            f'Daily reflection · {rating_time}', rating_status,
-            item_date=day_key, item_time=rating_time)
+    rating_detail = f'Three independent ratings · {rating_time}'
+    if rating_complete and rating_record:
+        saved = rating_record.get('saved_categories') if isinstance(rating_record.get('saved_categories'), dict) else {}
+        labels = rating_config.get('category_labels') or {}
+        parts = []
+        for key, fallback in (('responsibility', 'Responsibility'), ('selfcare', 'Self-care'), ('happiness', 'Happiness')):
+            part = saved.get(key) if isinstance(saved.get(key), dict) else {}
+            score = part.get('score')
+            if score is not None:
+                parts.append(f"{labels.get(key, fallback)} {float(score):.1f}/10")
+        if parts:
+            rating_detail = ' · '.join(parts)
+    elif rating_record and rating_record.get('status') == 'draft':
+        rating_detail += ' · Draft saved, finish the remaining questions'
+    add('daily-rating', None, 'Daily Rating', rating_detail, rating_status,
+        item_date=day_key, item_time=rating_time)
 
     status_order = {'overdue': 0, 'due': 1, 'pending': 2, 'scheduled': 3, 'upcoming': 4, 'completed': 5}
     items.sort(key=lambda x: (status_order.get(x['status'], 6), x.get('time') or '99:99', x['title'].casefold(), int(x.get('id') or 0)))
@@ -7383,117 +7419,6 @@ def _mikasa_comparison_reply(raw: str) -> str | None:
     return '\n'.join(lines)
 
 
-MIKASA_AUTO_MOODS = (
-    'affectionate', 'playful', 'proud', 'focused', 'gentle', 'cheerful', 'excited',
-    'bashful', 'curious', 'grateful', 'calm', 'tender', 'hopeful', 'amused',
-    'devoted', 'yearning', 'worshipful', 'yielding', 'attentive', 'teasing',
-    'flirtatious', 'clingy', 'radiant', 'romantic', 'cozy', 'caring', 'loved',
-    'serene', 'celebratory',
-)
-
-
-def _schedule_mikasa_auto_mood(now: datetime | None = None) -> None:
-    now = now or datetime.now()
-    minutes = random.randint(90, 210)
-    _telegram_setting_set('mikasa_mood_auto_next_at', (now + timedelta(minutes=minutes)).isoformat(timespec='seconds'))
-
-
-def _maybe_rotate_mikasa_mood(now: datetime | None = None) -> str:
-    """Let Mikasa's mood vary occasionally without interrupting a recent conversation."""
-    now = now or datetime.now()
-    current = str(_telegram_setting_get('mikasa_mood', 'affectionate') or 'affectionate')
-    next_raw = _telegram_setting_get('mikasa_mood_auto_next_at', '')
-    try:
-        next_at = datetime.fromisoformat(next_raw)
-    except (TypeError, ValueError):
-        _schedule_mikasa_auto_mood(now)
-        return current
-    if now < next_at:
-        return current
-    last_raw = _telegram_setting_get('mikasa_mood_last_interaction_at', '')
-    try:
-        last_interaction = datetime.fromisoformat(last_raw)
-    except (TypeError, ValueError):
-        last_interaction = None
-    if last_interaction and now - last_interaction < timedelta(minutes=45):
-        # Never change tone mid-conversation. Keep the pending change due as
-        # soon as 45 quiet minutes have passed after the latest interaction.
-        quiet_until = last_interaction + timedelta(minutes=45)
-        _telegram_setting_set('mikasa_mood_auto_next_at', quiet_until.isoformat(timespec='seconds'))
-        return current
-    choices = [mood for mood in MIKASA_AUTO_MOODS if mood != current]
-    if not choices:
-        choices = ['affectionate']
-    candidate = random.choice(choices)
-    try:
-        mikasa_persona.mood_copy(candidate)
-    except Exception:
-        candidate = 'affectionate'
-    if candidate == current:
-        candidate = next((mood for mood in MIKASA_AUTO_MOODS if mood != current), 'playful')
-    updated = now.isoformat(timespec='seconds')
-    _telegram_setting_set('mikasa_mood', candidate)
-    _telegram_setting_set('mikasa_mood_updated_at', updated)
-    _telegram_setting_set('mikasa_mood_auto_last_changed_at', updated)
-    _schedule_mikasa_auto_mood(now)
-    return candidate
-
-
-async def mikasa_mood_loop():
-    """Run independently of Telegram so Mikasa's mood does not become stuck."""
-    while True:
-        try:
-            _maybe_rotate_mikasa_mood(datetime.now())
-        except Exception as exc:
-            print(f'Mikasa mood rotation warning: {exc}', flush=True)
-        await asyncio.sleep(60)
-
-
-def _mikasa_mood_state(raw: str = '') -> dict[str, str]:
-    """Apply conversational cues, while leaving occasional autonomous mood changes enabled."""
-    current = str(_telegram_setting_get('mikasa_mood', 'affectionate') or 'affectionate')
-    now = datetime.now()
-    try:
-        agenda = build_today_agenda()
-        completed = int(agenda.get('completed_count') or 0)
-        overdue = sum(1 for item in (agenda.get('items') or []) if item.get('status') == 'overdue')
-    except Exception:
-        completed, overdue = 0, 0
-    infer = getattr(mikasa_persona, 'infer_mood', None)
-    mood = str(infer(raw, current, completed, overdue) if callable(infer) else current)
-    label, message = mikasa_persona.mood_copy(mood)
-    updated = now.isoformat(timespec='seconds')
-    if raw:
-        # Preserve the next autonomous mood-change time. The mood loop will
-        # defer it until 45 minutes after this interaction if needed.
-        _telegram_setting_set('mikasa_mood_last_interaction_at', updated)
-    if raw and mood != current:
-        _telegram_setting_set('mikasa_mood', mood)
-        _telegram_setting_set('mikasa_mood_updated_at', updated)
-    return {'mood': mood, 'label': label, 'message': message,
-            'updated_at': _telegram_setting_get('mikasa_mood_updated_at', updated)}
-
-
-@app.get('/api/mikasa/personality')
-def mikasa_personality_status():
-    _maybe_rotate_mikasa_mood(datetime.now())
-    mood_name = str(_telegram_setting_get('mikasa_mood', 'affectionate') or 'affectionate')
-    mood_label, mood_message = mikasa_persona.mood_copy(mood_name)
-    mood = {
-        'mood': mood_name, 'label': mood_label, 'message': mood_message,
-        'updated_at': _telegram_setting_get('mikasa_mood_updated_at', ''),
-    }
-    context = _mikasa_app_status_context()
-    return {
-        **mood,
-        'persona_version': getattr(mikasa_persona, 'PERSONA_VERSION', 'unknown'),
-        'memory_source': 'local_xrob_database',
-        'data_areas': len(context.get('record_counts') or {}),
-        'record_counts': context.get('record_counts') or {},
-        'comparison': context.get('period_comparison') or {},
-    }
-
-
 def _mikasa_app_status_context() -> dict[str, Any]:
     """Collect a compact, factual snapshot from XROB's own records."""
     data = summary()
@@ -7522,7 +7447,6 @@ def _mikasa_app_status_context() -> dict[str, Any]:
         'agenda_items': agenda_items,
         'daily_rating': _mikasa_daily_rating_summary(today),
         'period_comparison': _mikasa_period_comparison_context(),
-        'mood': str(_telegram_setting_get('mikasa_mood', 'affectionate') or 'affectionate'),
         'record_counts': {
             resource: int(one(f'SELECT COUNT(*) AS n FROM {table}')['n'])
             for resource, (table, _fields) in TABLES.items()
@@ -7642,27 +7566,42 @@ def _is_mikasa_next_step_request(raw: str) -> bool:
     low = _normalize_telegram_command_text(raw)
     return low in {'what should i do next', 'what do i do next', 'what next', 'what is next', "what's next", 'next step'}
 
-def _mikasa_context_for_message(raw: str) -> dict[str, int]:
+def _mikasa_context_for_message(raw: str) -> dict[str, Any]:
+    """Give natural conversation replies a small, current snapshot from XROB."""
     low = re.sub(r'\s+', ' ', str(raw or '').strip().lower())
-    needs_agenda = (
-        low in ('good morning', 'morning', 'gm', 'good afternoon', 'good evening')
+    needs_context = (
+        low in ('hi', 'hello', 'hey', 'hello mikasa', 'hi mikasa', 'good morning', 'morning', 'gm',
+                'good afternoon', 'good evening', 'how are you', 'how are you mikasa', 'how are things')
         or any(term in low for term in (
             'motivate me', 'need motivation', 'give me motivation', 'i need a push',
             'pep talk', 'i can do this', 'i did it', 'i finally did it', 'i finished it',
             'i got it done', 'i made it', 'stressed', 'overwhelmed', 'tired', 'exhausted',
             'sad', 'down', 'anxious', 'lonely', 'burnt out', 'burned out',
+            'what should i focus on', 'what should i do next',
         ))
     )
-    mood_name = str(_telegram_setting_get('mikasa_mood', 'affectionate') or 'affectionate')
-    mood_label, mood_message = mikasa_persona.mood_copy(mood_name)
-    if not needs_agenda:
-        return {'mood': mood_name, 'mood_label': mood_label, 'mood_message': mood_message}
-    agenda = build_today_agenda()
-    return {
-        'open_count': int(agenda.get('open_count') or 0),
-        'completed_count': int(agenda.get('completed_count') or 0),
-        'mood': mood_name, 'mood_label': mood_label, 'mood_message': mood_message,
-    }
+    if not needs_context:
+        return {}
+    try:
+        agenda = build_today_agenda()
+        items = list(agenda.get('items') or [])
+        next_item = next((item for item in items if isinstance(item, dict)
+                          and item.get('status') in ('overdue', 'due', 'pending', 'scheduled', 'upcoming')
+                          and item.get('type') != 'daily-rating'), None)
+        return {
+            'date': date.today().isoformat(),
+            'open_count': int(agenda.get('open_count') or 0),
+            'completed_count': int(agenda.get('completed_count') or 0),
+            'scheduled_count': int(agenda.get('scheduled_count') or 0),
+            'agenda_items': items[:12], 'next_item': next_item,
+            'today_meal': one("SELECT dm.status,r.name AS recipe_name FROM daily_meals dm JOIN recipes r ON r.id=dm.recipe_id WHERE dm.plan_date=? LIMIT 1", (date.today().isoformat(),)),
+            'open_tasks': int(one("SELECT COUNT(*) AS n FROM tasks WHERE status!='done'")['n'] or 0),
+            'routines_due_today': int(one('SELECT COUNT(*) AS n FROM routines WHERE next_due<=?', (date.today().isoformat(),))['n'] or 0),
+            'daily_rating': _mikasa_daily_rating_summary(date.today().isoformat()),
+        }
+    except Exception as exc:
+        print(f'Mikasa conversation context warning: {exc}', flush=True)
+        return {}
 
 
 
@@ -7859,7 +7798,6 @@ async def telegram_command(text: str, source: str = 'telegram') -> str:
     raw = str(text or '').strip()
     if not raw:
         return "Please send your request in English, and I'll help you."
-    _mikasa_mood_state(raw)
 
     if mikasa_persona.normalize_english_command(raw) == '__english_only_input__':
         reply = mikasa_persona.fallback_reply(raw)
