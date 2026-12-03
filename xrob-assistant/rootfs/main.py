@@ -1,18 +1,19 @@
 from __future__ import annotations
 import asyncio, json, os, sqlite3, re, math, random, importlib.util, hashlib, unicodedata, shutil, ipaddress
 from contextlib import asynccontextmanager, contextmanager
+from html.parser import HTMLParser
 import threading
 import time as clock
 from datetime import datetime, date, timedelta, time
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, unquote, urlencode, urlparse
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '1.5.29'
+APP_VERSION = '1.5.30'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -30,6 +31,8 @@ MIKASA_GITHUB_RAW_URL = 'https://raw.githubusercontent.com/ahmedxrob/ai-project/
 MIKASA_GITHUB_RAW_HOST = 'raw.githubusercontent.com'
 MIKASA_PERSONA_MAX_BYTES = 1024 * 1024
 _MIKASA_UPDATE_LOCK = asyncio.Lock()
+_MIKASA_WEB_SEARCH_CACHE: dict[str, tuple[float, list[dict[str, str]]]] = {}
+_MIKASA_WEB_SEARCH_CACHE_TTL = 180
 _DATABASE_BACKUP_LOCK = threading.Lock()
 _MANUAL_BACKUP_LOCK = threading.Lock()
 _LAST_MANUAL_BACKUP_AT = 0.0
@@ -5999,7 +6002,8 @@ def _mikasa_app_knowledge_reply(raw: str) -> str | None:
         'explain this app', 'how does xrob work', 'what does this app do',
         'what can you manage', 'what can you control', 'show app features', 'app features',
         'show me what you can manage', 'what parts of my app can you manage',
-        'give me an overview of the app', 'explain all app features',
+        'give me an overview of the app', 'explain all app features', 'what can i do with you',
+        'what can i manage here', 'can i manage xrob from telegram', 'can you use the app for me',
     }
     if low in overview_queries:
         return _telegram_capabilities_message()
@@ -6030,10 +6034,10 @@ def _mikasa_app_knowledge_reply(raw: str) -> str | None:
     limitation_queries = {'what can you not do', 'what can you not manage', 'what are your limits', 'what are your limitations'}
     if low in limitation_queries:
         return (
-            "I can manage the XROB records and flows listed in /help, but I cannot make payments, access unconnected "
-            "external accounts, change Home Assistant settings, or perform arbitrary actions outside XROB. In this local "
-            "build I also cannot analyse Telegram photos/videos, transcribe voice notes or open Telegram file contents. "
-            "I would rather tell you clearly than pretend. 🤍"
+            "I can manage the XROB records and flows listed in /help, and I can search public web results when you say 'search web'. "
+            "I return source links and short result snippets; I do not yet fetch and fully analyse arbitrary pages. I cannot make payments, "
+            "access unconnected external accounts, change Home Assistant settings, analyse Telegram photos/videos, transcribe voice notes "
+            "or inspect Telegram file contents. I would rather tell you clearly than pretend. 🤍"
         )
 
     architecture_queries = {
@@ -6044,11 +6048,10 @@ def _mikasa_app_knowledge_reply(raw: str) -> str | None:
     }
     if low in architecture_queries:
         return (
-            "I'm Mikasa, the XROB assistant, love. I run with deterministic local persona rules, supported English requests and the XROB command router. "
-            "I do not use a cloud AI service, OpenAI API, Ollama or another language-model server. I can answer the requests that are "
-            "implemented in my rules; when I cannot match a request, I record it in the Activity log for review. "
-            "All records and actions stay in XROB's "
-            "local database and pass through its validation and confirmation rules. 🤍"
+            "I'm Mikasa, the XROB assistant, love. My app actions and personal-record analysis run through deterministic local rules and XROB's validated command router; "
+            "I do not use ChatGPT, an OpenAI API, Ollama or another language model in this release. When you explicitly ask me to search the web, "
+            "I send only that search query to a public DuckDuckGo search endpoint and return source links/snippets. I never send your XROB database or personal records "
+            "to the search provider. Unmatched requests are recorded in the Activity log for review. 🤍"
         )
 
     meal_rule_queries = {
@@ -6079,9 +6082,10 @@ def _mikasa_app_knowledge_reply(raw: str) -> str | None:
     privacy_queries = {'where is my data stored', 'is my xrob data local', 'does xrob use cloud ai', 'is this app local'}
     if low in privacy_queries:
         return (
-            "Your XROB records are kept in the add-on's local configuration database. Mikasa has no cloud AI integration and no "
-            "Ollama or local language-model runtime. Her supported commands, calculations, conversations and activity "
-            "journal run locally. Telegram delivery and the optional single-file Mikasa updater are separate network features, not AI inference, love. 🤍"
+            "Your XROB records are kept in the add-on's local configuration database. Mikasa has no cloud AI or local language-model runtime. "
+            "Her supported commands, calculations, personal-record reviews, conversations and activity journal run locally. "
+            "When you explicitly request a web search, only the search text is sent to DuckDuckGo; XROB records are not included. "
+            "Telegram delivery and the optional single-file persona updater are separate network features, love. 🤍"
         )
 
     return None
@@ -7289,22 +7293,187 @@ async def _telegram_command_core(text: str) -> str:
             '• Add a meal through the short guided questions; use /cancel to stop.')
 
 
-def _telegram_capabilities_message() -> str:
-    """Return the supported Telegram commands and examples in English."""
-    return (
-        "Mikasa 💗\nHere are the main things I can manage in XROB:\n\n"
-        "📅 PLANNING\n• /today — show today's agenda.\n• /tomorrow — show tomorrow's agenda.\n"
-        "• /tasks — list open tasks.\n• /routines — list routines that need attention.\n\n"
-        "⚖️ FITNESS\n• weight 88.2 — record a weight of 88.2 kg.\n"
-        "• treadmill 30 — record 30 minutes on the treadmill.\n• /fitnessweek — review this week's activity.\n"
-        "• Ask: has my weight increased or decreased?\n\n"
-        "✅ TASKS AND ROUTINES\n• add task Study — create a task.\n• task done Study — complete a task.\n"
-        "• delete task Study — request a deletion confirmation.\n• done Shower — complete a routine.\n\n"
-        "🍽 MEALS AND SHOPPING\n• /meals — view the meal plan.\n• /shopping — view the shopping list.\n"
-        "• add shopping item tomatoes — add an item.\n\n"
-        "Use /cancel to stop a guided entry. Deletions require YES/NO confirmation."
-    )
+class _DuckDuckGoResultParser(HTMLParser):
+    """Extract only title, link and snippet fields from DuckDuckGo's HTML results."""
 
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.results: list[dict[str, str]] = []
+        self.snippets: list[str] = []
+        self._title_tag: str | None = None
+        self._title_href = ""
+        self._title_parts: list[str] = []
+        self._snippet_tag: str | None = None
+        self._snippet_parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs):
+        values = dict(attrs)
+        classes = set(str(values.get('class') or '').split())
+        if tag == 'a' and 'result__a' in classes:
+            self._title_tag = tag
+            self._title_href = str(values.get('href') or '')
+            self._title_parts = []
+        if 'result__snippet' in classes:
+            self._snippet_tag = tag
+            self._snippet_parts = []
+
+    def handle_data(self, data: str):
+        if self._title_tag:
+            self._title_parts.append(data)
+        if self._snippet_tag:
+            self._snippet_parts.append(data)
+
+    def handle_endtag(self, tag: str):
+        if self._title_tag == tag:
+            title = re.sub(r'\s+', ' ', ''.join(self._title_parts)).strip()
+            if title and self._title_href:
+                self.results.append({'title': title, 'href': self._title_href})
+            self._title_tag = None
+            self._title_href = ''
+            self._title_parts = []
+        if self._snippet_tag == tag:
+            snippet = re.sub(r'\s+', ' ', ''.join(self._snippet_parts)).strip()
+            self.snippets.append(snippet)
+            self._snippet_tag = None
+            self._snippet_parts = []
+
+
+def _mikasa_web_query_from_message(message: str) -> str | None:
+    """Recognise explicit web searches and clear latest-news questions only."""
+    text_value = re.sub(r'\s+', ' ', str(message or '').strip())
+    if not text_value:
+        return None
+    patterns = (
+        r'^(?:/web(?:search)?|/search|web search|search web|search the web(?: for)?|'
+        r'search online(?: for)?|look up online|look up on the web|find online|find on the web)'
+        r'(?:\s*[:,-]\s*|\s+)(.+?)\s*[.!?]*$',
+        r'^(?:search for|look up|find|research)\s+(.+?)\s+(?:online|on the web)[.!?]*$',
+        r'^(?:what(?:\s+is|\s*\'s)\s+the latest(?: news)?|latest(?: news)?|news|current news)\s+(?:about|on)\s+(.+?)\s*[.!?]*$',
+        r'^(?:what(?:\s+is|\s*\'s)\s+the latest|latest|what(?:\s+is|\s*\'s)\s+new|what is happening)\s+(?:with|on|about)\s+(.+?)\s*[.!?]*$',
+    )
+    for pattern in patterns:
+        match = re.match(pattern, text_value, flags=re.I)
+        if match:
+            query = re.sub(r'\s+', ' ', match.group(1)).strip(' \t\r\n:;,.!?')
+            return query[:180] if len(query) >= 2 else ''
+    return None
+
+
+def _mikasa_unwrap_search_url(raw_url: str) -> str | None:
+    """Resolve DuckDuckGo redirect URLs and accept only ordinary HTTP(S) links."""
+    value = str(raw_url or '').strip()
+    if value.startswith('//'):
+        value = 'https:' + value
+    parsed = urlparse(value)
+    if parsed.hostname and parsed.hostname.lower().endswith('duckduckgo.com') and parsed.path.startswith('/l/'):
+        destination = parse_qs(parsed.query).get('uddg', [])
+        if destination:
+            value = unquote(destination[0])
+            parsed = urlparse(value)
+    if parsed.scheme not in {'http', 'https'} or not parsed.hostname or parsed.username or parsed.password:
+        return None
+    return value[:500]
+
+
+def _mikasa_parse_web_results(markup: str, limit: int = 3) -> list[dict[str, str]]:
+    parser = _DuckDuckGoResultParser()
+    parser.feed(str(markup or '')[:2_000_000])
+    results: list[dict[str, str]] = []
+    for index, item in enumerate(parser.results):
+        url = _mikasa_unwrap_search_url(item.get('href', ''))
+        if not url:
+            continue
+        results.append({
+            'title': item.get('title', '')[:180],
+            'url': url,
+            'snippet': (parser.snippets[index] if index < len(parser.snippets) else '')[:360],
+        })
+        if len(results) >= max(1, min(int(limit), 5)):
+            break
+    return results
+
+
+async def _mikasa_fetch_web_results(query: str) -> list[dict[str, str]]:
+    """Search public web result metadata. No user records or XROB data are sent."""
+    cache_key = re.sub(r'\s+', ' ', query.casefold()).strip()
+    now = clock.monotonic()
+    cached = _MIKASA_WEB_SEARCH_CACHE.get(cache_key)
+    if cached and now - cached[0] < _MIKASA_WEB_SEARCH_CACHE_TTL:
+        return [dict(item) for item in cached[1]]
+
+    import httpx
+    search_url = 'https://html.duckduckgo.com/html/?' + urlencode({'q': query})
+    timeout = httpx.Timeout(12.0, connect=5.0)
+    async with httpx.AsyncClient(
+        timeout=timeout,
+        follow_redirects=True,
+        headers={
+            'User-Agent': 'XROB-Mikasa/1.0 (public web search)',
+            'Accept': 'text/html,application/xhtml+xml',
+        },
+    ) as client:
+        response = await client.get(search_url)
+        response.raise_for_status()
+        final = urlparse(str(response.url))
+        if final.scheme != 'https' or final.hostname not in {'html.duckduckgo.com', 'duckduckgo.com', 'www.duckduckgo.com'}:
+            raise RuntimeError('The search provider redirected outside its trusted host.')
+        markup = response.text
+    results = _mikasa_parse_web_results(markup, limit=3)
+    _MIKASA_WEB_SEARCH_CACHE[cache_key] = (now, [dict(item) for item in results])
+    if len(_MIKASA_WEB_SEARCH_CACHE) > 50:
+        oldest = sorted(_MIKASA_WEB_SEARCH_CACHE.items(), key=lambda pair: pair[1][0])[:10]
+        for key, _value in oldest:
+            _MIKASA_WEB_SEARCH_CACHE.pop(key, None)
+    return results
+
+
+async def _mikasa_web_search_reply(message: str) -> str | None:
+    query = _mikasa_web_query_from_message(message)
+    if query is None:
+        return None
+    if not query:
+        return 'Tell me what to search for, for example: search web latest solar battery technology.'
+    try:
+        results = await _mikasa_fetch_web_results(query)
+    except Exception as exc:
+        print(f'Mikasa public web search failed: {type(exc).__name__}: {exc}', flush=True)
+        formatter = getattr(mikasa_persona, 'web_search_error', None)
+        return formatter() if callable(formatter) else 'I could not reach the public search service. Please try again.'
+    formatter = getattr(mikasa_persona, 'web_search_reply', None)
+    if callable(formatter):
+        return formatter(query, results)
+    if not results:
+        formatter = getattr(mikasa_persona, 'web_search_no_results', None)
+        return formatter(query) if callable(formatter) else f'I could not find results for {query}.'
+    lines = [f'Public web results for: {query}']
+    for index, item in enumerate(results, 1):
+        lines.extend(['', f"{index}. {item['title']}", item['url'], item.get('snippet', '')])
+    return '\n'.join(lines)
+
+
+def _telegram_capabilities_message() -> str:
+    """Explain supported chat actions and public-web research without linking users to the dashboard."""
+    return (
+        "Mikasa 💗\nYou can manage your XROB records right here in Telegram or in the XROB chat; you do not need to open a dashboard link for everyday actions.\n\n"
+        "📅 PLANNER\n• /today, /tomorrow, /agenda — view your schedule.\n• Add an event: add event Dentist|12/12/26 10:00.\n"
+        "• Add a task naturally: remind me to revise anatomy tomorrow at 18:00.\n• Ask what is next or what needs attention.\n\n"
+        "✅ TASKS AND ROUTINES\n• task done Study — complete a task.\n• done Shower / I showered — complete a matching routine.\n"
+        "• add routine Stretching every 2 days at 08:00.\n• edit task Study | due_date=tomorrow,due_time=18:00.\n"
+        "• delete task Study — Mikasa shows the match and waits for YES/NO.\n\n"
+        "🍽 MEALS AND SHOPPING\n• /meals, /mealplan, /stock, /shopping — view meal plans, kitchen stock and groceries.\n"
+        "• /addrecipe — create a home or outside recipe through guided questions.\n• I ate it / not today — confirm or defer today's plate.\n"
+        "• bought tomatoes — mark shopping items as bought.\n\n"
+        "💳 BILLS AND DOCUMENTS\n• add bill Internet|299|12/12/26|monthly.\n• paid Internet — update the bill record; no money is transferred.\n"
+        "• add document Passport|31/12/27.\n\n"
+        "🏃 FITNESS AND DAILY RATING\n• weight 88.2 · treadmill 30 · log workout Upper body.\n"
+        "• /fitnessweek · /status · review my day · show my Daily Rating.\n"
+        "• Responsibility, Self-care and Happiness are reported as separate scores out of 10.\n\n"
+        "🌐 WEB RESEARCH\n• search web latest solar battery technology — I return public search-result links and snippets.\n"
+        "Only the search terms are sent to DuckDuckGo when you explicitly ask for a web search; your XROB records are not sent. "
+        "Search snippets are leads, not verified page contents.\n\n"
+        "I use XROB's validated handlers for app changes and will tell you when a detail is missing. Deletions require your YES/NO confirmation. "
+        "Use /cancel to stop a guided entry."
+    )
 
 def _telegram_feature_tour_message() -> str:
     """Return a short English overview based on saved XROB records."""
@@ -7457,6 +7626,11 @@ def _mikasa_app_status_context() -> dict[str, Any]:
                                 (datetime.now().isoformat(timespec='minutes'),)),
         'meal_stock': rows("SELECT name,meal_source,plates_ready,remind_when_empty FROM recipes WHERE is_active=1 ORDER BY meal_source,name COLLATE NOCASE LIMIT 25"),
         'shopping_open': int(one('SELECT COUNT(*) AS n FROM shopping_items WHERE checked=0')['n'] or 0),
+        'shopping_open_items': rows('SELECT name FROM shopping_items WHERE checked=0 ORDER BY id DESC LIMIT 8'),
+        'upcoming_documents': rows(
+            'SELECT name,expiry_date FROM documents WHERE expiry_date IS NOT NULL AND expiry_date<=? ORDER BY expiry_date,id LIMIT 6',
+            ((date.today() + timedelta(days=90)).isoformat(),),
+        ),
     }
 
 
@@ -7503,6 +7677,15 @@ def _mikasa_app_status_focus(raw: str) -> str | None:
             'review my events', 'what events are coming up', 'what is on my calendar',
             'show upcoming events', 'what do i have scheduled', 'event review',
         },
+        'shopping': {
+            'review my shopping', 'review my shopping list', 'what is on my shopping list',
+            'what do i need to buy', 'what groceries do i need', 'show my groceries',
+            'shopping review', 'what is left to buy',
+        },
+        'documents': {
+            'review my documents', 'show my documents', 'what documents do i have',
+            'which documents are expiring', 'what is expiring soon', 'document review',
+        },
     }
     for focus, aliases in focus_aliases.items():
         if low in aliases:
@@ -7528,6 +7711,8 @@ def _mikasa_app_status_focus(raw: str) -> str | None:
             ('bills', r'\b(?:bill|bills|payment|payments|expense|expenses)\b'),
             ('routines', r'\b(?:routine|routines|habit|habits)\b'),
             ('events', r'\b(?:event|events|calendar|schedule)\b'),
+            ('shopping', r'\b(?:shopping|groceries|grocery list|things to buy)\b'),
+            ('documents', r'\b(?:document|documents|passport|expiry|expiring)\b'),
         )
         for focus, pattern in domains:
             if re.search(pattern, low):
@@ -7564,7 +7749,7 @@ def _is_mikasa_status_request(raw: str) -> bool:
 
 def _is_mikasa_next_step_request(raw: str) -> bool:
     low = _normalize_telegram_command_text(raw)
-    return low in {'what should i do next', 'what do i do next', 'what next', 'what is next', "what's next", 'next step'}
+    return low in {'what should i do next', 'what do i do next', 'what next', 'what is next', "what's next", 'next step', 'what can i do now', 'what should i focus on now', 'what is my next task'}
 
 def _mikasa_context_for_message(raw: str) -> dict[str, Any]:
     """Give natural conversation replies a small, current snapshot from XROB."""
@@ -7577,7 +7762,8 @@ def _mikasa_context_for_message(raw: str) -> dict[str, Any]:
             'pep talk', 'i can do this', 'i did it', 'i finally did it', 'i finished it',
             'i got it done', 'i made it', 'stressed', 'overwhelmed', 'tired', 'exhausted',
             'sad', 'down', 'anxious', 'lonely', 'burnt out', 'burned out',
-            'what should i focus on', 'what should i do next',
+            'what should i focus on', 'what should i do next', 'i am bored', "i'm bored", 'im bored', 'nothing to do', 'what can i do now',
+            'i feel tired', 'how am i doing',
         ))
     )
     if not needs_context:
@@ -7588,6 +7774,7 @@ def _mikasa_context_for_message(raw: str) -> dict[str, Any]:
         next_item = next((item for item in items if isinstance(item, dict)
                           and item.get('status') in ('overdue', 'due', 'pending', 'scheduled', 'upcoming')
                           and item.get('type') != 'daily-rating'), None)
+        app_snapshot = summary()
         return {
             'date': date.today().isoformat(),
             'open_count': int(agenda.get('open_count') or 0),
@@ -7597,6 +7784,9 @@ def _mikasa_context_for_message(raw: str) -> dict[str, Any]:
             'today_meal': one("SELECT dm.status,r.name AS recipe_name FROM daily_meals dm JOIN recipes r ON r.id=dm.recipe_id WHERE dm.plan_date=? LIMIT 1", (date.today().isoformat(),)),
             'open_tasks': int(one("SELECT COUNT(*) AS n FROM tasks WHERE status!='done'")['n'] or 0),
             'routines_due_today': int(one('SELECT COUNT(*) AS n FROM routines WHERE next_due<=?', (date.today().isoformat(),))['n'] or 0),
+            'upcoming_bill': app_snapshot.get('upcoming_bill'),
+            'unpaid_bills': int(app_snapshot.get('unpaid_bills') or 0),
+            'shopping_open': int(one('SELECT COUNT(*) AS n FROM shopping_items WHERE checked=0')['n'] or 0),
             'daily_rating': _mikasa_daily_rating_summary(date.today().isoformat()),
         }
     except Exception as exc:
@@ -7761,8 +7951,8 @@ def _telegram_social_reply(raw: str) -> str | None:
     if rating_reply is not None:
         return rating_reply
     if low in {'how do you work', 'how do you function'}:
-        return ('I am Mikasa, the local assistant inside XROB. I use supported commands and saved XROB records, '
-                'then perform actions through validated app handlers. I do not use cloud AI or Ollama. '
+        return ('I am Mikasa, the assistant inside XROB. I read the app context supplied to me and perform supported changes through validated handlers. '
+                'I can also search public web results when you explicitly ask, then show you the source links. I do not use a cloud or local language model in this release. '
                 'Requests I cannot match are recorded in the Activity log for review. 💗')
     countdown = _mikasa_event_countdown_reply(normalized)
     if countdown is not None:
@@ -7821,9 +8011,14 @@ async def telegram_command(text: str, source: str = 'telegram') -> str:
         _record_mikasa_conversation(source, raw, localized, 'photo_confirmation')
         return localized
 
-    management = _telegram_manage_request(command_text)
-    social = None if management is not None else _telegram_social_reply(raw)
-    if management is not None:
+    web_reply = await _mikasa_web_search_reply(raw)
+    management = None if web_reply is not None else _telegram_manage_request(command_text)
+    social = None if web_reply is not None or management is not None else _telegram_social_reply(raw)
+    if web_reply is not None:
+        reply = web_reply
+        intent = 'web_search'
+        _record_mikasa_activity(source, 'web_search', 'search', 'web.search', 'processed', raw, reply)
+    elif management is not None:
         reply = mikasa_persona.command_reply(raw, management)
         intent = 'record_management'
     elif social is not None:
