@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '1.5.31'
+APP_VERSION = '1.5.32'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -123,7 +123,7 @@ CREATE TABLE IF NOT EXISTS exercises (id INTEGER PRIMARY KEY, workout_id INTEGER
 CREATE TABLE IF NOT EXISTS treadmill (id INTEGER PRIMARY KEY, date TEXT NOT NULL, duration_min REAL DEFAULT 0, distance_km REAL DEFAULT 0, speed_kmh REAL DEFAULT 0, incline REAL DEFAULT 0, calories_kcal REAL DEFAULT 0, notes TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS bills (id INTEGER PRIMARY KEY, name TEXT NOT NULL, amount_mad REAL DEFAULT 0, due_date TEXT NOT NULL, recurrence TEXT DEFAULT 'none', reminder_days INTEGER DEFAULT 3, status TEXT DEFAULT 'unpaid', paid_at TEXT, notes TEXT DEFAULT '', recurrence_day INTEGER, series_id INTEGER, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS documents (id INTEGER PRIMARY KEY, name TEXT NOT NULL, expiry_date TEXT NOT NULL, reminder_days INTEGER DEFAULT 30, reference TEXT DEFAULT '', notes TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
-CREATE TABLE IF NOT EXISTS routines (id INTEGER PRIMARY KEY, name TEXT NOT NULL, interval_days INTEGER DEFAULT 1, last_done TEXT, next_due TEXT, category TEXT DEFAULT 'personal', notes TEXT DEFAULT '', routine_time TEXT DEFAULT '10:00', routine_late_time TEXT DEFAULT NULL, routine_rollover_after_late INTEGER NOT NULL DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS routines (id INTEGER PRIMARY KEY, name TEXT NOT NULL, interval_days INTEGER DEFAULT 1, last_done TEXT, next_due TEXT, category TEXT DEFAULT 'personal', notes TEXT DEFAULT '', routine_time TEXT DEFAULT '10:00', routine_late_time TEXT DEFAULT NULL, routine_rollover_after_late INTEGER NOT NULL DEFAULT 0, keep_schedule_on_late INTEGER NOT NULL DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS routine_logs (id INTEGER PRIMARY KEY, routine_id INTEGER NOT NULL, completed_at TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'manual', FOREIGN KEY(routine_id) REFERENCES routines(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS notification_log (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, item_id INTEGER NOT NULL, reminder_date TEXT NOT NULL, UNIQUE(kind,item_id,reminder_date));
 CREATE TABLE IF NOT EXISTS app_migrations (name TEXT PRIMARY KEY, applied_at TEXT DEFAULT CURRENT_TIMESTAMP);
@@ -548,6 +548,8 @@ def init_db():
             c.execute("ALTER TABLE routines ADD COLUMN routine_late_time TEXT DEFAULT NULL")
         if 'routine_rollover_after_late' not in routine_columns:
             c.execute('ALTER TABLE routines ADD COLUMN routine_rollover_after_late INTEGER NOT NULL DEFAULT 0')
+        if 'keep_schedule_on_late' not in routine_columns:
+            c.execute('ALTER TABLE routines ADD COLUMN keep_schedule_on_late INTEGER NOT NULL DEFAULT 0')
         routine_log_columns = {r['name'] for r in c.execute('PRAGMA table_info(routine_logs)').fetchall()}
         if 'source' not in routine_log_columns:
             c.execute("ALTER TABLE routine_logs ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'")
@@ -626,7 +628,7 @@ TABLES = {
  'treadmill': ('treadmill', ['date','duration_min','distance_km','speed_kmh','incline','calories_kcal','notes']),
  'bills': ('bills', ['name','amount_mad','due_date','recurrence','reminder_days','status','paid_at','notes']),
  'documents': ('documents', ['name','expiry_date','reminder_days','reference','notes']),
- 'routines': ('routines', ['name','interval_days','last_done','next_due','category','notes','routine_time','routine_late_time','routine_rollover_after_late']),
+ 'routines': ('routines', ['name','interval_days','last_done','next_due','category','notes','routine_time','routine_late_time','routine_rollover_after_late','keep_schedule_on_late']),
  'recipes': ('recipes', ['name','calories_kcal','ingredients_json','eating_interval_days','batch_plates','meal_source','plates_ready','excluded_weekdays_json','remind_when_empty']),
  'meal_cook_reminders': ('meal_cook_reminders', ['recipe_id','due_date','status']),
  'meal_plans': ('meal_plans', ['plan_date','meal_type','recipe_id','servings','notes']),
@@ -668,7 +670,7 @@ async def add_security_and_cache_headers(request, call_next):
     response.headers.setdefault('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
     response.headers.setdefault(
         'Content-Security-Policy',
-        "default-src 'self'; script-src 'self' 'sha256-ZNPaq9X6jeLEnOr2y48MwQmHYk7F1u4n30VXU0EjlbU='; "
+        "default-src 'self'; script-src 'self' 'sha256-VEo4rrClcErqXgAzD91V0zeRf7eKq4yOTb8cv9O780g='; "
         "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
         "object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
     )
@@ -1446,7 +1448,7 @@ MIKASA_CAPABILITY_CATALOG = [
     ('Daily planning', ['/today', 'today please', "what's on today", 'tomorrow plan', '/tomorrow', '/week', 'next 7 days', 'what needs my attention', 'what did I finish today']),
     ('Tasks', ['task Study tomorrow at 18:00', 'task done Study', '/tasks', 'what are my tasks', 'edit task Study | due_date=tomorrow', 'delete task Study']),
     ('Events and appointments', ['/event Dentist|25/11/26 10:00', 'add event Dentist|25/11/26 10:00', '/agenda', 'show my agenda', 'how many days left for exams']),
-    ('Routines', ['/routines', 'what are my routines', 'done Shower', 'shower done', 'I showered', 'I took a shower', 'add routine Stretching every 2 days at 08:00', 'edit routine Shower | interval_days=2']),
+    ('Routines', ['/routines', 'what are my routines', 'done Shower', 'shower done', 'I showered', 'I took a shower', 'add routine Stretching every 2 days at 08:00', 'edit routine Shower | interval_days=2', 'edit routine Read Sourat Al-Kahf | keep_schedule=1']),
     ('Fitness and weight', ['weight 82.4', 'treadmill 30', 'treadmill 30 yesterday', 'log workout Upper body', 'add workout plan Monday|Upper body', '/fitness', '/fitnessweek', 'what is my current weight', 'has my weight increased or decreased', 'weight trend']),
     ('Meals and cooking', ['/meals', '/choosemeal', '/mealplan', "what's for dinner", 'YES', 'NO', 'undo eaten', '/undo_eaten', '/addrecipe', '/stock Chicken|3', '/homemeals', '/outsidemeals', 'edit recipe Chicken | plates_ready=4']),
     ('Shopping', ['/shopping', '/additem', 'add shopping item tomatoes', 'bought tomatoes', 'edit shopping tomatoes | checked=yes']),
@@ -1680,7 +1682,7 @@ def export_mikasa_coverage_report():
     ])
     return PlainTextResponse(
         '\n'.join(lines).rstrip() + '\n',
-        headers={'Content-Disposition': 'attachment; filename="mikasa-message-coverage-v1.5.31.txt"'},
+        headers={'Content-Disposition': 'attachment; filename="mikasa-message-coverage-v1.5.32.txt"'},
     )
 
 
@@ -3146,13 +3148,47 @@ def validate_routine_schedule(data: dict[str, Any], existing: dict[str, Any] | N
         raise HTTPException(400, 'Late reminder time must be later than the routine time.')
 
 
+def _routine_flag(value: Any) -> int:
+    return 1 if (value is True or str(value).strip().lower() in ('1', 'true', 'yes', 'on')) else 0
+
+
 def normalize_routine_rollover(data: dict[str, Any], existing: dict[str, Any] | None = None) -> None:
-    """Allow automatic next-day rollover only when a late reminder is configured."""
+    """Allow next-day rollover only with a late reminder and without cadence-lock mode."""
     existing = existing or {}
     late_time = data.get('routine_late_time', existing.get('routine_late_time'))
-    raw = data.get('routine_rollover_after_late', existing.get('routine_rollover_after_late', 0))
-    enabled = str(raw).strip().lower() in ('1', 'true', 'yes', 'on')
-    data['routine_rollover_after_late'] = 1 if late_time and enabled else 0
+    keep_schedule = _routine_flag(data.get('keep_schedule_on_late', existing.get('keep_schedule_on_late', 0)))
+    enabled = _routine_flag(data.get('routine_rollover_after_late', existing.get('routine_rollover_after_late', 0)))
+    # These settings conflict: cadence-lock must retain the original due-date
+    # anchor until completion, while rollover deliberately replaces it.
+    data['routine_rollover_after_late'] = 1 if late_time and enabled and not keep_schedule else 0
+    data['keep_schedule_on_late'] = keep_schedule
+
+
+def routine_next_due_after_completion(
+    routine: dict[str, Any], completed_on: date, anchor_date: str | None = None,
+) -> str:
+    """Return the next due date, optionally preserving the original interval cadence.
+
+    With keep_schedule_on_late enabled, completing an overdue routine advances
+    from its scheduled due date by whole intervals until the next occurrence is
+    strictly after the completion date. A late Friday completion on Saturday
+    therefore remains due next Friday instead of drifting to Saturday.
+    Early and on-time completions retain the normal completion-date + interval
+    behavior.
+    """
+    interval = max(1, int(routine.get('interval_days') or 1))
+    keep_schedule = _routine_flag(routine.get('keep_schedule_on_late', 0))
+    raw_anchor = anchor_date or routine.get('next_due')
+    if keep_schedule and raw_anchor:
+        try:
+            scheduled = date.fromisoformat(str(raw_anchor))
+        except (TypeError, ValueError):
+            scheduled = None
+        if scheduled is not None and scheduled < completed_on:
+            while scheduled <= completed_on:
+                scheduled += timedelta(days=interval)
+            return scheduled.isoformat()
+    return (completed_on + timedelta(days=interval)).isoformat()
 
 
 def validate_date_field(value: Any, label: str) -> str | None:
@@ -3201,8 +3237,7 @@ def auto_complete_matching_routines(completed_on: date, matcher) -> int:
     for routine in rows('SELECT * FROM routines'):
         if not matcher(routine):
             continue
-        interval = max(1, int(routine.get('interval_days') or 1))
-        next_due = (completed_on + timedelta(days=interval)).isoformat()
+        next_due = routine_next_due_after_completion(routine, completed_on, routine.get('next_due'))
         with connect() as c:
             c.execute('BEGIN IMMEDIATE')
             source = 'weight' if matcher is is_weight_routine else 'treadmill'
@@ -3262,8 +3297,10 @@ def roll_forward_late_routine(routine_id: int, reminder_day: date) -> bool:
     tomorrow = (reminder_day + timedelta(days=1)).isoformat()
     with connect() as c:
         c.execute('BEGIN IMMEDIATE')
-        current = c.execute('SELECT next_due,routine_late_time,routine_rollover_after_late FROM routines WHERE id=?', (routine_id,)).fetchone()
-        if not current or not current['routine_late_time'] or not int(current['routine_rollover_after_late'] or 0):
+        current = c.execute('SELECT next_due,routine_late_time,routine_rollover_after_late,keep_schedule_on_late FROM routines WHERE id=?', (routine_id,)).fetchone()
+        if (not current or not current['routine_late_time']
+                or not int(current['routine_rollover_after_late'] or 0)
+                or int(current['keep_schedule_on_late'] or 0)):
             return False
         try:
             due = date.fromisoformat(current['next_due']) if current['next_due'] else None
@@ -3292,18 +3329,21 @@ def normalize_overdue_routine_dates(current_day: date) -> int:
                            WHERE next_due IS NOT NULL AND next_due<?
                              AND routine_late_time IS NOT NULL
                              AND TRIM(routine_late_time)!=''
-                             AND routine_rollover_after_late=1''', (day, day))
+                             AND routine_rollover_after_late=1
+                             AND COALESCE(keep_schedule_on_late,0)=0''', (day, day))
         return cur.rowcount
 
 
 def _recalculate_routine_after_activity_removal(c: sqlite3.Connection, routine_id: int) -> None:
     """Rebuild a routine's last/next dates after an auto-completing activity is removed."""
-    routine = c.execute('SELECT interval_days FROM routines WHERE id=?', (routine_id,)).fetchone()
+    routine = c.execute('SELECT * FROM routines WHERE id=?', (routine_id,)).fetchone()
     if not routine:
         return
     latest = c.execute('SELECT MAX(completed_at) FROM routine_logs WHERE routine_id=?', (routine_id,)).fetchone()[0]
-    interval = max(1, int(routine['interval_days'] or 1))
-    next_due = (date.fromisoformat(latest) + timedelta(days=interval)).isoformat() if latest else date.today().isoformat()
+    if latest:
+        next_due = routine_next_due_after_completion(dict(routine), date.fromisoformat(latest), routine['next_due'])
+    else:
+        next_due = date.today().isoformat()
     c.execute('UPDATE routines SET last_done=?,next_due=? WHERE id=?', (latest, next_due, routine_id))
 
 
@@ -3381,11 +3421,22 @@ def create_resource(resource: str, payload: Payload):
     if resource == 'routines':
         data.setdefault('routine_time', '10:00')
         data.setdefault('routine_late_time', None)
+        data.setdefault('interval_days', 1)
         data.setdefault('next_due', date.today().isoformat())
+        try:
+            raw_interval = float(data.get('interval_days', 1))
+            interval_days = int(raw_interval)
+            if not math.isfinite(raw_interval) or raw_interval != interval_days or not 1 <= interval_days <= 365:
+                raise ValueError()
+            data['interval_days'] = interval_days
+        except (TypeError, ValueError, OverflowError):
+            raise HTTPException(400, 'Routine repeat interval must be a whole number from 1 to 365 days.')
         data['next_due'] = validate_date_field(data.get('next_due'), 'Routine next due date')
         if data.get('last_done'): data['last_done'] = validate_date_field(data.get('last_done'), 'Routine last completed date')
         validate_routine_schedule(data)
         normalize_routine_rollover(data)
+        if data['keep_schedule_on_late'] and data['interval_days'] < 2:
+            raise HTTPException(400, 'Keeping a scheduled cycle requires a repeat interval of at least 2 days.')
     treadmill_day = None
     if resource == 'treadmill':
         try:
@@ -3656,8 +3707,36 @@ def update_resource(resource: str, item_id: int, payload: Payload):
         existing_routine = one('SELECT * FROM routines WHERE id=?',(item_id,))
         if not existing_routine:
             raise HTTPException(404, 'Routine not found')
+        if 'interval_days' in data:
+            try:
+                raw_interval = float(data['interval_days'])
+                interval_days = int(raw_interval)
+                if not math.isfinite(raw_interval) or raw_interval != interval_days or not 1 <= interval_days <= 365:
+                    raise ValueError()
+                data['interval_days'] = interval_days
+            except (TypeError, ValueError, OverflowError):
+                raise HTTPException(400, 'Routine repeat interval must be a whole number from 1 to 365 days.')
         validate_routine_schedule(data, existing_routine)
         normalize_routine_rollover(data, existing_routine)
+        effective_interval = int(data.get('interval_days', existing_routine.get('interval_days') or 1))
+        if data['keep_schedule_on_late'] and effective_interval < 2:
+            raise HTTPException(400, 'Keeping a scheduled cycle requires a repeat interval of at least 2 days.')
+        # Earlier releases could roll overdue routines forward one day at a time.
+        # When cadence preservation is enabled for the first time, recover the
+        # original cycle from the last actual completion where possible.
+        was_preserving = _routine_flag(existing_routine.get('keep_schedule_on_late', 0))
+        if data['keep_schedule_on_late'] and not was_preserving and 'next_due' not in data:
+            previous_done = existing_routine.get('last_done')
+            # If there is no completion history, recover the first cycle date
+            # from creation only when the old automatic rollover was enabled.
+            anchor_seed = previous_done
+            if not anchor_seed and existing_routine.get('routine_late_time') and _routine_flag(existing_routine.get('routine_rollover_after_late', 0)):
+                anchor_seed = str(existing_routine.get('created_at') or '')[:10]
+            if anchor_seed:
+                try:
+                    data['next_due'] = (date.fromisoformat(anchor_seed) + timedelta(days=effective_interval)).isoformat()
+                except (TypeError, ValueError):
+                    pass
     if resource == 'recipes':
         existing_recipe = one('SELECT * FROM recipes WHERE id=?', (item_id,))
         if not existing_recipe:
@@ -3781,13 +3860,28 @@ def update_resource(resource: str, item_id: int, payload: Payload):
         try:
             interval_raw=float(data['interval_days'])
             interval=int(interval_raw)
-            if interval_raw != interval: raise ValueError()
-        except (TypeError,ValueError):
-            raise HTTPException(400,'Repeat interval must be a positive number of days.')
-        existing=one('SELECT last_done FROM routines WHERE id=?',(item_id,))
-        reference=date.fromisoformat(existing['last_done']) if existing and existing.get('last_done') else date.today()
+            if not math.isfinite(interval_raw) or interval_raw != interval or not 1 <= interval <= 365:
+                raise ValueError()
+        except (TypeError,ValueError,OverflowError):
+            raise HTTPException(400,'Repeat interval must be a whole number from 1 to 365 days.')
         data['interval_days']=interval
-        data['next_due']=(reference+timedelta(days=interval)).isoformat()
+        existing=one('SELECT * FROM routines WHERE id=?',(item_id,))
+        keep_schedule = _routine_flag(data.get('keep_schedule_on_late', existing.get('keep_schedule_on_late', 0))) if existing else False
+        if not keep_schedule:
+            reference=date.fromisoformat(existing['last_done']) if existing and existing.get('last_done') else date.today()
+            data['next_due']=(reference+timedelta(days=interval)).isoformat()
+        elif 'next_due' not in data and existing:
+            # In cadence mode, preserve the next scheduled date when no previous
+            # completion/legacy rollover anchor is available. Otherwise rebuild
+            # it from the last completion (or the creation date after old rollover).
+            anchor_seed=existing.get('last_done')
+            if not anchor_seed and existing.get('routine_late_time') and _routine_flag(existing.get('routine_rollover_after_late', 0)):
+                anchor_seed=str(existing.get('created_at') or '')[:10]
+            if anchor_seed:
+                try:
+                    data['next_due']=(date.fromisoformat(anchor_seed)+timedelta(days=interval)).isoformat()
+                except (TypeError,ValueError):
+                    pass
     with connect() as c:
         cur=c.execute(f"UPDATE {table} SET {','.join(k+'=?' for k in data)} WHERE id=?", [*data.values(),item_id])
         if cur.rowcount == 0: raise HTTPException(404,'Record not found')
@@ -3947,7 +4041,7 @@ def complete_routine(routine_id:int):
                   (routine_id,today.isoformat()))
         latest = c.execute('SELECT MAX(completed_at) FROM routine_logs WHERE routine_id=?',(routine_id,)).fetchone()[0] or today.isoformat()
         latest_date = date.fromisoformat(latest)
-        next_due = (latest_date+timedelta(days=max(1,int(r['interval_days'])))).isoformat()
+        next_due = routine_next_due_after_completion(dict(r), latest_date, r.get('next_due'))
         c.execute('UPDATE routines SET last_done=?,next_due=? WHERE id=?',(latest,next_due,routine_id))
     return one('SELECT * FROM routines WHERE id=?',(routine_id,))
 
@@ -3985,7 +4079,7 @@ def edit_routine_last_record(routine_id: int, payload: Payload):
             c.execute("INSERT INTO routine_logs(routine_id,completed_at,source) VALUES(?,?,'manual')",(routine_id,completed))
         latest_after=c.execute('SELECT MAX(completed_at) AS completed_at FROM routine_logs WHERE routine_id=?',(routine_id,)).fetchone()['completed_at']
         latest_after=latest_after or completed
-        next_due=(date.fromisoformat(latest_after)+timedelta(days=interval)).isoformat()
+        next_due=routine_next_due_after_completion(dict(r), date.fromisoformat(latest_after), r.get('next_due'))
         c.execute('UPDATE routines SET last_done=?,next_due=? WHERE id=?',(latest_after,next_due,routine_id))
     return one('SELECT * FROM routines WHERE id=?',(routine_id,))
 
@@ -5147,7 +5241,7 @@ TELEGRAM_EDIT_FIELD_ALIASES = {
     'tasks': {'name': 'title', 'date': 'due_date', 'due': 'due_date', 'time': 'due_time'},
     'events': {'name': 'title', 'date': 'start_at', 'when': 'start_at', 'time': 'start_at'},
     'bills': {'amount': 'amount_mad', 'due': 'due_date', 'date': 'due_date'},
-    'routines': {'interval': 'interval_days', 'every': 'interval_days', 'time': 'routine_time', 'due': 'next_due', 'date': 'next_due'},
+    'routines': {'interval': 'interval_days', 'every': 'interval_days', 'time': 'routine_time', 'due': 'next_due', 'date': 'next_due', 'keep_schedule': 'keep_schedule_on_late', 'keep_weekday': 'keep_schedule_on_late'},
     'documents': {'date': 'expiry_date', 'expiry': 'expiry_date', 'expires': 'expiry_date'},
     'recipes': {'stock': 'plates_ready', 'plates': 'plates_ready', 'calories': 'calories_kcal', 'kcal': 'calories_kcal', 'interval': 'eating_interval_days'},
     'shopping_items': {'done': 'checked', 'purchased': 'checked', 'status': 'checked'},
@@ -5237,7 +5331,7 @@ def _telegram_parse_management_fields(resource: str, specification: str) -> dict
                 fields[key] = parsed.strftime('%H:%M')
         elif key in {'amount_mad', 'kg', 'duration_min', 'distance_km', 'speed_kmh', 'incline', 'calories_kcal', 'weight_kg', 'servings'}:
             fields[key] = None if value.lower() in {'none', 'clear'} and key == 'calories_kcal' else float(value.replace(',', '.'))
-        elif key in {'interval_days', 'reminder_days', 'routine_rollover_after_late', 'plates_ready', 'eating_interval_days', 'batch_plates', 'sets', 'checked'}:
+        elif key in {'interval_days', 'reminder_days', 'routine_rollover_after_late', 'keep_schedule_on_late', 'plates_ready', 'eating_interval_days', 'batch_plates', 'sets', 'checked'}:
             if key == 'checked':
                 if value.lower() in {'yes', 'true', '1', 'done', 'purchased', 'checked'}:
                     fields[key] = 1
