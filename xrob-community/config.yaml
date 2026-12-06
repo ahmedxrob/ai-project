@@ -1,0 +1,39 @@
+name: XROB Community
+description: Multi-agent Telegram community with independent Weather Pro, Football Pro and specialist bots.
+version: 0.3.0
+slug: xrob_community
+init: false
+startup: services
+boot: auto
+arch:
+  - amd64
+ports:
+  8088/tcp: 8088
+ports_description:
+  8088/tcp: XROB Community dashboard and API
+map:
+  - addon_config:rw
+ingress: true
+ingress_port: 8088
+ingress_stream: false
+panel_icon: mdi:robot-happy
+panel_title: XROB Community
+webui: "http://[HOST]:[PORT:8088]"
+options:
+  admin_username: admin
+  admin_password: ""
+  encryption_key: ""
+  timezone: Africa/Casablanca
+  telegram_group_id: ""
+  api_football_key: ""
+  football_data_token: ""
+  log_level: INFO
+schema:
+  admin_username: str
+  admin_password: password
+  encryption_key: str
+  timezone: str
+  telegram_group_id: str
+  api_football_key: str
+  football_data_token: str
+  log_level: list(TRACE|DEBUG|INFO|WARNING|ERROR)
