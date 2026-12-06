@@ -7,12 +7,12 @@ from main import AgentError, BaseAgent, create_agent, get_agent_class, hub, list
 
 
 class Agent(BaseAgent):
-    sort_order = 90
+    sort_order = 0
     kind = "community"
-    plugin_version = "1.1.1"
-    display_name = "XROB Community"
-    description = "Your bot team coordinator: see who's available, ask specialists, or get one combined briefing."
-    icon = "🤝"
+    plugin_version = "1.0.0"
+    display_name = "XROB Community President"
+    description = "The community's president: welcomes members, maintains the specialist roster and recognizes its King."
+    icon = "👑"
     default_id = "community"
     protected = True
     scheduled = False
@@ -22,10 +22,11 @@ class Agent(BaseAgent):
     )
     natural_language_command = "ask"
     telegram_commands = [
-        {"command": "start", "description": "Meet your XROB bot team"},
-        {"command": "agents", "description": "See your bots and their status"},
-        {"command": "briefing", "description": "Get a combined home, weather and football update"},
-        {"command": "ask", "description": "Ask the right specialist a question"},
+        {"command": "start", "description": "Meet the community president"},
+        {"command": "agents", "description": "See the specialist roster"},
+        {"command": "briefing", "description": "Get a combined community briefing"},
+        {"command": "ask", "description": "Ask the right specialist"},
+        {"command": "welcome", "description": "Welcome the group"},
         {"command": "weather", "description": "Ask Weather Pro"},
         {"command": "solar", "description": "Ask SolarBot"},
         {"command": "matches", "description": "Ask Football Pro"},
@@ -37,7 +38,9 @@ class Agent(BaseAgent):
 
     async def report(self) -> str:
         bots = list_agents()
-        lines = ["🤝 Your XROB team is here:"]
+        king = self.king_name()
+        owner_ready = bool(__import__("main").db.get_setting("owner_user_id", "").strip())
+        lines = ["👑 XROB Community President · Daily report", f"The King: {king} · {'recognized' if owner_ready else 'identity not configured yet'}", "", "Specialist roster:"]
         for item in bots:
             try:
                 specialist = get_agent_class(item["kind"])
@@ -55,8 +58,32 @@ class Agent(BaseAgent):
             else:
                 state = "starting"
             lines.append(f"{icon} {label} · {state}")
-        lines.append("\nAsk me for /weather, /solar, /matches or /briefing. I'll bring the right specialist in.")
+        lines.append("\nMy duties: welcome new members, keep the bot roster healthy, route requests and keep the group lively and respectful.")
+        if owner_ready:
+            lines.append(f"When {king} joins or speaks, I will make sure the group sees a respectful greeting and a reminder to welcome him.")
+        lines.append("Use /briefing, /ask, /welcome or /king. Use /whoami to configure the King's Telegram ID.")
         return "\n".join(lines)
+
+    def welcome_members(self, members: list[dict[str, Any]]) -> str:
+        if not members:
+            return ""
+        greetings: list[str] = []
+        owner_id = __import__("main").db.get_setting("owner_user_id", "").strip()
+        for member in members[:20]:
+            # Group service messages also include newly-added bots; keep the
+            # welcome stream focused on human community members.
+            if member.get("is_bot"):
+                continue
+            user_id = str(member.get("id", ""))
+            if not user_id:
+                continue
+            full_name = " ".join(str(member.get(key) or "").strip() for key in ("first_name", "last_name")).strip()
+            label = full_name or str(member.get("username") or "new member")
+            if owner_id and user_id == owner_id:
+                greetings.append(f"👑 Please rise — {self.king_name()} has joined the community. Welcome, Your Majesty!")
+            else:
+                greetings.append(f"🤝 Welcome, {label}! You are now part of the XROB Community. Make yourself at home and keep the banter friendly.")
+        return "\n".join(greetings)
 
     async def _specialist_report(self, kind: str) -> str:
         item = next((row for row in list_agents() if row["kind"] == kind), None)
@@ -72,20 +99,16 @@ class Agent(BaseAgent):
         return f"{cls.icon} {cls.display_name}\n{result}"
 
     async def _briefing(self) -> str:
-        sections = await asyncio.gather(
-            self._specialist_report("weather"),
-            self._specialist_report("solar"),
-            self._specialist_report("football"),
-        )
-        return "🤝 Your community briefing\n\n" + "\n\n".join(sections)
+        available = [kind for kind in ("weather", "solar", "football") if any(x["kind"] == kind for x in list_agents())]
+        sections = await asyncio.gather(*(self._specialist_report(kind) for kind in available))
+        return "👑 Community briefing\n\n" + "\n\n".join(sections)
 
     async def _ask_specialists(self, question: str) -> str:
         query = question.casefold().strip()
         if not query:
-            return "Tell me what you need: weather, solar and battery, or football. You can also use /briefing for the whole team."
+            return "Tell me what you need: weather, solar and battery, football, or /briefing for the whole team."
         if any(term in query for term in ("everything", "all bots", "full briefing", "whole team", "all topics")):
             return await self._briefing()
-
         topic_terms = {
             "weather": ("weather", "forecast", "rain", "temperature", "wind", "sun", "uv", "umbrella"),
             "solar": ("solar", "pv", "battery", "inverter", "electricity", "power", "production", "generation", "energy"),
@@ -108,9 +131,14 @@ class Agent(BaseAgent):
             return f"📍 This chat's ID is {chat_id}."
         if command in {"briefing", "summary", "all"}:
             return await self._briefing()
+        if command == "welcome":
+            king = self.king_name()
+            if __import__("main").db.get_setting("owner_user_id", "").strip():
+                return f"🤝 Welcome, everyone. Please give {king} a warm greeting when he joins or speaks. Keep the jokes about football, not about people, and look out for one another."
+            return "🤝 Welcome, everyone. The King identity can be linked in Settings after sending /whoami. Keep the jokes about football, not about people, and look out for one another."
         direct_routes = {"weather": "weather", "solar": "solar", "matches": "football", "football": "football"}
         if command in direct_routes:
             return await self._specialist_report(direct_routes[command])
         if command == "ask":
             return await self._ask_specialists(argument)
-        return "Try /agents to meet the team, /ask to reach a specialist, or /briefing for one combined update."
+        return await super().handle_command(command, argument, chat_id)
