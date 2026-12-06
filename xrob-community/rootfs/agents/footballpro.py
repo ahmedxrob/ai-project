@@ -9,6 +9,8 @@ import unicodedata
 from datetime import date, datetime
 from typing import Any
 from urllib.parse import urlsplit
+
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -38,6 +40,7 @@ _BADGE_MISS_CACHE_SECONDS = 8 * 60 * 60
 _BADGE_MANIFEST_CACHE_SECONDS = 12 * 60 * 60
 _dataset_cache: dict[str, tuple[float, str]] = {}
 _badge_cache: dict[str, tuple[float, str | None]] = {}
+_badge_image_cache: dict[str, tuple[float, bytes]] = {}
 _badge_manifest_cache: tuple[float, list[dict[str, Any]]] | None = None
 _TEAM_SEARCH_ALIASES = {
     "spurs": "Tottenham",
@@ -108,9 +111,9 @@ def _safe_badge_url(value: Any) -> str:
 class Agent(BaseAgent):
     sort_order = 20
     kind = "football"
-    plugin_version = "1.3.0"
+    plugin_version = "1.4.0"
     display_name = "Football Pro"
-    description = "Favourite-team fixtures and results, with club crests attached to Telegram reports when available."
+    description = "Favourite-team fixtures and results displayed in one polished match card, with each club crest beside its team name."
     icon = "⚽"
     default_id = "football-pro"
     protected = True
@@ -133,7 +136,7 @@ class Agent(BaseAgent):
         {"key": "favorite_teams", "label": "Favourite teams (one per line)", "type": "list", "placeholder": "e.g. Real Madrid, Barcelona, Arsenal, Liverpool"},
         {"key": "favorite_leagues", "label": "Favourite leagues / competitions (one per line)", "type": "list", "default": list(DEFAULT_COMPETITIONS), "placeholder": "Premier League\nLaLiga\nUEFA Champions League"},
         {"key": "max_recommendations", "label": "Maximum recommendations", "type": "number", "min": 1, "max": 10, "default": 7},
-        {"key": "club_badges_enabled", "label": "Attach club crests to Telegram reports", "type": "checkbox", "default": True},
+        {"key": "club_badges_enabled", "label": "Show club crests on the match card", "type": "checkbox", "default": True, "help": "When enabled, Telegram receives one combined match card with both teams and their crests together. It does not send a text report followed by separate logo images."},
     ]
 
     def __init__(self, config: dict[str, Any]):
@@ -155,7 +158,7 @@ class Agent(BaseAgent):
 
     async def handle_command(self, command: str, argument: str, chat_id: int | str) -> str:
         if command in {"start", "help"}:
-            return "⚽ Football Pro is ready. Use /matches for today, /week for the next 7 days, /teams or /leagues. Club crests are attached to Telegram reports when available."
+            return "⚽ Football Pro is ready. Use /matches for today, /week for the next 7 days, /teams or /leagues. Match cards show club crests beside the team names when available."
         if command in {"matches", "football", "fixtures", "report", "status"}:
             return await self.report()
         if command == "week":
@@ -211,8 +214,6 @@ class Agent(BaseAgent):
             if match.get("favourite_team"):
                 status += " · your team"
             lines.append(f"\n{date_label}: {match['home']} vs {match['away']}\n{match['league']}{time_label}{status}")
-        if self.config.get("club_badges_enabled", True):
-            lines.append("\n🛡️ Club crests are attached below when the badge source has them.")
         lines.append("\nFixture data refreshes daily; this is not a live-score feed.")
         return "\n".join(lines)
 
@@ -278,40 +279,151 @@ class Agent(BaseAgent):
             # Badge failures never block match data or Telegram text delivery.
             return ""
 
-    async def telegram_media(self) -> list[dict[str, Any]]:
-        """Build Telegram photo-album entries from cached fixtures and verified badge URLs."""
+    @staticmethod
+    def _font(size: int, bold: bool = False) -> ImageFont.ImageFont:
+        candidates = (
+            "/usr/share/fonts/ttf-dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/ttf-dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        )
+        for path in candidates:
+            try:
+                return ImageFont.truetype(path, size=size)
+            except OSError:
+                continue
+        return ImageFont.load_default()
+
+    @staticmethod
+    def _fit_text(draw: ImageDraw.ImageDraw, text: str, max_width: int, size: int, bold: bool = True) -> tuple[str, ImageFont.ImageFont]:
+        candidate = str(text or "").strip()
+        font = Agent._font(size, bold)
+        while candidate and draw.textbbox((0, 0), candidate, font=font)[2] > max_width and len(candidate) > 5:
+            candidate = candidate[:-2].rstrip() + "…"
+        return candidate or "Unknown team", font
+
+    @staticmethod
+    def _paste_badge(canvas: Image.Image, draw: ImageDraw.ImageDraw, image_bytes: bytes | None, name: str, x: int, y: int, size: int) -> None:
+        if image_bytes:
+            try:
+                with Image.open(io.BytesIO(image_bytes)) as source:
+                    badge = ImageOps.contain(source.convert("RGBA"), (size, size), method=Image.Resampling.LANCZOS)
+                canvas.alpha_composite(badge, (x + (size - badge.width) // 2, y + (size - badge.height) // 2))
+                return
+            except (OSError, ValueError, Image.DecompressionBombError):
+                pass
+        initials = "".join(part[0] for part in str(name).replace("&", " ").split()[:2]).upper() or "FC"
+        draw.ellipse((x + 4, y + 4, x + size - 4, y + size - 4), fill=(43, 57, 82, 255), outline=(100, 126, 165, 255), width=2)
+        font = Agent._font(20, True)
+        box = draw.textbbox((0, 0), initials, font=font)
+        draw.text((x + (size - (box[2] - box[0])) // 2, y + (size - (box[3] - box[1])) // 2 - box[1]), initials, font=font, fill=(231, 239, 255, 255))
+
+    def _render_match_card(self, badge_images: dict[str, bytes]) -> bytes:
+        matches = self._last_selected[:10]
+        width, header_height, row_height, footer_height = 1280, 184, 112, 70
+        height = header_height + row_height * len(matches) + footer_height
+        canvas = Image.new("RGBA", (width, height), (10, 16, 29, 255))
+        draw = ImageDraw.Draw(canvas)
+        draw.rounded_rectangle((18, 18, width - 18, height - 18), radius=28, fill=(16, 26, 45, 255), outline=(54, 72, 103, 255), width=2)
+        draw.text((48, 38), "XROB  /  FOOTBALL PRO", font=self._font(19, True), fill=(150, 174, 214, 255))
+        title = "TODAY'S MATCHES" if len(matches) and all(m.get("date") == (self._today.isoformat() if self._today else "") for m in matches) else "MATCHDAY FIXTURES"
+        draw.text((48, 72), title, font=self._font(38, True), fill=(245, 248, 255, 255))
+        date_label = self._today.strftime("%A, %d %B %Y").replace(" 0", " ") if self._today else "Matchday"
+        draw.text((48, 128), date_label, font=self._font(19), fill=(145, 164, 194, 255))
+        draw.rounded_rectangle((965, 54, 1225, 116), radius=18, fill=(36, 55, 85, 255), outline=(66, 92, 131, 255), width=1)
+        count_label = f"{len(matches)} MATCH" if len(matches) == 1 else f"{len(matches)} MATCHES"
+        box = draw.textbbox((0, 0), count_label, font=self._font(18, True))
+        draw.text((1095 - (box[2] - box[0]) // 2, 76), count_label, font=self._font(18, True), fill=(196, 216, 247, 255))
+
+        for index, match in enumerate(matches):
+            top = header_height + index * row_height
+            bottom = top + row_height - 8
+            fill = (23, 36, 59, 255) if index % 2 == 0 else (19, 31, 52, 255)
+            draw.rounded_rectangle((34, top, width - 34, bottom), radius=18, fill=fill, outline=(42, 60, 88, 255), width=1)
+            league = str(match.get("league", "Football")).upper()
+            draw.text((58, top + 13), league[:58], font=self._font(14, True), fill=(139, 165, 203, 255))
+            raw_date = str(match.get("date", ""))
+            if self._today and raw_date == self._today.isoformat():
+                date_text = "TODAY"
+            else:
+                try:
+                    date_text = datetime.strptime(raw_date, "%Y-%m-%d").strftime("%a, %d %b").replace(" 0", " ")
+                except ValueError:
+                    date_text = raw_date or "DATE TBC"
+            time_text = str(match.get("time") or "TIME TBC")
+            draw.text((1000, top + 13), f"{date_text}  /  {time_text}", font=self._font(14, True), fill=(168, 190, 222, 255))
+
+            home, away = str(match.get("home") or "Home"), str(match.get("away") or "Away")
+            badge_size, badge_y = 64, top + 34
+            self._paste_badge(canvas, draw, badge_images.get(home), home, 56, badge_y, badge_size)
+            self._paste_badge(canvas, draw, badge_images.get(away), away, 1160, badge_y, badge_size)
+            home_text, home_font = self._fit_text(draw, home, 410, 26, True)
+            away_text, away_font = self._fit_text(draw, away, 410, 26, True)
+            draw.text((135, top + 51), home_text, font=home_font, fill=(242, 246, 255, 255))
+            away_box = draw.textbbox((0, 0), away_text, font=away_font)
+            draw.text((1138 - (away_box[2] - away_box[0]), top + 51), away_text, font=away_font, fill=(242, 246, 255, 255))
+            center_text = f"FT  {match['score']}" if match.get("score") else "VS"
+            center_font = self._font(26, True)
+            center_box = draw.textbbox((0, 0), center_text, font=center_font)
+            draw.text((640 - (center_box[2] - center_box[0]) // 2, top + 50), center_text, font=center_font, fill=(177, 157, 255, 255))
+            if match.get("favourite_team"):
+                draw.rounded_rectangle((550, top + 82, 730, top + 103), radius=8, fill=(77, 60, 31, 255))
+                fav_font = self._font(10, True)
+                fav_text = "YOUR TEAM"
+                fav_box = draw.textbbox((0, 0), fav_text, font=fav_font)
+                draw.text((640 - (fav_box[2] - fav_box[0]) // 2, top + 87), fav_text, font=fav_font, fill=(255, 211, 126, 255))
+
+        footer_y = height - 51
+        draw.text((48, footer_y), "Fixture data refreshes daily  |  Not a live-score feed", font=self._font(14), fill=(119, 141, 174, 255))
+        output = io.BytesIO()
+        canvas.convert("RGB").save(output, format="PNG", optimize=True)
+        return output.getvalue()
+
+    async def _download_badge(self, client: httpx.AsyncClient, url: str) -> bytes | None:
+        now = time.monotonic()
+        cached = _badge_image_cache.get(url)
+        if cached and now - cached[0] < _BADGE_CACHE_SECONDS:
+            return cached[1]
+        try:
+            response = await client.get(url)
+            response.raise_for_status()
+            content = response.content
+            if not content or len(content) > 2_000_000:
+                return None
+            with Image.open(io.BytesIO(content)) as image:
+                image.verify()
+            _badge_image_cache[url] = (now, content)
+            return content
+        except (httpx.HTTPError, OSError, ValueError, Image.DecompressionBombError):
+            return None
+
+    async def telegram_report_card(self) -> bytes | None:
+        """Return one image containing the whole fixture board and inline home/away crests."""
         if not self.config.get("club_badges_enabled", True) or not self._last_selected:
-            return []
+            return None
         team_names = list(dict.fromkeys(
             name for match in self._last_selected for name in (match.get("home", ""), match.get("away", "")) if name
         ))
-        semaphore = asyncio.Semaphore(4)
-
-        async with httpx.AsyncClient(timeout=12, follow_redirects=True, headers={"User-Agent": "XROB-Community-FootballPro/1.0"}) as client:
+        async with httpx.AsyncClient(timeout=12, follow_redirects=True, headers={"User-Agent": "XROB-Community-FootballPro/1.4"}) as client:
             await self._load_badge_manifest(client)
-            async def lookup(name: str) -> tuple[str, str]:
+            semaphore = asyncio.Semaphore(5)
+            async def get_badge(team: str) -> tuple[str, bytes | None]:
                 async with semaphore:
-                    return name, await self._team_badge(client, name)
-            badge_pairs = await asyncio.gather(*(lookup(name) for name in team_names), return_exceptions=True)
-        badges: dict[str, str] = {}
-        for result in badge_pairs:
-            if isinstance(result, tuple):
-                badges[result[0]] = result[1]
+                    url = await self._team_badge(client, team)
+                    return team, await self._download_badge(client, url) if url else None
+            results = await asyncio.gather(*(get_badge(name) for name in team_names), return_exceptions=True)
+        badge_images: dict[str, bytes] = {name: data for result in results if isinstance(result, tuple) for name, data in [result] if data}
+        return self._render_match_card(badge_images)
 
-        media: list[dict[str, Any]] = []
-        for match in self._last_selected:
-            home, away = match.get("home", "Home"), match.get("away", "Away")
-            match_date = match.get("date", "")
-            date_label = "Today" if self._today and match_date == self._today.isoformat() else match_date
-            time_label = match.get("time") or "TBC"
-            score = f" · FT {match['score']}" if match.get("score") else ""
-            base_caption = f"⚽ {home} vs {away}\n🏆 {match.get('league', 'Football')} · {date_label} · {time_label}{score}"
-            home_badge, away_badge = badges.get(home, ""), badges.get(away, "")
-            if home_badge:
-                media.append({"type": "photo", "media": home_badge, "caption": f"🏠 HOME CREST\n{base_caption}"[:1024]})
-            if away_badge:
-                media.append({"type": "photo", "media": away_badge, "caption": f"🚌 AWAY CREST\n{base_caption}"[:1024]})
-        return media
+    def king_greeting(self) -> str:
+        if not self.is_king():
+            return ""
+        return f"👑 Your Majesty {self.king_name()}, Football Pro is at your service. Your matchday briefing is ready."
+
+    def telegram_report_caption(self) -> str:
+        count = len(self._last_selected)
+        if self.is_king():
+            return f"{self.king_greeting()} Your matchday board is ready."
+        return f"⚽ Football Pro · {count} matchday fixture{'s' if count != 1 else ''}."
 
     async def _fixtures_for_range(self, start: date, days: int) -> list[dict[str, str]]:
         end = start.fromordinal(start.toordinal() + days - 1)
