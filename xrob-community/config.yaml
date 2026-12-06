@@ -1,6 +1,6 @@
 name: XROB Community
 description: Multi-agent Telegram community with independent Weather Pro, Football Pro and specialist bots.
-version: 0.3.4
+version: 0.3.5
 slug: xrob_community
 init: false
 startup: services
