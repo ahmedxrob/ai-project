@@ -1817,8 +1817,233 @@ input,select,textarea{accent-color:var(--accent,#70a5ff)}
 .mikasa-studio-page .mikasa-chat-history{margin:13px 18px 0;min-height:290px;max-height:min(58vh,620px)}
 @media(max-width:700px){.mikasa-drawer{margin:10px 10px 0}.mikasa-drawer>summary{align-items:flex-start;flex-direction:column;gap:4px}.mikasa-drawer>summary span{margin:0;text-align:left}.mikasa-quick-drawer .mikasa-command-groups{grid-template-columns:1fr}.mikasa-studio-page .mikasa-chat-history{margin:10px 10px 0;min-height:240px;max-height:46vh}}
 
+
+/* 1.5.32 — unified responsive layout and consistent interaction states */
+:root{
+  --bg:#0b1119;--panel:#121c27;--panel2:#172432;--line:#293a48;
+  --text:#edf4f6;--muted:#9aabb3;--accent:#75b89a;--green:#71d6a1;
+  --mikasa-red:#e48b9c;--mikasa-deep:#2b1d2b;
+  --surface-soft:#17232c;--input:#0c151d;
+  --shadow:0 14px 38px rgba(0,0,0,.22);
+}
+html{scroll-padding-top:20px}
+body{background:radial-gradient(ellipse at 65% -15%,rgba(48,91,75,.18),transparent 43%),var(--bg);color:var(--text)}
+button,input,select,textarea{font:inherit}
+button{touch-action:manipulation}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid var(--green);outline-offset:3px}
+[hidden]{display:none!important}
+.sidebar{width:250px;padding:24px 15px;background:rgba(8,15,20,.97);border-right:1px solid var(--line);box-shadow:9px 0 34px rgba(0,0,0,.13)}
+.brand{padding:2px 10px 26px}
+.brand b{color:#f2faf5}
+.brand small{letter-spacing:.1px}
+#nav{display:flex;flex-direction:column;gap:5px;min-width:0}
+#nav .nav-group-label{padding:13px 12px 4px;color:#71858a;font-size:9px;font-weight:800;letter-spacing:1.5px}
+#nav button{width:100%;min-height:46px;padding:10px 12px;border:1px solid transparent;border-radius:12px;gap:12px;color:#a8b9b4;font-size:13px;font-weight:620}
+#nav .nav-icon{width:22px;flex:0 0 22px;color:#8dc8a5;font-size:17px}
+#nav .nav-label{display:block!important;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px}
+#nav button.active{background:linear-gradient(105deg,rgba(68,133,89,.24),rgba(25,44,36,.5));border-color:rgba(112,190,136,.25);box-shadow:inset 3px 0 var(--green);color:#f0fff4}
+#nav button[data-page="mikasa"]{margin-top:8px;border-color:rgba(211,116,139,.24);background:linear-gradient(110deg,rgba(93,40,57,.55),rgba(29,31,43,.85));color:#ffe5eb}
+#nav button[data-page="mikasa"] .nav-icon{color:#f09aab}
+#nav button[data-page="mikasa"].active{box-shadow:inset 3px 0 var(--mikasa-red);border-color:rgba(228,139,156,.5);background:linear-gradient(110deg,#482434,#252534)}
+.sidefoot{padding:14px 10px 4px;border-top:1px solid rgba(255,255,255,.06);font-size:9px}
+main{margin-left:250px;width:calc(100% - 250px);max-width:1720px;padding:30px clamp(20px,3vw,48px) 76px;min-width:0}
+main>header{margin-bottom:26px;gap:15px}
+main>header h1{font-size:clamp(27px,2vw,34px);letter-spacing:-1px}
+.page{min-width:0;animation:page-enter .18s ease-out}
+@keyframes page-enter{from{opacity:.75;transform:translateY(3px)}to{opacity:1;transform:none}}
+.panel,.stat{box-shadow:0 7px 22px rgba(0,0,0,.12)}
+.panel{padding:clamp(15px,1.6vw,21px);border-color:var(--line);background:linear-gradient(150deg,rgba(22,34,43,.98),rgba(16,25,33,.98));border-radius:16px}
+.panel-head{min-width:0;flex-wrap:wrap}
+.panel-head>div{min-width:0}
+.panel-head p{max-width:680px}
+.section-head{align-items:center;flex-wrap:wrap}
+.section-head>div{min-width:0}
+.primary{min-height:41px;padding:10px 15px;border-radius:11px;background:linear-gradient(120deg,#83d9ab,#57b887);color:#07170f;box-shadow:0 4px 12px rgba(69,157,106,.12)}
+.secondary,.mini-btn{min-height:36px;border-radius:10px;border-color:#344956;background:#192a34;color:#d8e8e3}
+.secondary{padding:9px 12px}
+.mini-btn{padding:7px 10px}
+.text-btn{font-weight:700}
+.tag{font-weight:750;letter-spacing:.15px}
+.row-item{min-width:0;gap:12px;padding:13px 0;border-color:rgba(145,173,166,.12)}
+.row-item .row-main small{display:block;line-height:1.55;overflow-wrap:anywhere}
+.row-item .action-group{justify-content:flex-end}
+.form input,.form select,.form textarea,.plan-inline input,.plan-inline select,.settings-field input,.modal-card input,.modal-card select,.modal-card textarea{border-color:#334956;background:var(--input);color:var(--text);border-radius:10px;min-width:0}
+.form input,.form select,.plan-inline input,.plan-inline select{min-height:43px}
+.form textarea,.modal-card textarea{resize:vertical}
+.modal{z-index:1400;backdrop-filter:blur(8px)}
+.modal-card{border-radius:18px;border-color:#3b4c54;box-shadow:0 24px 75px rgba(0,0,0,.5)}
+.toast{z-index:1600;max-width:min(480px,calc(100vw - 28px));box-shadow:var(--shadow)}
+.header-right{display:flex;align-items:center;gap:12px;min-width:0}
+.mikasa-header-shortcut{white-space:nowrap;border-color:#6f4350;background:linear-gradient(120deg,#3a202d,#202330);min-height:42px}
+.overview-layout{grid-template-columns:minmax(0,1.12fr) minmax(280px,.88fr);gap:16px}
+.overview-hero{border-color:#345642;background:radial-gradient(ellipse at 85% 10%,rgba(96,174,117,.25),transparent 40%),linear-gradient(112deg,#1b3124,#17242a 78%);box-shadow:var(--shadow)}
+.overview-stats .stat{background:linear-gradient(145deg,#172a22,#141e20);border-color:#30493a}
+.today-agenda-panel,.today-meal-panel,.overview-fitness-panel,.overview-progress-panel{background:linear-gradient(150deg,#16262a,#121d22);border-color:#2a4142}
+.routine-policy-callout{display:flex;align-items:flex-start;gap:15px;margin:0 0 16px;padding:17px 19px;border:1px solid rgba(113,214,161,.24);border-radius:15px;background:linear-gradient(110deg,rgba(47,103,73,.19),rgba(19,35,31,.35))}
+.routine-policy-icon{display:grid;place-items:center;width:42px;height:42px;flex:0 0 42px;border-radius:13px;background:rgba(97,185,129,.14);color:#9ce7b8;font-size:25px}
+.routine-policy-callout b{display:block;font-size:13px;color:#e7fff0}
+.routine-policy-callout p{margin:4px 0 0;color:#a9c2b4;font-size:12px;line-height:1.55}
+.routine-list-panel .panel-head{margin-bottom:7px}
+#routine-list-count{font-variant-numeric:tabular-nums}
+#routines-list{gap:0}
+#routines-list .row-item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px 14px;padding:16px 2px}
+#routines-list .row-main b{font-size:14px;overflow-wrap:anywhere}
+#routines-list .row-main small{max-width:780px;font-size:11px}
+#routines-list .row-item>.tag{align-self:start}
+#routines-list .action-group{grid-column:1/-1;justify-content:flex-start;gap:7px}
+#routines-list .action-group button{min-width:62px}
+.routine-cadence-setting,.rollover-setting{border:1px solid #32483f;border-radius:12px;padding:12px;background:rgba(75,133,91,.08)}
+.routine-cadence-setting{border-color:rgba(113,214,161,.32)}
+.routine-option-toggle,.rollover-toggle{display:flex!important;align-items:flex-start;gap:11px;padding:0!important;cursor:pointer}
+.routine-option-toggle input,.rollover-toggle input{width:18px!important;height:18px;flex:0 0 18px;margin:2px 0 0;accent-color:var(--green)}
+.routine-option-toggle span,.rollover-toggle span{display:grid;gap:4px}
+.routine-option-toggle b,.rollover-toggle b{font-size:12px;color:#e8f6ee}
+.routine-option-toggle small,.rollover-toggle small{font-size:11px;line-height:1.5;color:var(--muted)}
+.routine-option-toggle input:disabled+span{opacity:.48}
+#routine-rollover-setting[hidden]{display:none!important}
+.mikasa-studio-page{max-width:1440px}
+.mikasa-studio-page>.section-head{padding:20px 22px;border:1px solid #62404b;border-radius:18px;background:radial-gradient(ellipse at 88% 0%,rgba(186,93,121,.21),transparent 43%),linear-gradient(110deg,#2b1d2b,#1a202b 75%);box-shadow:var(--shadow)}
+.mikasa-studio-page>.section-head h2{font-size:clamp(24px,2vw,30px)}
+.mikasa-workspace-header-actions{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.mikasa-tabs{display:flex;gap:8px;padding:5px;border:1px solid #3f3544;border-radius:14px;background:#151b26;margin-bottom:15px}
+.mikasa-tab{min-height:42px;padding:9px 15px;border-radius:10px;background:transparent;border:1px solid transparent;color:#aebac6;font-weight:720}
+.mikasa-tab.active{background:linear-gradient(110deg,#512b3a,#302735);border-color:#704456;color:#fff1f3;box-shadow:0 3px 12px rgba(0,0,0,.17)}
+.mikasa-workspace-grid{display:grid;grid-template-columns:minmax(0,1.12fr) minmax(320px,.88fr);gap:15px;align-items:start}
+.mikasa-workspace-grid>*{min-width:0}
+.mikasa-command-center{display:grid;gap:12px;min-width:0}
+.mikasa-chat-panel{padding:0;overflow:hidden;border-color:#4a3945;background:linear-gradient(150deg,#1a202c,#141b25)}
+.mikasa-chat-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:15px 17px;border-bottom:1px solid #3a3441;background:linear-gradient(100deg,#38232f,#222431)}
+.mikasa-identity{display:flex;align-items:center;gap:11px;min-width:0}
+.mikasa-identity img{width:42px;height:42px;border-radius:50%;object-fit:cover;border:2px solid #d17b91;background:#202733}
+.mikasa-identity b{display:block;color:#fff0f3;font-size:14px}
+.mikasa-identity small{display:block;color:#c3aeb8;font-size:10px}
+.mikasa-heart{color:#f18aa0}
+.mikasa-chat-history{margin:0!important;min-height:390px;max-height:min(64vh,700px)!important;padding:16px!important;gap:13px;background:radial-gradient(ellipse at top left,rgba(166,77,105,.09),transparent 44%),#101720;border:0!important;border-radius:0!important;overscroll-behavior:contain}
+.mikasa-chat-message{max-width:min(90%,720px);overflow-wrap:anywhere}
+.mikasa-chat-message p{white-space:pre-wrap;overflow-wrap:anywhere}
+.mikasa-chat-form{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:9px;padding:13px 15px 8px;margin:0!important;border-top:1px solid #393643;background:#161c27}
+.mikasa-chat-form textarea{width:100%;min-height:47px;max-height:140px;resize:vertical;background:#0e151e;border:1px solid #51404a;border-radius:12px;padding:11px 12px;color:var(--text);font:inherit;font-size:13px}
+.mikasa-chat-form button{min-width:82px;align-self:stretch;border-radius:11px;background:linear-gradient(120deg,#e18a9e,#bd617e);color:#2a1420}
+.mikasa-chat-footnote{padding:0 16px 12px;margin:4px 0 0;background:#161c27;font-size:10px}
+.mikasa-open-pages-panel,.mikasa-shortcuts-panel{margin:0;background:linear-gradient(150deg,#1c202b,#151b25);border-color:#403847}
+.mikasa-page-launchers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.mikasa-page-launchers button{display:flex;flex-direction:column;align-items:flex-start;gap:3px;min-width:0;min-height:83px;padding:10px;border:1px solid #453846;border-radius:11px;background:linear-gradient(145deg,#252432,#1a202a);color:#f0e9ee;text-align:left;cursor:pointer}
+.mikasa-page-launchers button:hover{border-color:#b86d83;background:#332632}
+.mikasa-page-launchers button>span{font-size:18px;color:#ef9bad}
+.mikasa-page-launchers button>b{font-size:11px}
+.mikasa-page-launchers button>small{font-size:9px;color:#acabb6;line-height:1.35}
+.mikasa-command-groups{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;padding:0;margin:0;align-items:stretch}
+.mikasa-command-group{display:flex;flex-direction:column;gap:5px;min-width:0;padding:11px;border:1px solid #393847;border-radius:12px;background:linear-gradient(145deg,#1d2530,#191f29)}
+.mikasa-command-group>b{font-size:9px;letter-spacing:.7px;color:#efa0b0;line-height:1.4}
+.mikasa-command-group button{width:100%;min-width:0;min-height:34px;padding:6px 0;border:0;border-bottom:1px solid rgba(160,158,177,.13);border-radius:0;background:transparent;color:#d4dce5;text-align:left;font-size:10px;line-height:1.35;white-space:normal;overflow-wrap:anywhere;cursor:pointer}
+.mikasa-command-group button:last-child{border-bottom:0}
+.mikasa-command-group button:hover{color:#ffb6c5;text-decoration:none}
+.mikasa-drawer{margin:0;border-color:#403847;background:#171d27}
+.mikasa-drawer>summary{color:#f0eaf0}
+.mikasa-drawer>summary::after{color:#f09aae}
+.mikasa-context-content{padding:13px}
+.mikasa-activity-toolbar{display:grid;grid-template-columns:minmax(150px,.6fr) minmax(180px,1fr);gap:12px;align-items:end}
+.mikasa-activity-toolbar>label{display:grid;gap:5px;color:var(--muted);font-size:11px}
+.mikasa-activity-toolbar input,.mikasa-activity-toolbar select{width:100%;min-height:42px;padding:9px 11px;border:1px solid #354957;border-radius:10px;background:#0d161e;color:var(--text)}
+.mikasa-activity-simple-actions{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px}
+.mikasa-activity-simple-actions>*{min-height:38px}
+.mikasa-activity-simple-actions .button-link{display:inline-flex;align-items:center;justify-content:center;text-decoration:none}
+.mikasa-context-sources{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.mikasa-context-sources>*{min-width:0}
+.mikasa-studio-page .mikasa-chat-history .mikasa-chat-empty{max-width:600px;margin:auto;text-align:center;color:#b8aeb8;font-size:13px;line-height:1.7}
+.mikasa-dock{right:18px;bottom:18px}
+body:has(#mikasa.page.active) .mikasa-dock{display:none!important}
+@media(max-width:1120px){
+ .mikasa-workspace-grid{grid-template-columns:minmax(0,1fr)}
+ .mikasa-command-groups{grid-template-columns:repeat(3,minmax(0,1fr))}
+ .mikasa-command-center{grid-template-columns:1fr}
+ .mikasa-chat-history{min-height:320px}
+}
+@media(max-width:900px){
+ .overview-layout{grid-template-columns:minmax(0,1fr)}
+ .overview-column{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+ .overview-column .panel{margin-bottom:0}
+}
+@media(max-width:700px){
+ body{display:block;min-height:100vh;padding-bottom:calc(112px + env(safe-area-inset-bottom))}
+ .sidebar{position:fixed!important;inset:auto 0 0 0!important;width:100%!important;height:calc(110px + env(safe-area-inset-bottom))!important;padding:7px 8px calc(7px + env(safe-area-inset-bottom))!important;display:flex!important;flex-direction:column!important;border:0!important;border-top:1px solid #33443e!important;background:rgba(8,15,19,.97)!important;box-shadow:0 -10px 35px rgba(0,0,0,.35)!important;backdrop-filter:blur(20px);z-index:1100}
+ .brand,.sidefoot{display:none!important}
+ #nav{display:grid!important;width:100%;height:100%;grid-template-columns:repeat(4,minmax(0,1fr))!important;grid-template-rows:repeat(2,minmax(0,1fr));gap:3px!important;overflow:visible!important;align-content:stretch}
+ #nav .nav-group-label{display:none!important}
+ #nav button{display:flex!important;flex:initial!important;min-width:0!important;width:100%!important;max-width:none!important;min-height:0!important;height:100%;padding:3px 1px!important;gap:2px!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;border:1px solid transparent!important;border-radius:9px!important;text-align:center!important}
+ #nav button[data-page="mikasa"]{margin:0!important}
+ #nav button span{display:block!important}
+ #nav .nav-icon{width:auto!important;flex:0 0 auto;font-size:16px!important;line-height:1.05}
+ #nav .nav-label{display:block!important;max-width:100%;font-size:9px!important;line-height:1.05;white-space:nowrap!important;overflow:hidden;text-overflow:ellipsis;letter-spacing:0!important}
+ #nav button.active{box-shadow:inset 0 2px var(--green)!important}
+ main{margin:0!important;width:100%!important;max-width:none;padding:calc(16px + env(safe-area-inset-top)) 13px 22px!important}
+ main>header{align-items:flex-start;margin-bottom:18px;gap:8px}
+ main>header h1{font-size:25px}
+ .header-right{display:none!important}
+ .section-head{align-items:flex-start;gap:10px}
+ .section-head>.primary{flex:0 0 auto;max-width:48%;white-space:normal}
+ .panel{padding:14px;border-radius:14px}
+ .panel-head{align-items:flex-start;gap:8px}
+ .overview-column{grid-template-columns:minmax(0,1fr);gap:10px}
+ .overview-hero{padding:19px;min-height:140px}
+ .overview-hero h2{font-size:22px}
+ .stats{gap:8px}
+ .routine-policy-callout{padding:13px;gap:10px}
+ .routine-policy-icon{width:36px;height:36px;flex-basis:36px}
+ #routines-list .row-item{grid-template-columns:minmax(0,1fr) auto;padding:13px 0}
+ #routines-list .action-group{gap:6px}
+ #routines-list .action-group button{flex:1 1 calc(25% - 6px);min-width:0;padding:7px 4px;font-size:10px}
+ .mikasa-studio-page>.section-head{padding:15px;border-radius:15px;gap:10px}
+ .mikasa-workspace-header-actions{width:100%;justify-content:space-between}
+ .mikasa-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;padding:4px}
+ .mikasa-tab{min-width:0;padding:8px 4px;font-size:11px}
+ .mikasa-workspace-grid{grid-template-columns:minmax(0,1fr);gap:11px}
+ .mikasa-chat-heading{padding:12px}
+ .mikasa-chat-history{min-height:300px!important;max-height:48vh!important;padding:12px!important}
+ .mikasa-chat-form{padding:10px!important;grid-template-columns:minmax(0,1fr) auto}
+ .mikasa-chat-form textarea{font-size:16px;min-height:46px}
+ .mikasa-chat-form button{min-width:66px;padding:8px}
+ .mikasa-command-groups{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+ .mikasa-command-group{padding:9px;gap:4px}
+ .mikasa-command-group>b{font-size:8px}
+ .mikasa-command-group button{font-size:10px;min-height:32px}
+ .mikasa-page-launchers{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+ .mikasa-page-launchers button{min-height:73px;padding:8px}
+ .mikasa-page-launchers button>b{font-size:10px}
+ .mikasa-page-launchers button>small{font-size:8px}
+ .mikasa-activity-toolbar{grid-template-columns:minmax(0,1fr)}
+ .mikasa-activity-simple-actions{grid-column:auto}
+ .mikasa-activity-simple-actions>*{flex:1 1 calc(50% - 8px)}
+ .mikasa-context-sources{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .mikasa-dock{display:none!important}
+ .toast{bottom:calc(120px + env(safe-area-inset-bottom))!important;left:12px;right:12px;width:auto}
+ .modal{align-items:flex-end;padding:0}
+ .modal-card{width:100%;max-height:calc(91dvh - env(safe-area-inset-top));border-radius:19px 19px 0 0;padding:18px 15px calc(16px + env(safe-area-inset-bottom))}
+}
+@media(max-width:380px){
+ main{padding-left:10px!important;padding-right:10px!important}
+ #nav .nav-icon{font-size:15px!important}
+ #nav .nav-label{font-size:8px!important}
+ .mikasa-command-groups{grid-template-columns:minmax(0,1fr)}
+ .mikasa-page-launchers button>small{display:none}
+ .mikasa-page-launchers button{min-height:64px}
+ .stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(prefers-reduced-motion:reduce){.page{animation:none!important}}
+
+@media (min-width:701px) and (max-width:900px){
+ .sidebar{width:78px;padding:18px 8px}
+ .brand{justify-content:center;padding:0 0 22px}
+ .brand>div:last-child{display:none}
+ #nav .nav-group-label{display:none}
+ #nav button{justify-content:center;padding:10px 5px;gap:0}
+ #nav .nav-label{display:none!important}
+ #nav .nav-icon{width:auto;flex:0 0 auto;font-size:20px}
+ main{margin-left:78px;width:calc(100% - 78px);padding:25px 20px 70px}
+}
+
 </style></head>
-<body><a class="skip-link" href="#main-content">Skip to content</a><aside class="sidebar"><div class="brand"><img alt="XROB Assistant logo" class="logo-img" src="/static/xrob-logo.png"/><div><b>XROB</b><small>Personal Life Manager</small></div></div><nav aria-label="Main navigation" id="nav"><button aria-current="page" aria-label="Overview" class="active" data-page="overview" title="Overview"><span class="nav-icon">⌂</span><span class="nav-label">Overview</span></button><button aria-label="Planner" data-page="calendar" title="Planner"><span class="nav-icon">▦</span><span class="nav-label">Planner</span></button><button aria-label="Fitness" data-page="fitness" title="Fitness"><span class="nav-icon">♧</span><span class="nav-label">Fitness</span></button><button aria-label="Bills" data-page="bills" title="Bills"><span class="nav-icon">▤</span><span class="nav-label">Bills</span></button><button aria-label="Routines" data-page="care" title="Routines"><span class="nav-icon">♡</span><span class="nav-label">Routines</span></button><button aria-label="Meals" data-page="meals" title="Meals"><span class="nav-icon">🍲</span><span class="nav-label">Meals</span></button><button aria-label="Settings" data-page="settings" title="Settings"><span class="nav-icon">⚙</span><span class="nav-label">Settings</span></button><button aria-label="Mikasa" data-page="mikasa" title="Chat with Mikasa"><span class="nav-icon">💗</span><span class="nav-label">Mikasa</span></button></nav><div class="sidefoot">LOCAL · SELF-HOSTED<br/><span id="api-status">Connecting…</span></div></aside>
+<body><a class="skip-link" href="#main-content">Skip to content</a><aside class="sidebar"><div class="brand"><img alt="XROB Assistant logo" class="logo-img" src="/static/xrob-logo.png"/><div><b>XROB</b><small>Personal Life Manager</small></div></div><nav aria-label="Main navigation" id="nav"><span class="nav-group-label">WORKSPACE</span><button aria-current="page" aria-label="Overview" class="active" data-page="overview" title="Overview"><span class="nav-icon">⌂</span><span class="nav-label">Overview</span></button><button aria-label="Planner" data-page="calendar" title="Planner"><span class="nav-icon">▦</span><span class="nav-label">Planner</span></button><button aria-label="Routines" data-page="care" title="Routines"><span class="nav-icon">♡</span><span class="nav-label">Routines</span></button><button aria-label="Meals" data-page="meals" title="Meals"><span class="nav-icon">🍲</span><span class="nav-label">Meals</span></button><span class="nav-group-label">TRACKING</span><button aria-label="Fitness" data-page="fitness" title="Fitness"><span class="nav-icon">♧</span><span class="nav-label">Fitness</span></button><button aria-label="Bills" data-page="bills" title="Bills"><span class="nav-icon">▤</span><span class="nav-label">Bills</span></button><span class="nav-group-label">PERSONAL</span><button aria-label="Settings" data-page="settings" title="Settings"><span class="nav-icon">⚙</span><span class="nav-label">Settings</span></button><button aria-label="Mikasa" data-page="mikasa" title="Chat with Mikasa"><span class="nav-icon">💗</span><span class="nav-label">Mikasa</span></button></nav><div class="sidefoot">LOCAL · SELF-HOSTED<br/><span id="api-status">Connecting…</span></div></aside>
 <main id="main-content" tabindex="-1"><header><div><p class="eyebrow">PERSONAL CONTROL CENTER</p><h1 id="page-title">Good day.</h1><p class="muted" id="today-label"></p></div><div class="header-right"><button class="mikasa-header-shortcut" data-go="mikasa" type="button"><img data-mikasa-avatar alt="Mikasa"/> Chat with Mikasa <span>↗</span></button><span class="local-pill">● Local database</span></div></header>
 <section class="page active" id="overview"><div class="hero overview-hero"><div class="overview-hero-copy"><p class="eyebrow">TODAY AT A GLANCE</p><h2 id="overview-greeting">A clear plan for today.</h2><p id="overview-subtitle">Your priorities, schedule and progress in one place.</p></div></div><div class="stats overview-stats" id="stats"></div><div class="overview-layout"><div class="overview-column overview-primary-column"><article class="panel today-agenda-panel"><div class="panel-head"><div><h3>Today's agenda</h3><p class="muted">What needs attention and what is already handled.</p></div><button class="text-btn" data-go="calendar">Planner ↗</button></div><div class="today-agenda" id="today-agenda"></div></article><article class="panel overview-fitness-panel"><div class="panel-head"><h3>Your fitness</h3><button class="text-btn" data-go="fitness">Fitness ↗</button></div><div class="snapshot" id="fitness-snapshot"></div></article></div><div class="overview-column overview-secondary-column"><article class="panel today-meal-panel"><div class="panel-head"><h3>Today's suggested plate</h3><button class="text-btn" data-go="meals">Meals ↗</button></div><div class="today-meal-card" id="today-meal-card"></div></article><article class="panel overview-progress-panel"><div class="panel-head"><div><h3>Daily progress</h3><p class="muted">Your open items and completed work.</p></div><button class="text-btn" data-go="calendar">Open day ↗</button></div><div class="today-progress" id="today-progress"></div></article></div></div></section>
 <section class="page" id="calendar"><div class="section-head"><div><h2>Planner</h2><p class="muted">Your calendar for events, tasks, routines, bills and meal records.</p></div><button class="primary" data-modal="planner">＋ Add planner item</button></div><article class="panel calendar-day-panel"><div class="panel-head"><div><h3 id="calendar-selected-label">Thursday · 19/11/26</h3><p class="muted">Other items scheduled or recorded for this day</p></div><button class="text-btn" id="calendar-day-today">Go to today</button></div><div class="calendar-day-detail" id="calendar-day-detail"></div></article><div class="panel calendar-month-panel"><div class="panel-head"><div><h3 id="calendar-month-label">Month</h3><p class="muted">Select a date to see its schedule above.</p></div><div class="action-group"><button aria-label="Previous month" class="mini-btn" id="month-prev">‹</button><button class="mini-btn" id="month-today">Today</button><button aria-label="Next month" class="mini-btn" id="month-next">›</button></div></div><div class="calendar-grid" id="calendar-grid"></div></div></section>
@@ -1835,7 +2060,11 @@ input,select,textarea{accent-color:var(--accent,#70a5ff)}
 </div><div class="fitness-history-section"><div class="fitness-section-heading"><div><h3>Your records</h3><p class="muted">Review and compare your saved entries.</p></div></div><div class="history-grid"><article class="panel history-card"><div class="panel-head"><h3>Weight history · newest to oldest</h3><span class="muted" id="weight-history-count"></span></div><div class="history-list weight-history-scroll" id="weight-history"></div></article><article class="panel history-card"><div class="panel-head"><h3>Treadmill history</h3><span class="muted" id="treadmill-history-count"></span></div><div class="history-list history-scroll" id="treadmill-history"></div></article><article class="panel history-card"><div class="panel-head"><h3>Gym workout history</h3><span class="muted" id="workout-history-count"></span></div><div class="history-list history-scroll" id="workout-history"></div></article></div>
 <article class="panel weekly-plan"><div class="panel-head"><div><h3>Weekly workout plan</h3><p class="muted">Your plan, kept at the bottom for occasional reference.</p></div></div><form class="form plan-inline" id="plan-form"><label>Day<select name="weekday"><option>Monday</option><option>Tuesday</option><option>Wednesday</option><option>Thursday</option><option>Friday</option><option>Saturday</option><option>Sunday</option></select></label><label>Workout name<input name="name" placeholder="Push day" required=""/></label><label>Notes<input name="notes" placeholder="Optional"/></label><button class="primary">Add workout day</button></form><div class="rows" id="workout-plan-list"></div></article></div></div></section>
 <section class="page" id="bills"><div class="section-head"><div><h2>Bills &amp; payments</h2><p class="muted">Track due dates and payment status. Amounts are optional. Telegram sends one reminder 3 days before; from 1 day before, it repeats every 4 hours until you mark the bill paid. No payments are made by the app.</p></div><button class="primary" data-modal="bill">＋ Add bill</button></div><div class="stats" id="bill-summary"></div><article class="panel"><div class="rows" id="bills-list"></div></article></section>
-<section class="page" id="care"><div class="section-head"><div><h2>Routines</h2><p class="muted">Set a target time and optionally add a late Telegram reminder for routines you have not checked off.</p></div><button class="primary" data-modal="routine">＋ Add routine</button></div><article class="panel"><div class="rows" id="routines-list"></div></article></section>
+<section class="page" id="care">
+<div class="section-head"><div><p class="eyebrow">HABITS &amp; REPEATING TASKS</p><h2>Routines</h2><p class="muted">Build a repeat schedule, choose reminder times and decide how late completions affect the next cycle.</p></div><button class="primary" data-modal="routine">＋ Add routine</button></div>
+<article class="routine-policy-callout"><div class="routine-policy-icon">↻</div><div><b>Keep a routine on its usual day</b><p>For weekly routines such as reading Sourat Al-Kahf: enable <strong>Keep scheduled day when completed late</strong>. A Friday routine completed on Saturday will next appear on Friday, not drift to Saturday.</p></div></article>
+<article class="panel routine-list-panel"><div class="panel-head"><div><h3>Your routines</h3><p class="muted">Open routines stay visible until completed or rescheduled.</p></div><span class="tag" id="routine-list-count">Synced from XROB</span></div><div class="rows" id="routines-list"></div></article>
+</section>
 <section class="page" id="meals">
 <div class="section-head"><div><h2>Meals</h2><p class="muted">Your daily plate, home meal stock, outside options and shopping list.</p></div><button class="primary" id="add-recipe-btn">＋ Add meal</button></div>
 <article class="panel meals-daily-plate-panel"><div class="panel-head"><div><h3>🍽️ Today's plate</h3><p class="muted">Your suggested meal and confirmation status.</p></div><span class="tag">Daily</span></div><div class="today-meal-card" id="meals-today-meal-card"></div></article>
@@ -1846,57 +2075,49 @@ input,select,textarea{accent-color:var(--accent,#70a5ff)}
 </section>
 <section class="page mikasa-studio-page" id="mikasa">
 <div class="section-head mikasa-workspace-header">
-<div>
-<p class="eyebrow">LOCAL ASSISTANT</p>
-<h2>Mikasa workspace</h2>
-<p class="muted">Your personal assistant. Chat with Mikasa and review conversations and app activity.</p>
-</div>
-<div class="mikasa-workspace-header-actions">
-<span class="tag good" id="mikasa-studio-status">Connected to XROB data</span>
-<button class="secondary" data-go="settings" data-mikasa-open-photos="1" type="button">Choose Telegram photo ↗</button><button class="secondary" data-go="settings" type="button">Settings ↗</button>
-</div>
+ <div><p class="eyebrow">YOUR LOCAL APP ASSISTANT</p><h2>Mikasa</h2><p class="muted">One conversation for your plans, routines, meals, fitness, bills and saved records.</p></div>
+ <div class="mikasa-workspace-header-actions"><span class="tag good" id="mikasa-studio-status">Connected to XROB data</span><button class="secondary" data-go="settings" data-mikasa-open-photos="1" type="button">Choose photo ↗</button></div>
 </div>
 <div aria-label="Mikasa sections" class="mikasa-tabs" role="tablist">
-<button aria-controls="mikasa-panel-chat" aria-selected="true" class="mikasa-tab active" data-mikasa-tab="chat" id="mikasa-tab-chat" role="tab" tabindex="0" type="button">💬 Chat</button>
-
-<button aria-controls="mikasa-panel-activity" aria-selected="false" class="mikasa-tab" data-mikasa-tab="activity" id="mikasa-tab-activity" role="tab" tabindex="-1" type="button">🧾 Activity</button>
+ <button aria-controls="mikasa-panel-chat" aria-selected="true" class="mikasa-tab active" data-mikasa-tab="chat" id="mikasa-tab-chat" role="tab" tabindex="0" type="button">💬 Assistant</button>
+ <button aria-controls="mikasa-panel-activity" aria-selected="false" class="mikasa-tab" data-mikasa-tab="activity" id="mikasa-tab-activity" role="tab" tabindex="-1" type="button">🧾 Activity &amp; exports</button>
 </div>
 <section aria-labelledby="mikasa-tab-chat" class="mikasa-tab-panel active" data-mikasa-panel="chat" id="mikasa-panel-chat" role="tabpanel" tabindex="0">
-<article class="panel mikasa-chat-panel">
-<div class="panel-head"><div><h3>Chat with Mikasa</h3><p class="muted">Your day, plans, fitness, meals and reminders — all in one conversation.</p></div><button class="mini-btn" id="mikasa-chat-refresh" type="button">↻ Refresh</button></div>
-<div aria-live="polite" class="mikasa-chat-history" id="mikasa-chat-history"><div class="mikasa-chat-empty">Hello! I’m here. Ask me about your plans, fitness, meals or anything you have saved in XROB.</div></div>
-<form class="mikasa-chat-form" id="mikasa-chat-form"><textarea aria-label="Message for Mikasa" id="mikasa-chat-input" maxlength="1200" placeholder="Ask Mikasa to check or change something in XROB…" required="" rows="2"></textarea><button class="primary" id="mikasa-chat-send" type="submit">Send ↗</button></form>
-<details class="mikasa-drawer mikasa-quick-drawer">
-<summary>Quick actions <span>Common shortcuts for your XROB records</span></summary>
-<div aria-label="Quick prompts" class="mikasa-command-groups">
-<div class="mikasa-command-group"><b>📅 DAILY PLAN</b><button data-mikasa-prompt="/today" type="button">Today's agenda</button><button data-mikasa-prompt="/tomorrow" type="button">Tomorrow's agenda</button><button data-mikasa-prompt="what should I do next" type="button">What should I do next?</button></div>
-<div class="mikasa-command-group"><b>🔁 TASKS &amp; ROUTINES</b><button data-mikasa-prompt="/tasks" type="button">Open tasks</button><button data-mikasa-prompt="/routines" type="button">My routines</button><button data-mikasa-prompt="Shower tomorrow" type="button">Move Shower to tomorrow</button></div>
-<div class="mikasa-command-group"><b>🍽 MEALS &amp; SHOPPING</b><button data-mikasa-prompt="/meals" type="button">Today's meal</button><button data-mikasa-prompt="/mealplan" type="button">Upcoming meal plan</button><button data-mikasa-prompt="I ate it" type="button">Confirm today's plate</button></div>
-<div class="mikasa-command-group"><b>🏃 FITNESS &amp; PROGRESS</b><button data-mikasa-prompt="/fitnessweek" type="button">Fitness this week</button><button data-mikasa-prompt="has my weight increased or decreased?" type="button">Compare my weight</button><button data-mikasa-prompt="Add weight" type="button">Log weight</button><button data-mikasa-prompt="Add treadmill" type="button">Log treadmill</button></div>
-<div class="mikasa-command-group"><b>💳 BILLS &amp; INSIGHTS</b><button data-mikasa-prompt="/bills" type="button">Unpaid bills</button><button data-mikasa-prompt="what documents are expiring?" type="button">Expiring documents</button><button data-mikasa-prompt="/status" type="button">Full app overview</button><button data-mikasa-prompt="what data can you analyse?" type="button">What can you analyse?</button></div>
-<div class="mikasa-command-group"><b>🛠 RECORD MANAGEMENT</b><button data-mikasa-prompt="what can you manage" type="button">All supported features</button><button data-mikasa-prompt="how do i edit records" type="button">Edit a saved record</button><button data-mikasa-prompt="how do i delete a record" type="button">Delete safely</button></div>
-</div>
-</details>
-<details class="mikasa-drawer mikasa-context-panel" aria-label="Live XROB data access">
-<summary>Live XROB data <span>See the records Mikasa can analyse</span></summary>
-<div class="mikasa-context-content">
-<div class="panel-head"><p class="muted">Counts are read from your local XROB database.</p><button class="mini-btn" id="mikasa-context-refresh" type="button">↻ Refresh data</button></div>
-<div class="mikasa-context-sources" id="mikasa-context-sources"><span class="muted">Loading saved data…</span></div>
-<div class="mikasa-context-weight" id="mikasa-context-weight">Checking your weight history…</div>
-</div>
-</details>
-<p class="muted mikasa-chat-footnote">Mikasa uses the same validated XROB actions as Telegram. Destructive changes require confirmation. Your records stay local.</p>
-</article>
+ <div class="mikasa-workspace-grid">
+  <article class="panel mikasa-chat-panel">
+   <div class="mikasa-chat-heading"><div class="mikasa-identity"><img data-mikasa-avatar alt="Mikasa"/><div><b>Mikasa <span class="mikasa-heart">♥</span></b><small>Ready to manage your XROB records</small></div></div><button class="mini-btn" id="mikasa-chat-refresh" type="button">↻ Refresh</button></div>
+   <div aria-live="polite" class="mikasa-chat-history" id="mikasa-chat-history"><div class="mikasa-chat-empty">Hello, love. Ask me what is next, update a routine, log your treadmill, choose a meal or check a bill. Your XROB records are right here.</div></div>
+   <form class="mikasa-chat-form" id="mikasa-chat-form"><textarea aria-label="Message for Mikasa" id="mikasa-chat-input" maxlength="1200" placeholder="Tell Mikasa what you want to check or change…" required="" rows="2"></textarea><button class="primary" id="mikasa-chat-send" type="submit">Send ↗</button></form>
+   <p class="muted mikasa-chat-footnote">Mikasa uses the same validated actions as the app and Telegram. She asks before destructive changes; your records remain local.</p>
+  </article>
+  <aside class="mikasa-command-center">
+   <article class="panel mikasa-open-pages-panel"><div class="panel-head"><div><h3>Open an app section</h3><p class="muted">Go straight to the feature, or ask Mikasa to do it for you.</p></div></div><div class="mikasa-page-launchers">
+    <button data-go="calendar" type="button"><span>▦</span><b>Planner</b><small>Tasks &amp; events</small></button>
+    <button data-go="care" type="button"><span>↻</span><b>Routines</b><small>Repeat &amp; complete</small></button>
+    <button data-go="meals" type="button"><span>🍽</span><b>Meals</b><small>Recipes &amp; shopping</small></button>
+    <button data-go="fitness" type="button"><span>♧</span><b>Fitness</b><small>Weight &amp; training</small></button>
+    <button data-go="bills" type="button"><span>▤</span><b>Bills</b><small>Payments &amp; due dates</small></button>
+    <button data-go="settings" type="button"><span>⚙</span><b>Settings</b><small>Preferences &amp; photos</small></button>
+   </div></article>
+   <article class="panel mikasa-shortcuts-panel"><div class="panel-head"><div><h3>Do it with Mikasa</h3><p class="muted">Tap a shortcut to send the request in chat.</p></div><span class="tag good">Quick actions</span></div>
+    <div aria-label="Mikasa quick actions" class="mikasa-command-groups">
+     <div class="mikasa-command-group"><b>📅 PLAN &amp; TASKS</b><button data-mikasa-prompt="/today" type="button">Today's agenda</button><button data-mikasa-prompt="/tomorrow" type="button">Tomorrow's agenda</button><button data-mikasa-prompt="what should I do next" type="button">What should I do next?</button><button data-mikasa-prompt="/tasks" type="button">Show open tasks</button><button data-mikasa-prompt="Add task Study tomorrow at 18:00" type="button">＋ Add a task</button><button data-mikasa-prompt="add event Dentist|25/12/26 10:00" type="button">＋ Add appointment</button></div>
+     <div class="mikasa-command-group"><b>↻ ROUTINES</b><button data-mikasa-prompt="/routines" type="button">All routines &amp; due dates</button><button data-mikasa-prompt="done Shower" type="button">Complete a routine…</button><button data-mikasa-prompt="Shower tomorrow" type="button">Move a routine to tomorrow…</button><button data-mikasa-prompt="add routine Read Sourat Al-Kahf every 7 days at 16:30" type="button">＋ Add a weekly routine</button><button data-mikasa-prompt="edit routine Read Sourat Al-Kahf | keep_schedule=1" type="button">Keep Kahf on its scheduled day</button></div>
+     <div class="mikasa-command-group"><b>🍽 MEALS &amp; SHOPPING</b><button data-mikasa-prompt="/meals" type="button">Today's plate</button><button data-mikasa-prompt="/mealplan" type="button">Two-week meal plan</button><button data-mikasa-prompt="I ate it" type="button">Confirm my meal</button><button data-mikasa-prompt="/addrecipe" type="button">＋ Add a recipe</button><button data-mikasa-prompt="/shopping" type="button">Shopping list</button><button data-mikasa-prompt="add shopping item tomatoes" type="button">＋ Add shopping item</button></div>
+     <div class="mikasa-command-group"><b>🏃 FITNESS &amp; PROGRESS</b><button data-mikasa-prompt="/fitnessweek" type="button">Fitness this week</button><button data-mikasa-prompt="what is my current weight" type="button">Latest weight</button><button data-mikasa-prompt="has my weight increased or decreased?" type="button">Analyse weight trend</button><button data-mikasa-prompt="Add weight" type="button">＋ Log weight</button><button data-mikasa-prompt="Add treadmill" type="button">＋ Log treadmill</button><button data-mikasa-prompt="add workout plan Monday|Upper body" type="button">＋ Add workout plan</button><button data-mikasa-prompt="log workout Upper body" type="button">＋ Log gym workout</button></div>
+     <div class="mikasa-command-group"><b>💳 BILLS &amp; DOCUMENTS</b><button data-mikasa-prompt="/bills" type="button">Unpaid bills</button><button data-mikasa-prompt="what bills are next" type="button">Upcoming payments</button><button data-mikasa-prompt="paid WIN" type="button">Mark a bill paid…</button><button data-mikasa-prompt="/documents" type="button">Expiring documents</button><button data-mikasa-prompt="add bill Internet|30/12/26" type="button">＋ Add a bill</button><button data-mikasa-prompt="add document Passport|31/12/27" type="button">＋ Add document</button></div>
+     <div class="mikasa-command-group"><b>🧠 INSIGHTS &amp; RECORDS</b><button data-mikasa-prompt="/status" type="button">Whole-app overview</button><button data-mikasa-prompt="what data can you analyse?" type="button">What can you analyse?</button><button data-mikasa-prompt="what can you manage" type="button">All supported features</button><button data-mikasa-prompt="how do i edit records" type="button">Edit a saved record</button><button data-mikasa-prompt="how do i delete a record" type="button">Delete safely</button><button data-mikasa-show-activity type="button">Activity &amp; exports</button><button data-go="settings" type="button">Open preferences</button></div>
+    </div>
+   </article>
+   <details class="mikasa-drawer mikasa-context-panel" aria-label="Live XROB data access"><summary>Live XROB data <span>Records and trends Mikasa can read</span></summary><div class="mikasa-context-content"><div class="panel-head"><p class="muted">Counts are read from your local XROB database.</p><button class="mini-btn" id="mikasa-context-refresh" type="button">↻ Refresh data</button></div><div class="mikasa-context-sources" id="mikasa-context-sources"><span class="muted">Loading saved data…</span></div><div class="mikasa-context-weight" id="mikasa-context-weight">Checking your weight history…</div></div></details>
+  </aside>
+ </div>
 </section>
 <section aria-labelledby="mikasa-tab-activity" class="mikasa-tab-panel" data-mikasa-panel="activity" hidden="" id="mikasa-panel-activity" role="tabpanel" tabindex="0">
-<article class="panel">
-<div class="panel-head"><div><h3>Assistant activity</h3><p class="muted">Review commands, completed actions, unmatched messages and errors recorded by Mikasa.</p></div><span class="tag" id="mikasa-activity-total">Loading…</span></div>
-<div class="mikasa-activity-toolbar"><label>Event type<select id="mikasa-activity-filter"><option value="all">All activity</option><option value="command">Commands</option><option value="action">Actions</option><option value="missed">Unmatched messages</option><option value="error">Errors</option><option value="conversation">Chat</option></select></label><label>Search activity<input id="mikasa-activity-search" placeholder="Search messages or actions…" type="search"/></label><div class="mikasa-activity-simple-actions"><button class="secondary" id="mikasa-activity-refresh" type="button">↻ Refresh</button><a class="secondary button-link" download="" href="/api/mikasa/activity/export.txt">↓ Export activity</a><a class="secondary button-link" download="" href="/api/mikasa/learning/export.txt">↓ Export missed</a><button class="secondary" id="mikasa-activity-clear" type="button" title="Clear Mikasa activity, chat and unresolved-message export records. Learned replies and XROB records are kept.">Clear exports</button></div></div>
-<div class="mikasa-activity-summary" id="mikasa-activity-summary"></div>
-<div aria-live="polite" class="mikasa-activity-list" id="mikasa-activity-list"><p class="muted">Loading activity…</p></div>
-<div class="mikasa-activity-pagination"><button class="mini-btn" disabled="" id="mikasa-activity-newer" type="button">Newer</button><span id="mikasa-activity-page">0 messages</span><button class="mini-btn" disabled="" id="mikasa-activity-older" type="button">Older</button></div>
-<p class="mikasa-privacy-note">Activity logs may contain personal information. They remain local; export them only when needed.</p>
-</article>
+ <article class="panel"><div class="panel-head"><div><h3>Assistant activity</h3><p class="muted">Review what Mikasa handled, what she missed and any errors.</p></div><span class="tag" id="mikasa-activity-total">Loading…</span></div>
+  <div class="mikasa-activity-toolbar"><label>Event type<select id="mikasa-activity-filter"><option value="all">All activity</option><option value="command">Commands</option><option value="action">Actions</option><option value="missed">Unmatched messages</option><option value="error">Errors</option><option value="conversation">Chat</option></select></label><label>Search activity<input id="mikasa-activity-search" placeholder="Search messages or actions…" type="search"/></label><div class="mikasa-activity-simple-actions"><button class="secondary" id="mikasa-activity-refresh" type="button">↻ Refresh</button><a class="secondary button-link" download="" href="/api/mikasa/activity/export.txt">↓ Export activity</a><a class="secondary button-link" download="" href="/api/mikasa/learning/export.txt">↓ Export missed</a><button class="secondary" id="mikasa-activity-clear" type="button" title="Clear Mikasa activity, chat and unresolved-message export records. Learned replies and XROB records are kept.">Clear exports</button></div></div>
+  <div class="mikasa-activity-summary" id="mikasa-activity-summary"></div><div aria-live="polite" class="mikasa-activity-list" id="mikasa-activity-list"><p class="muted">Loading activity…</p></div><div class="mikasa-activity-pagination"><button class="mini-btn" disabled="" id="mikasa-activity-newer" type="button">Newer</button><span id="mikasa-activity-page">0 messages</span><button class="mini-btn" disabled="" id="mikasa-activity-older" type="button">Older</button></div><p class="mikasa-privacy-note">Activity logs may contain personal information. They remain local; export them only when needed.</p>
+ </article>
 </section>
 </section>
 <section class="page" id="settings">
@@ -1921,7 +2142,7 @@ input,select,textarea{accent-color:var(--accent,#70a5ff)}
 <article class="panel mikasa-preferences-panel"><div class="panel-head"><div><h3>Mikasa's daily messages</h3><p class="muted">Choose when she checks in. Both features are optional and use your add-on timezone.</p></div><span class="tag">Telegram</span></div><div class="mikasa-preference-grid"><section class="mikasa-preference-card"><div class="mikasa-pref-heading"><div><b>Morning briefing</b><p class="muted">A concise report of today's agenda, priorities, appointments and meal.</p></div><label class="switch-control"><input id="mikasa-morning-enabled" type="checkbox"/><span class="switch-track"></span><span class="sr-only">Enable morning briefing</span></label></div><div class="mikasa-pref-options" id="mikasa-morning-options"><label for="mikasa-morning-time">Send every day at</label><input id="mikasa-morning-time" type="time" value="07:30"/></div></section><section class="mikasa-preference-card"><div class="mikasa-pref-heading"><div><b>Warm encouragement</b><p class="muted">Occasional affectionate, supportive reminders to help you start a task, take a break or keep a healthy routine.</p></div><label class="switch-control"><input id="mikasa-playful-enabled" type="checkbox"/><span class="switch-track"></span><span class="sr-only">Enable warm encouragement</span></label></div><div class="mikasa-pref-options" id="mikasa-playful-options"><label for="mikasa-playful-frequency">How often?</label><select id="mikasa-playful-frequency"><option value="few">A few times a week</option><option value="daily">Once a day</option></select><small>One message at a randomly chosen time between 11:00 and 20:30. Never more than once per day.</small></div></section></div><section id="mikasa-photo-card" class="mikasa-preference-card mikasa-photo-card"><div class="mikasa-pref-heading"><div><b>Mikasa's Telegram profile photos</b><p class="muted">Choose a picture here and XROB will update Mikasa's Telegram profile and every website chat avatar together. The website avatar changes only after Telegram confirms the update.</p></div><label class="switch-control"><input id="mikasa-photo-rotation-enabled" type="checkbox"/><span class="switch-track"></span><span class="sr-only">Enable automatic Mikasa profile photo rotation</span></label></div><div class="mikasa-pref-options" id="mikasa-photo-options"><label for="mikasa-photo-rotation-interval">Change her profile picture</label><select id="mikasa-photo-rotation-interval"><option value="daily">Every day</option><option value="every_3_days">Every 3 days</option><option value="weekly">Every week</option></select><small>Photos are cached locally in <code>/config/mikasa_photos</code>. Selecting a photo updates Telegram and XROB together. Automatic rotation also keeps both pictures synchronized.</small><div class="mikasa-photo-upload-row"><button class="secondary" id="mikasa-photo-sync-telegram" type="button">Sync photos from Telegram</button><input accept=".jpg,.jpeg,image/jpeg" id="mikasa-photo-files" multiple="" type="file"/><button class="secondary" id="mikasa-photo-upload" type="button">Add JPG from device</button></div><p aria-live="polite" class="muted" id="mikasa-photo-status">Loading Mikasa's photo gallery…</p><button aria-controls="mikasa-photo-gallery" aria-expanded="false" class="mini-btn mikasa-photo-gallery-toggle" id="mikasa-photo-gallery-toggle" type="button">Show Mikasa's pictures</button><div class="mikasa-photo-gallery" hidden="" id="mikasa-photo-gallery"></div></div></section><div class="mikasa-settings-footer"><p aria-live="polite" class="muted" id="mikasa-settings-status">Loading your preferences…</p><button class="primary" id="mikasa-settings-save" type="button">Save message settings</button></div></article><article class="panel mikasa-single-file-update" id="mikasa-update-panel"><div class="panel-head"><div><h3>Mikasa personality</h3><p class="muted">Update Mikasa independently without replacing XROB. The updater downloads and validates one Python file only.</p></div><span class="tag">Single file</span></div><div class="settings-save-row"><span aria-live="polite" class="muted" id="mikasa-update-status" role="status">Loading Mikasa version…</span><button class="primary" id="mikasa-update-check" type="button">Check for updates</button></div><p class="muted" style="margin-top:10px">GitHub file: <code>xrob-assistant/rootfs/mikasa_persona.py</code>. XROB checks its version, validates the Python API, preserves a backup, then atomically replaces only <code>/config/mikasa_persona.py</code>. Your database, settings and other application files are not changed.</p></article></section><section class="page" id="app-info">
 <div class="section-head"><div><h2>App info &amp; help</h2><p class="muted">Diagnostics, backups, setup instructions and integration details.</p></div><button class="secondary" data-go="settings" type="button">← Back to Settings</button></div>
 
-<article class="panel system-status-panel"><div class="panel-head"><div><h3>System health &amp; backups</h3><p class="muted">A quick health check for the app, Mikasa persona and local database.</p></div><span class="tag" id="system-health-tag">Checking…</span></div><div class="system-diagnostics-grid" id="system-diagnostics"><div class="muted">Checking database and runtime…</div></div><div class="system-backup-actions"><button class="secondary" id="system-backup-create" type="button">Create database backup</button><span class="muted">Snapshots stay private on the add-on storage at <code>/config/backups</code>.</span><span aria-live="polite" class="muted" id="system-backup-status">Automatic pre-upgrade snapshots are enabled.</span></div></article><div class="two-col"><article class="panel"><h3>Telegram · setup and quick guide</h3><ol><li>Create a bot with <b>@BotFather</b> and copy its token.</li><li>Find your numeric chat ID using a chat-ID helper bot or Telegram <code>getUpdates</code>.</li><li>In the add-on Configuration, fill <code>telegram_bot_token</code> and <code>telegram_allowed_chat_id</code>, save and restart.</li><li>Open your bot and send <code>/start</code>.</li></ol><h4>Quick fitness entry</h4><div class="code">Tap ⚖️ Add weight → send <code>82.4</code><br/>Tap 🏃 Add treadmill → send <code>30</code><br/>Or type <code>weight 82.4</code> / <code>treadmill 30</code><br/>Backdate: <code>weight 82.4 17/11/26</code> · <code>treadmill 30 yesterday</code></div><h4>Home and outside meals</h4><div class="code">/meals · /choosemeal · /mealplan · /homemeals · /outsidemeals<br/>/shopping · /addrecipe · /additem<br/>/stock Meal name|3 · /stock to update plates step by step<br/>/deletemeal · remove a meal with YES/NO confirmation<br/>Add a meal by choosing HOME or OUTSIDE. Home meals ask how many plates are ready. Both the website and Telegram form let you mark closed weekdays.<br/>14:00 · Telegram sends today's suggested plate. If no plate is scheduled, tap a meal choice to schedule one.<br/>22:00 · Telegram asks if you ate it. Reply YES or NO. If you accidentally confirm it, tap ↩️ Undo eaten or send <code>undo meal</code>; Home stock is restored.<br/>⬅️ Back returns to the main menu · /cancel stops a guided form<br/>bought tomatoes · /cancel</div><h4>Everyday commands</h4><div class="code">task Study tomorrow at 18:00<br/>task done Study<br/>done Shower · shower done<br/>add workout plan Monday|Upper body<br/>add shopping item tomatoes<br/>paid Electricity<br/>today · tasks · bills · routines · week</div><p class="muted">Guided weight and treadmill entry accepts dates such as today, tomorrow or DD/MM/YY. Treadmill logs use the app's default 5 km/h and 0% incline; distance and calories are estimates. Meal and shopping flows can be cancelled with <code>/cancel</code>. Telegram only accepts your configured chat ID.</p></article><article class="panel"><h3>Home Assistant integration</h3><p class="muted">Install the companion custom integration from the project folder. Configure the API URL as <code>http://HOME_ASSISTANT_IP:8090</code>.</p><div class="code">GET /api/ha/state<br/>GET /api/summary<br/>GET /api/health</div></article></div><article class="panel"><h3>How to use the app</h3><ol><li><b>Planner:</b> create an Event for appointments or a Task for something to do. Tasks can have a due date and time reminder.</li><li><b>Fitness:</b> log your weight, treadmill minutes, or gym session. Weight is limited to one record per day.</li><li><b>Bills:</b> add a name and due date; an amount is optional. Mark the bill paid when you pay it (the app never pays).</li><li><b>Routines:</b> set a repeat interval and target time. Use <b>Tomorrow</b> on any routine to move its next due date to tomorrow, or <b>Done</b> to complete it now. Late Telegram reminders are optional. When a late reminder is configured, you can enable <b>Move to tomorrow if still incomplete</b>; after the late Telegram alert is delivered, an unfinished routine moves to tomorrow. This option is hidden when no late reminder is set.</li><li><b>Meals:</b> save each meal as Home or Outside. Home meals track the ready plates on hand and pause when the stock is empty; outside meals do not use stock. XROB automatically schedules plates and shows them on the Planner calendar. Telegram sends today's plate at 14:00 and asks if you ate it at 22:00.</li><li><b>Shopping list:</b> keep a simple checklist of item names on the Meals page, tick items when bought, and add ingredients from planned meals.</li><li><b>Overview:</b> check what is coming up and what needs attention.</li></ol></article><article class="panel"><h3>Data and privacy</h3><p>All records are stored in <code>/config/xrob_assistant.db</code> inside the add-on persistent configuration mount. Back up the Home Assistant add-on configuration regularly.</p><p class="muted">Your database remains local in <code>/config/xrob_assistant.db</code>. Mikasa has no cloud AI connection and no Ollama/local language-model runtime. She uses deterministic persona rules and supported app commands. Her activity log records conversations, commands, changes, missed messages and errors locally. Telegram delivery and the optional single-file Mikasa updater is a separate network feature; neither provides AI inference.</p></article></section>
+<article class="panel system-status-panel"><div class="panel-head"><div><h3>System health &amp; backups</h3><p class="muted">A quick health check for the app, Mikasa persona and local database.</p></div><span class="tag" id="system-health-tag">Checking…</span></div><div class="system-diagnostics-grid" id="system-diagnostics"><div class="muted">Checking database and runtime…</div></div><div class="system-backup-actions"><button class="secondary" id="system-backup-create" type="button">Create database backup</button><span class="muted">Snapshots stay private on the add-on storage at <code>/config/backups</code>.</span><span aria-live="polite" class="muted" id="system-backup-status">Automatic pre-upgrade snapshots are enabled.</span></div></article><div class="two-col"><article class="panel"><h3>Telegram · setup and quick guide</h3><ol><li>Create a bot with <b>@BotFather</b> and copy its token.</li><li>Find your numeric chat ID using a chat-ID helper bot or Telegram <code>getUpdates</code>.</li><li>In the add-on Configuration, fill <code>telegram_bot_token</code> and <code>telegram_allowed_chat_id</code>, save and restart.</li><li>Open your bot and send <code>/start</code>.</li></ol><h4>Quick fitness entry</h4><div class="code">Tap ⚖️ Add weight → send <code>82.4</code><br/>Tap 🏃 Add treadmill → send <code>30</code><br/>Or type <code>weight 82.4</code> / <code>treadmill 30</code><br/>Backdate: <code>weight 82.4 17/11/26</code> · <code>treadmill 30 yesterday</code></div><h4>Home and outside meals</h4><div class="code">/meals · /choosemeal · /mealplan · /homemeals · /outsidemeals<br/>/shopping · /addrecipe · /additem<br/>/stock Meal name|3 · /stock to update plates step by step<br/>/deletemeal · remove a meal with YES/NO confirmation<br/>Add a meal by choosing HOME or OUTSIDE. Home meals ask how many plates are ready. Both the website and Telegram form let you mark closed weekdays.<br/>14:00 · Telegram sends today's suggested plate. If no plate is scheduled, tap a meal choice to schedule one.<br/>22:00 · Telegram asks if you ate it. Reply YES or NO. If you accidentally confirm it, tap ↩️ Undo eaten or send <code>undo meal</code>; Home stock is restored.<br/>⬅️ Back returns to the main menu · /cancel stops a guided form<br/>bought tomatoes · /cancel</div><h4>Everyday commands</h4><div class="code">task Study tomorrow at 18:00<br/>task done Study<br/>done Shower · shower done<br/>add workout plan Monday|Upper body<br/>add shopping item tomatoes<br/>paid Electricity<br/>today · tasks · bills · routines · week</div><p class="muted">Guided weight and treadmill entry accepts dates such as today, tomorrow or DD/MM/YY. Treadmill logs use the app's default 5 km/h and 0% incline; distance and calories are estimates. Meal and shopping flows can be cancelled with <code>/cancel</code>. Telegram only accepts your configured chat ID.</p></article><article class="panel"><h3>Home Assistant integration</h3><p class="muted">Install the companion custom integration from the project folder. Configure the API URL as <code>http://HOME_ASSISTANT_IP:8090</code>.</p><div class="code">GET /api/ha/state<br/>GET /api/summary<br/>GET /api/health</div></article></div><article class="panel"><h3>How to use the app</h3><ol><li><b>Planner:</b> create an Event for appointments or a Task for something to do. Tasks can have a due date and time reminder.</li><li><b>Fitness:</b> log your weight, treadmill minutes, or gym session. Weight is limited to one record per day.</li><li><b>Bills:</b> add a name and due date; an amount is optional. Mark the bill paid when you pay it (the app never pays).</li><li><b>Routines:</b> set a repeat interval and target time. Use <b>Tomorrow</b> to reschedule or <b>Done</b> to complete it. For weekly routines, enable <b>Keep scheduled day when completed late</b> to preserve the original cycle (for example, a Friday routine completed Saturday is next due Friday). This setting disables automatic next-day rollover because the two scheduling rules conflict. Late reminders remain optional.</li><li><b>Meals:</b> save each meal as Home or Outside. Home meals track the ready plates on hand and pause when the stock is empty; outside meals do not use stock. XROB automatically schedules plates and shows them on the Planner calendar. Telegram sends today's plate at 14:00 and asks if you ate it at 22:00.</li><li><b>Shopping list:</b> keep a simple checklist of item names on the Meals page, tick items when bought, and add ingredients from planned meals.</li><li><b>Overview:</b> check what is coming up and what needs attention.</li></ol></article><article class="panel"><h3>Data and privacy</h3><p>All records are stored in <code>/config/xrob_assistant.db</code> inside the add-on persistent configuration mount. Back up the Home Assistant add-on configuration regularly.</p><p class="muted">Your database remains local in <code>/config/xrob_assistant.db</code>. Mikasa has no cloud AI connection and no Ollama/local language-model runtime. She uses deterministic persona rules and supported app commands. Her activity log records conversations, commands, changes, missed messages and errors locally. Telegram delivery and the optional single-file Mikasa updater is a separate network feature; neither provides AI inference.</p></article></section>
 </main><aside aria-label="Mikasa assistant" class="mikasa-dock" id="mikasa-dock">
 <section aria-label="Chat with Mikasa" class="mikasa-widget-panel" hidden="" id="mikasa-widget-panel">
 <header class="mikasa-widget-header"><img data-mikasa-avatar alt="Mikasa"/><div class="mikasa-widget-title"><b>Mikasa 💗</b><small>Your XROB assistant</small></div><button aria-label="Close Mikasa chat" class="mikasa-widget-close" id="mikasa-widget-close" type="button">×</button></header>
@@ -1932,7 +2153,7 @@ input,select,textarea{accent-color:var(--accent,#70a5ff)}
 <button aria-controls="mikasa-widget-panel" aria-expanded="false" aria-label="Open chat with Mikasa" class="mikasa-widget-toggle" id="mikasa-widget-toggle" type="button"><img data-mikasa-avatar alt="Mikasa"/><span class="widget-status-dot"></span><span>Chat with Mikasa</span></button>
 </aside>
 <div aria-labelledby="modal-title" aria-modal="true" class="modal hidden" id="modal" role="dialog"><div class="modal-card"><div class="panel-head"><h3 id="modal-title">Add</h3><button aria-label="Cancel and close" class="icon-btn" id="modal-close" title="Cancel" type="button">✕</button></div><form class="form" id="modal-form"></form></div></div><div aria-atomic="true" aria-live="polite" class="toast" id="toast" role="status"></div><script>
-// XROB Assistant 1.5.27 · application frontend
+// XROB Assistant 1.5.32 · consolidated application frontend
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const isoDate=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
 let today=isoDate(new Date());let cache={},calendarMonth=new Date(today+'T12:00:00'),mealFilter='all',refreshSequence=0;
@@ -2192,7 +2413,8 @@ async function refresh(){const requestId=++refreshSequence;try{
  $('#workout-plan-list').innerHTML=workout_plan.sort((a,b)=>['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'].indexOf(a.weekday)-['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'].indexOf(b.weekday)).map(w=>item(w.weekday,w.name,'Planned',`<button class="mini-btn" data-delete="workout_plan:${w.id}">Delete</button>`)).join('')||empty('No workout days planned yet.');
  $('#bill-summary').innerHTML=stat('Unpaid bills',sum.unpaid_bills,'Awaiting payment')+stat('Next bill',nextBill?esc(nextBill.name):'—',nextBill?`${formatDate(nextBill.due_date)} · ${billCountdown(nextBill)}`:'No unpaid bills')+stat('Open tasks',sum.open_tasks,'In Planner');
  $('#bills-list').innerHTML=billGroups.map(renderBillSeriesCard).join('')||empty('No bills yet. Add a bill to track its due date and payment history.');
- $('#routines-list').innerHTML=routines.map(r=>{const rollover=r.routine_late_time&&Number(r.routine_rollover_after_late)===1;const lateLabel=r.routine_late_time?`Late alert ${r.routine_late_time}${rollover?' · auto-moves to tomorrow if still open':''}`:'Late alert off';return item(r.name,`Last: ${r.last_done?formatDate(r.last_done):'Not recorded'} · Next: ${r.next_due?formatDate(r.next_due):'—'} · Time ${r.routine_time||'—'} · ${lateLabel}`,r.interval_days+' days',`<button class="mini-btn success" data-complete="${r.id}">Done</button><button class="mini-btn" data-tomorrow="${r.id}">Tomorrow</button><button class="mini-btn" data-edit-routine="${r.id}">Edit</button><button class="mini-btn" data-edit-routine-record="${r.id}">History</button>`)}).join('')||empty();
+ const routineCount=$('#routine-list-count');if(routineCount)routineCount.textContent=`${routines.length} saved`;
+ $('#routines-list').innerHTML=routines.map(r=>{const rollover=r.routine_late_time&&Number(r.routine_rollover_after_late)===1;const cadence=Number(r.keep_schedule_on_late)===1;const lateLabel=r.routine_late_time?`Late alert ${r.routine_late_time}${rollover?' · moves to tomorrow when missed':''}`:'Late alert off';const cadenceLabel=cadence?' · keeps its scheduled cycle when completed late':'';return item(r.name,`Last: ${r.last_done?formatDate(r.last_done):'Not recorded'} · Next: ${r.next_due?formatDate(r.next_due):'—'} · Time ${r.routine_time||'—'} · ${lateLabel}${cadenceLabel}`,cadence?'Fixed cycle':`${r.interval_days} days`,`<button class="mini-btn success" data-complete="${r.id}">Done</button><button class="mini-btn" data-tomorrow="${r.id}">Tomorrow</button><button class="mini-btn" data-edit-routine="${r.id}">Edit</button><button class="mini-btn" data-edit-routine-record="${r.id}">History</button>`)}).join('')||empty('No routines yet. Add a repeat schedule to get started.');
  renderMeals();renderPlannerShopping();
  }catch(e){if(requestId!==refreshSequence)return;$('#api-status').textContent='API unavailable';console.error('XROB dashboard refresh failed:',e)}}
 function calendarItemsForDay(day){
@@ -2248,11 +2470,12 @@ function openModal(type,existing=null){
  }else if(type==='routine'){
   const lateValue=existing?.routine_late_time||'';
   const rolloverValue=existing?Number(existing.routine_rollover_after_late)===1:Boolean(lateValue);
-  $('#modal-form').innerHTML=`<label>Routine name<input name="name" required maxlength="160" value="${esc(existing?.name||'')}" placeholder="e.g. Read 20 pages"></label><label>Repeat every (days)<input name="interval_days" type="number" min="1" max="365" step="1" required value="${Number(existing?.interval_days||7)}"></label><div class="two-field"><label>Routine time<input name="routine_time" type="text" inputmode="numeric" maxlength="5" pattern="(?:[01][0-9]|2[0-3]):[0-5][0-9]" value="${esc(existing?.routine_time||'10:00')}" placeholder="HH:MM"></label><label>Late reminder (optional)<input name="routine_late_time" type="text" inputmode="numeric" maxlength="5" pattern="(?:[01][0-9]|2[0-3]):[0-5][0-9]" value="${esc(lateValue)}" placeholder="Leave blank to disable"></label></div><div class="rollover-setting" id="routine-rollover-setting" ${lateValue?'':'hidden'}><label class="rollover-toggle"><input type="checkbox" name="routine_rollover_after_late" ${rolloverValue?'checked':''}><span><b>Move to tomorrow if still incomplete</b><small>After the late Telegram reminder, an unfinished routine shifts to tomorrow. This option is only available when a late reminder is set.</small></span></label></div><label>Category<input name="category" value="${esc(existing?.category||'personal')}" placeholder="personal"></label><label>Notes<textarea name="notes" placeholder="Optional">${esc(existing?.notes||'')}</textarea></label><button class="primary">${existing?'Save changes':'Save routine'}</button>`;
-  const form=$('#modal-form'),lateInput=form.elements.routine_late_time,rolloverBox=$('#routine-rollover-setting'),rolloverInput=form.elements.routine_rollover_after_late;let rolloverTouched=false;
-  const updateRolloverVisibility=()=>{const enabled=Boolean(lateInput.value.trim());rolloverBox.hidden=!enabled;if(!enabled)rolloverInput.checked=false;else if(!rolloverTouched&&!existing)rolloverInput.checked=true};
-  lateInput.addEventListener('input',updateRolloverVisibility);rolloverInput.addEventListener('change',()=>{rolloverTouched=true});updateRolloverVisibility();
-  form.onsubmit=async e=>{e.preventDefault();try{const d=Object.fromEntries(new FormData(form));d.interval_days=Number(d.interval_days);d.routine_late_time=d.routine_late_time.trim()||null;d.routine_rollover_after_late=d.routine_late_time&&rolloverInput.checked?1:0;if(!Number.isInteger(d.interval_days)||d.interval_days<1||d.interval_days>365)throw Error('Repeat interval must be between 1 and 365 days.');for(const field of ['routine_time','routine_late_time'])if(d[field]&&!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(d[field]))throw Error('Enter time in 24-hour HH:MM format.');if(d.routine_time&&d.routine_late_time&&d.routine_late_time<=d.routine_time)throw Error('Late reminder must be later than routine time.');const path=existing?`routines/${existing.id}`:'routines';await api(path,{method:existing?'PATCH':'POST',body:JSON.stringify({data:d})});closeModal();toast(existing?'Routine updated':'Routine saved');refresh()}catch(err){toast(err.message)}};
+  const keepScheduleValue=existing?Number(existing.keep_schedule_on_late)===1:false;
+  $('#modal-form').innerHTML=`<label>Routine name<input name="name" required maxlength="160" value="${esc(existing?.name||'')}" placeholder="e.g. Read Sourat Al-Kahf"></label><label>Repeat every (days)<input name="interval_days" id="routine-interval-days" type="number" min="1" max="365" step="1" required value="${Number(existing?.interval_days||7)}"></label><div class="two-field"><label>Routine time<input name="routine_time" type="text" inputmode="numeric" maxlength="5" pattern="(?:[01][0-9]|2[0-3]):[0-5][0-9]" value="${esc(existing?.routine_time||'10:00')}" placeholder="HH:MM"></label><label>Late reminder (optional)<input name="routine_late_time" type="text" inputmode="numeric" maxlength="5" pattern="(?:[01][0-9]|2[0-3]):[0-5][0-9]" value="${esc(lateValue)}" placeholder="Leave blank to disable"></label></div><div class="routine-cadence-setting" id="routine-cadence-setting"><label class="routine-option-toggle"><input type="checkbox" name="keep_schedule_on_late" ${keepScheduleValue?'checked':''}><span><b>Keep scheduled day when completed late</b><small>Preserves the original repeat cycle. Example: a Friday routine completed on Saturday is next due Friday, not Saturday. Best for weekly routines such as Sourat Al-Kahf. Available for intervals of 2–365 days.</small></span></label></div><div class="rollover-setting" id="routine-rollover-setting" ${lateValue?'':'hidden'}><label class="rollover-toggle"><input type="checkbox" name="routine_rollover_after_late" ${rolloverValue?'checked':''}><span><b>Move to tomorrow if still incomplete</b><small>After the late Telegram reminder, an unfinished routine shifts to tomorrow. This cannot be combined with keeping the scheduled day.</small></span></label></div><label>Category<input name="category" value="${esc(existing?.category||'personal')}" placeholder="personal"></label><label>Notes<textarea name="notes" placeholder="Optional">${esc(existing?.notes||'')}</textarea></label><button class="primary">${existing?'Save changes':'Save routine'}</button>`;
+  const form=$('#modal-form'),lateInput=form.elements.routine_late_time,intervalInput=form.elements.interval_days,rolloverBox=$('#routine-rollover-setting'),rolloverInput=form.elements.routine_rollover_after_late,keepInput=form.elements.keep_schedule_on_late;let rolloverTouched=false;
+  const updateRoutineOptions=()=>{const enabled=Boolean(lateInput.value.trim()),interval=Number(intervalInput.value||1),keep=keepInput.checked;keepInput.disabled=interval<2; if(interval<2)keepInput.checked=false; const preserve=keepInput.checked;rolloverBox.hidden=!enabled||preserve;rolloverInput.disabled=!enabled||preserve;if(!enabled||preserve)rolloverInput.checked=false;else if(!rolloverTouched&&!existing)rolloverInput.checked=true;};
+  lateInput.addEventListener('input',updateRoutineOptions);intervalInput.addEventListener('input',updateRoutineOptions);keepInput.addEventListener('change',updateRoutineOptions);rolloverInput.addEventListener('change',()=>{rolloverTouched=true});updateRoutineOptions();
+  form.onsubmit=async e=>{e.preventDefault();try{const d=Object.fromEntries(new FormData(form));d.interval_days=Number(d.interval_days);d.routine_late_time=d.routine_late_time.trim()||null;d.keep_schedule_on_late=keepInput.checked?1:0;d.routine_rollover_after_late=d.routine_late_time&&rolloverInput.checked&&!keepInput.checked?1:0;if(!Number.isInteger(d.interval_days)||d.interval_days<1||d.interval_days>365)throw Error('Repeat interval must be between 1 and 365 days.');for(const field of ['routine_time','routine_late_time'])if(d[field]&&!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(d[field]))throw Error('Enter time in 24-hour HH:MM format.');if(d.routine_time&&d.routine_late_time&&d.routine_late_time<=d.routine_time)throw Error('Late reminder must be later than routine time.');const path=existing?`routines/${existing.id}`:'routines';await api(path,{method:existing?'PATCH':'POST',body:JSON.stringify({data:d})});closeModal();toast(existing?'Routine updated':'Routine saved');refresh()}catch(err){toast(err.message)}};
  }else if(type==='bill_payment'){
   const paidAt=existing?.paid_at||'';
   $('#modal-form').innerHTML=`<p class="muted">Correct the payment record for <b>${esc(existing?.name||'this bill')}</b>. The amount is optional; changing this does not create another payment or alter the due date.</p><label>Amount paid (MAD · optional)<input name="amount_mad" type="number" min="0" step="0.01" value="${existing?.amount_mad==null?'':Number(existing.amount_mad)>0?Number(existing.amount_mad):''}"></label><label>Payment date and time<input name="paid_at" type="text" inputmode="numeric" autocomplete="off" placeholder="DD/MM/YY HH:MM" required value="${esc(displayDateTimeInput(paidAt))}"></label><button class="primary">Save payment record</button>`;
@@ -2595,6 +2818,7 @@ function showMikasaTab(name){
  if(name==='activity'){loadMikasaActivity()}
 }
 $$('.mikasa-tab').forEach(button=>button.addEventListener('click',()=>showMikasaTab(button.dataset.mikasaTab)));
+$$('[data-mikasa-show-activity]').forEach(button=>button.addEventListener('click',()=>showMikasaTab('activity')));
 $('.mikasa-tabs')?.addEventListener('keydown',event=>{
  if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
  event.preventDefault();const tabs=$$('.mikasa-tab');const current=tabs.indexOf(document.activeElement);let next=current;
