@@ -1,5 +1,12 @@
 ARG BUILD_FROM=ghcr.io/home-assistant/base-python:3.14-alpine3.24
+ARG BUILD_VERSION=0.3.1
+ARG BUILD_ARCH=amd64
 FROM ${BUILD_FROM}
+ARG BUILD_VERSION
+ARG BUILD_ARCH
+LABEL io.hass.version="${BUILD_VERSION}" \
+      io.hass.type="app" \
+      io.hass.arch="${BUILD_ARCH}"
 WORKDIR /app
 
 COPY rootfs/main.py /app/main.py
