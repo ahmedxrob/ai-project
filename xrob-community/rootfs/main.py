@@ -227,6 +227,15 @@ def set_setting(key: str, value: str) -> None:
         )
 
 
+def resolve_group_chat_id(agent_config: dict[str, Any] | None = None) -> str:
+    """Prefer the shared destination saved in Settings over legacy per-agent overrides."""
+    shared = str(db.get_setting("telegram_group_id", settings.telegram_group_id) or "").strip()
+    if shared:
+        return shared
+    individual = str((agent_config or {}).get("group_id") or "").strip()
+    return individual
+
+
 def add_event(agent_id: str | None, event_type: str, message: str, level: str = "info") -> None:
     with connection() as conn:
         conn.execute(
@@ -508,6 +517,19 @@ class TelegramHub:
         if not command:
             return
 
+        # An addressed /id command is an explicit confirmation of the intended
+        # Telegram destination. Save the actual chat ID from Telegram's update
+        # so a stale dashboard value cannot keep sending tests to an old chat.
+        if command in {"id", "chatid"} and chat_type in {"group", "supergroup"}:
+            confirmed_chat_id = str(chat_id).strip()
+            if confirmed_chat_id:
+                db.set_setting("telegram_group_id", confirmed_chat_id)
+                db.add_event(
+                    agent_id,
+                    "settings",
+                    f"Saved Telegram group destination {confirmed_chat_id} from an addressed /{command} command.",
+                )
+
         try:
             response = await self._dispatch(agent, command, argument, chat_id)
         except Exception as exc:
@@ -629,7 +651,7 @@ class DailyScheduler:
                 continue
             if asyncio.get_running_loop().time() < self._retry_after.get(agent["id"], 0):
                 continue
-            group_id = str(config.get("group_id") or db.get_setting("telegram_group_id", "")).strip()
+            group_id = resolve_group_chat_id(config)
             if not group_id:
                 key = (agent["id"], day)
                 if key not in self._warned_missing_group:
@@ -970,7 +992,7 @@ async def overview(_: str = Depends(require_admin)):
     agents = [_safe_agent(agent) for agent in db.list_agents()]
     enabled = sum(1 for x in agents if x["enabled"])
     online = sum(1 for x in agents if x["online"])
-    group_id = db.get_setting("telegram_group_id", settings.telegram_group_id)
+    group_id = resolve_group_chat_id()
     events = db.list_events(8)
     return {
         "agents_total": len(agents),
@@ -1059,15 +1081,16 @@ async def test_agent_image(agent_id: str, _: str = Depends(require_admin)):
         raise HTTPException(404, "Agent not found")
     if not agent["token_enc"]:
         raise HTTPException(409, "Connect this agent's Telegram bot token before sending a test image.")
-    group_id = str(agent["config"].get("group_id") or db.get_setting("telegram_group_id", settings.telegram_group_id)).strip()
+    group_id = resolve_group_chat_id(agent["config"])
     if not group_id:
         raise HTTPException(409, "Set the Telegram group chat ID in Settings first. The bot must also be a member of that group.")
     caption = f"✅ {agent['name']} · XROB Community test\nThis bot successfully sent a photo to this Telegram group."
     try:
         await hub.send_photo(agent_id, group_id, BASE_DIR / "www" / "test-card.png", caption)
     except Exception as exc:
-        db.add_event(agent_id, "telegram", f"Test image could not be sent: {exc}", "error")
-        raise HTTPException(502, str(exc)) from None
+        safe_error = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
+        db.add_event(agent_id, "telegram", f"Test image to chat {group_id} could not be sent: {safe_error}", "error")
+        raise HTTPException(502, f"Test image to chat {group_id} failed: {safe_error}") from None
     db.add_event(agent_id, "telegram", f"Test image sent successfully to group {group_id}.")
     return {"ok": True, "sent": True, "chat_id": group_id}
 
@@ -1134,7 +1157,7 @@ async def run_agent_now(agent_id: str, _: str = Depends(require_admin)):
     except Exception as exc:
         db.add_event(agent_id, "agent", f"Manual run failed: {exc}", "error")
         raise HTTPException(502, str(exc)) from exc
-    group_id = str(agent["config"].get("group_id") or db.get_setting("telegram_group_id", "")).strip()
+    group_id = resolve_group_chat_id(agent["config"])
     posted = False
     not_posted_reason = ""
     if group_id and agent["token_enc"]:
