@@ -1071,10 +1071,13 @@ async def create_agent_route(payload: AgentCreate, _: str = Depends(require_admi
         agent_class = get_agent_class(payload.kind)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+    name = payload.name.strip()
+    if len(name) < 2:
+        raise HTTPException(422, "Agent name must contain at least 2 non-space characters.")
     agent_id = f"{payload.kind}-{uuid.uuid4().hex[:8]}"
     config = _default_config(payload.kind)
     try:
-        db.add_agent(agent_id, payload.name.strip(), payload.kind, config)
+        db.add_agent(agent_id, name, payload.kind, config)
     except Exception as exc:
         raise HTTPException(409, f"Could not create agent: {exc}") from exc
     db.add_event(agent_id, "agent", f"Created {payload.name} from {payload.kind} template.")
@@ -1090,7 +1093,10 @@ async def update_agent_route(agent_id: str, payload: AgentUpdate, _: str = Depen
     if payload.enabled is not None:
         fields["enabled"] = int(payload.enabled)
     if payload.name is not None:
-        fields["name"] = payload.name.strip()
+        name = payload.name.strip()
+        if len(name) < 2:
+            raise HTTPException(422, "Agent name must contain at least 2 non-space characters.")
+        fields["name"] = name
     if payload.config is not None:
         config = _validate_config(agent["kind"], payload.config, agent["config"])
         fields["config_json"] = __import__("json").dumps(config)
@@ -1306,18 +1312,19 @@ async def read_settings(_: str = Depends(require_admin)):
 async def write_settings(payload: SettingsUpdate, _: str = Depends(require_admin)):
     # Validate the requested timezone before persisting it.
     from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    timezone_name = payload.timezone.strip()
     try:
-        ZoneInfo(payload.timezone)
+        ZoneInfo(timezone_name)
     except (ZoneInfoNotFoundError, ValueError) as exc:
         raise HTTPException(400, "Unknown timezone. Use an IANA timezone such as Africa/Casablanca.") from exc
     previous_timezone = db.get_setting("timezone", settings.timezone)
     db.set_setting("telegram_group_id", payload.telegram_group_id.strip())
-    db.set_setting("timezone", payload.timezone.strip())
+    db.set_setting("timezone", timezone_name)
     # Keep agents on the global timezone unless an individual agent already has a custom override.
     for agent in db.list_agents():
         config = dict(agent["config"])
         if config.get("timezone") == previous_timezone or not config.get("timezone"):
-            config["timezone"] = payload.timezone.strip()
+            config["timezone"] = timezone_name
             db.update_agent(agent["id"], config_json=__import__("json").dumps(config))
     db.add_event(None, "settings", "Community settings updated.")
     return {"ok": True}
