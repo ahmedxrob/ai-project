@@ -35,7 +35,7 @@ class Agent(BaseAgent):
         {"command": "help", "description": "Show solar commands"},
     ]
     config_fields = {
-        "timezone", "city", "latitude", "longitude", "daily_time", "pv_capacity_kw",
+        "timezone", "city", "latitude", "longitude", "daily_time", "send_daily_summary", "pv_capacity_kw",
         "panel_tilt", "panel_azimuth", "performance_ratio", "pv_power_entity",
         "pv_energy_today_entity", "battery_soc_entity", "battery_power_entity",
         "load_power_entity", "group_id",
@@ -48,7 +48,8 @@ class Agent(BaseAgent):
         {"key": "panel_tilt", "label": "Panel tilt from horizontal (degrees)", "type": "number", "min": 0, "max": 90, "default": 30},
         {"key": "panel_azimuth", "label": "Panel direction (Open-Meteo azimuth: S=0, E=-90, W=90, N=±180)", "type": "number", "min": -180, "max": 180, "default": 0, "help": "Use the documented Open-Meteo convention. For example, South-facing panels = 0°, East = -90°, West = +90°, North = ±180°."},
         {"key": "performance_ratio", "label": "System performance ratio (0.50–1.00)", "type": "number", "min": 0.5, "max": 1, "step": "0.01", "default": 0.80, "help": "0.80 is a reasonable starting assumption for inverter, heat, wiring and system losses; adjust if you know your system's value."},
-        {"key": "daily_time", "label": "Daily solar report time", "type": "time", "default": "07:00"},
+        {"key": "daily_time", "label": "Daily solar update time", "type": "time", "default": "07:00"},
+        {"key": "send_daily_summary", "label": "Send one daily solar update", "type": "checkbox", "default": True},
         {"key": "pv_power_entity", "label": "Home Assistant PV power entity (optional)", "type": "text", "placeholder": "sensor.inverter_pv_power", "help": "Choose a live PV output power sensor (W or kW)."},
         {"key": "pv_energy_today_entity", "label": "Home Assistant PV energy today entity (optional)", "type": "text", "placeholder": "sensor.inverter_pv_energy_today", "help": "Choose a daily-reset energy sensor (Wh or kWh), not a lifetime total."},
         {"key": "battery_soc_entity", "label": "Home Assistant battery state-of-charge entity (optional)", "type": "text", "placeholder": "sensor.battery_soc", "help": "A battery percentage sensor."},
@@ -68,6 +69,7 @@ class Agent(BaseAgent):
             "panel_azimuth": 0,
             "performance_ratio": 0.80,
             "daily_time": "07:00",
+            "send_daily_summary": True,
             "pv_power_entity": "",
             "pv_energy_today_entity": "",
             "battery_soc_entity": "",
@@ -77,10 +79,7 @@ class Agent(BaseAgent):
 
     async def handle_command(self, command: str, argument: str, chat_id: int | str) -> str:
         if command in {"start", "help"}:
-            return (
-                "☀️ XROB SOLARBOT\nUse /solar to estimate today's PV generation and read your configured inverter/battery sensors. "
-                "Set panel capacity and discover your Home Assistant sensors in XROB Community → Configure."
-            )
+            return "Hi! Send /solar for today's production estimate and your inverter/battery readings. Set your panel capacity in Configure first."
         if command in {"solar", "generation", "production", "pv", "report", "status"}:
             return await self.report()
         return await super().handle_command(command, argument, chat_id)
@@ -96,7 +95,7 @@ class Agent(BaseAgent):
         forecast = await self._get_solar_forecast(local_now)
         capacity_kw = self._number(self.config.get("pv_capacity_kw"), 0.0)
         performance_ratio = min(1.0, max(0.5, self._number(self.config.get("performance_ratio"), 0.80)))
-        lines = [f"☀️ XROB SOLARBOT · {str(self.config.get('city', 'Oujda')).upper()}", f"Today · {local_now.date().isoformat()}"]
+        lines = [f"☀️ Solar update for {str(self.config.get('city', 'Oujda')).strip()} · {local_now.strftime('%-d %b')}"]
 
         if forecast:
             full_day_irradiation = self._irradiation_kwh_m2(forecast, local_now, include_past=True)
@@ -106,26 +105,24 @@ class Agent(BaseAgent):
                 forecast_remaining_kwh = remaining_irradiation * capacity_kw * performance_ratio
                 if actual_energy is not None:
                     estimated_today = actual_energy + forecast_remaining_kwh
-                    lines.append(f"🔋 Estimated generation today: ~{estimated_today:.2f} kWh")
-                    lines.append(f"   Metered so far: {actual_energy:.2f} kWh · Forecast remainder: ~{forecast_remaining_kwh:.2f} kWh")
+                    lines.append(f"Estimated production today: about {estimated_today:.2f} kWh.")
+                    lines.append(f"Already produced: {actual_energy:.2f} kWh · Expected for the rest of the day: about {forecast_remaining_kwh:.2f} kWh.")
                 else:
                     estimated_today = full_day_irradiation * capacity_kw * performance_ratio
-                    lines.append(f"🔆 Weather-based estimated generation today: ~{estimated_today:.2f} kWh")
-                    lines.append("   Full-day forecast model; no daily energy meter was configured.")
+                    lines.append(f"Estimated production today: about {estimated_today:.2f} kWh.")
+                    lines.append("This is a weather-based estimate; no daily energy meter is connected yet.")
                 max_irradiance = max((self._number(x, 0.0) for x in forecast.get("irradiance", [])), default=0.0)
                 peak_kw = max_irradiance / 1000.0 * capacity_kw * performance_ratio
-                lines.append(f"   Expected peak PV output: ~{peak_kw:.2f} kW")
-                lines.append(f"   Model: {capacity_kw:.2f} kWp array · {performance_ratio:.0%} performance ratio")
+                lines.append(f"Expected peak output: about {peak_kw:.2f} kW.")
             else:
-                lines.append("⚠️ Solar forecast is available, but PV panel capacity is not configured yet.")
-                lines.append("   Enter the total panel wattage ÷ 1,000 in Configure to calculate today's kWh.")
+                lines.append("Add your total panel capacity in Configure to calculate production in kWh.")
             daily = forecast.get("daily", {})
             sunrise = (daily.get("sunrise") or [None])[0]
             sunset = (daily.get("sunset") or [None])[0]
             if sunrise and sunset:
                 lines.append(f"Sunrise {str(sunrise)[11:16]} · Sunset {str(sunset)[11:16]}")
         else:
-            lines.append("⚠️ Solar irradiance forecast is temporarily unavailable.")
+            lines.append("The solar forecast is temporarily unavailable. Please try again later.")
 
         labels = {
             "pv_power_entity": "PV output",
@@ -136,18 +133,17 @@ class Agent(BaseAgent):
         }
         available = [(labels[key], self._format_reading(value)) for key, value in readings.items() if value]
         if available:
-            lines.append("\nLIVE HOME ASSISTANT READINGS")
+            lines.append("\nYour Home Assistant readings:")
             for label, value in available:
-                lines.append(f"{label}: {value}")
+                lines.append(f"• {label}: {value}")
         elif any(str(self.config.get(key, "")).strip() for key in labels):
-            lines.append("\nLIVE HOME ASSISTANT READINGS")
-            lines.append("No configured sensor returned a usable value. Check the entity IDs and sensor availability.")
+            lines.append("\nI couldn't read the configured Home Assistant sensors. Check their entity IDs and availability.")
 
         if sensor_warnings:
-            lines.append("\nSensor notes: " + "; ".join(sensor_warnings[:3]))
+            lines.append("\nSensor notes: " + "; ".join(sensor_warnings[:2]))
         if capacity_kw <= 0:
-            lines.append("Configure PV panel capacity before relying on the kWh estimate.")
-        lines.append("Source: Open-Meteo tilted solar irradiance + your configured system details. Estimate only, not a measured or guaranteed yield.")
+            lines.append("Add your panel capacity before relying on a production estimate.")
+        lines.append("Production is an estimate, not a meter reading.")
         return "\n".join(lines)
 
     async def _get_solar_forecast(self, local_now: datetime) -> dict[str, Any] | None:
