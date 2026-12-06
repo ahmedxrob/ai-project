@@ -1,6 +1,6 @@
 name: XROB Community
-description: "Four Telegram specialists: Weather Pro, Football Pro, XROB SolarBot and XROB Community."
-version: 0.3.7
+description: "Four Telegram specialists with bot-only updates and a community coordinator: Weather Pro, Football Pro, XROB SolarBot and XROB Community."
+version: 0.4.1
 slug: xrob_community
 init: false
 startup: services
