@@ -14,7 +14,7 @@ COPY rootfs/www/ /app/www/
 COPY rootfs/requirements.txt /app/requirements.txt
 COPY rootfs/run.sh /app/run.sh
 
-RUN apk add --no-cache tzdata \
+RUN apk add --no-cache tzdata font-dejavu \
     && pip install --no-cache-dir -r /app/requirements.txt \
     && python -m py_compile /app/main.py /app/agents/weatherpro.py /app/agents/footballpro.py /app/agents/community.py /app/agents/solarbot.py \
     && chmod a+x /app/run.sh
