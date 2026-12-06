@@ -209,153 +209,81 @@ class AgentUpdateManager:
             }
         return result
 
-    async def check_all(self, local_agents: dict[str, dict[str, Any]]) -> dict[str, Any]:
-        tree = await self._tree(refresh=True)
-        remote_bots = await self._remote_bots(tree)
-        local_kinds = set(local_agents)
-        remote_kinds = set(remote_bots)
-        bot_results: list[dict[str, Any]] = []
 
-        for kind in sorted(local_kinds | remote_kinds):
-            local = local_agents.get(kind)
-            remote = remote_bots.get(kind)
-            if local and remote:
-                local_path = Path(local["path"]).resolve()
-                try:
-                    local_sha = git_blob_sha(local_path.read_bytes())
-                except OSError:
-                    local_sha = ""
-                changed = bool(local_sha and local_sha != remote["git_sha"])
-                local_version = str(local.get("version") or "0.0.0")
-                remote_version = remote["plugin_version"]
-                newer = version_tuple(remote_version) > version_tuple(local_version)
-                older = version_tuple(remote_version) < version_tuple(local_version)
-                available = changed and not older
-                status = "update_available" if available else "remote_older" if older else "up_to_date"
-                note = (
-                    "Bot code has changed in GitHub." if available and newer else
-                    "GitHub code differs but its version was not increased." if available else
-                    "GitHub version is older; automatic downgrade is blocked." if older else
-                    "This bot is up to date."
-                )
-                bot_results.append({
-                    "kind": kind, "name": remote["display_name"], "icon": remote["icon"],
-                    "installed": True, "installed_version": local_version,
-                    "latest_version": remote_version, "available": available,
-                    "code_changed": changed, "status": status, "message": note,
-                    "repo_path": remote["repo_path"],
-                })
-            elif remote:
-                bot_results.append({
-                    "kind": kind, "name": remote["display_name"], "icon": remote["icon"],
-                    "installed": False, "installed_version": None,
-                    "latest_version": remote["plugin_version"], "available": True,
-                    "code_changed": True, "status": "new_bot", "message": "A new bot is available in the repository.",
-                    "repo_path": remote["repo_path"],
-                })
-            else:
-                bot_results.append({
-                    "kind": kind, "name": str(local.get("name") or kind), "icon": str(local.get("icon") or "✧"),
-                    "installed": True, "installed_version": str(local.get("version") or "0.0.0"),
-                    "latest_version": None, "available": False,
-                    "code_changed": False, "status": "removed_upstream",
-                    "message": "This bot is no longer in GitHub. The local bot and its data were kept safe.",
-                    "repo_path": None,
-                })
-
-        app_file_changes = await self._compare_app_files(tree)
-        remote_app_version = await self._remote_app_version(tree)
-        local_app_version = self.app_version
-        version_newer = version_tuple(remote_app_version) > version_tuple(local_app_version)
-        version_older = version_tuple(remote_app_version) < version_tuple(local_app_version)
-        app_available = version_newer or bool(app_file_changes and not version_older)
-        app_message = (
-            f"XROB Community v{remote_app_version} is available. Rebuild the Home Assistant app to apply it."
-            if version_newer else
-            "App files differ in GitHub, but the app version was not increased. Review the release before rebuilding."
-            if app_file_changes and not version_older else
-            "The GitHub branch is older than this installation; no app downgrade will be offered."
-            if version_older else
-            "The app is up to date."
-        )
-        return {
-            "ok": True,
-            "source": {
-                "repository": f"{GITHUB_OWNER}/{GITHUB_REPOSITORY}",
-                "branch": GITHUB_BRANCH,
-                "directory": APP_DIRECTORY,
-            },
-            "checked_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(timespec="seconds"),
-            "app": {
-                "installed_version": local_app_version,
-                "latest_version": remote_app_version,
-                "available": app_available,
-                "requires_rebuild": app_available,
-                "files_changed": app_file_changes,
-                "message": app_message,
-            },
-            "bots": bot_results,
-            "summary": {
-                "bot_updates": sum(1 for x in bot_results if x["status"] == "update_available"),
-                "new_bots": sum(1 for x in bot_results if x["status"] == "new_bot"),
-                "removed_bots": sum(1 for x in bot_results if x["status"] == "removed_upstream"),
-                "app_update": app_available,
-            },
-        }
-
-    async def _compare_app_files(self, tree: dict[str, dict[str, Any]]) -> list[dict[str, str]]:
-        remote_paths = {
-            path for path in tree
-            if path.startswith("rootfs/") and not path.startswith("rootfs/agents/")
-        }
-        local_paths: set[str] = set()
-        for item in self.app_dir.rglob("*"):
-            if not item.is_file() or "__pycache__" in item.parts:
-                continue
-            relative = item.relative_to(self.app_dir).as_posix()
-            if relative.startswith("agents/") or relative.startswith("."):
-                continue
-            local_paths.add("rootfs/" + relative)
-        changes: list[dict[str, str]] = []
-        for path in sorted(remote_paths | local_paths):
-            remote = tree.get(path)
-            local_path = self.app_dir / path[len("rootfs/"):] if path.startswith("rootfs/") else None
-            if remote is None:
-                changes.append({"path": path, "status": "removed_upstream"})
-            elif local_path is None or not local_path.is_file():
-                changes.append({"path": path, "status": "new_in_repository"})
-            else:
-                try:
-                    local_content = local_path.read_bytes()
-                except OSError:
-                    local_content = b""
-                if len(local_content) > _MAX_APP_FILE_BYTES:
-                    raise AgentUpdateError(f"Local app file {path} is unexpectedly large; update scan stopped.")
-                if git_blob_sha(local_content) != str(remote["sha"]):
-                    changes.append({"path": path, "status": "changed"})
-        return changes
-
-    async def _remote_app_version(self, tree: dict[str, dict[str, Any]]) -> str:
-        item = tree.get("config.yaml")
-        if not item:
-            raise AgentUpdateError(f"The GitHub {APP_DIRECTORY}/config.yaml file is missing.")
-        content = await self._raw_file("config.yaml", str(item["sha"]), 128 * 1024)
-        match = re.search(rb"(?m)^version\s*:\s*['\"]?([0-9]+\.[0-9]+\.[0-9]+)['\"]?\s*$", content)
-        if not match:
-            raise AgentUpdateError("Could not read a semantic version from GitHub config.yaml.")
-        version = match.group(1).decode("ascii")
-        version_tuple(version)
-        return version
-
-    async def download_bot(self, kind: str) -> dict[str, Any]:
+    async def check_one(self, kind: str, local: dict[str, Any]) -> dict[str, Any]:
+        """Check only the selected installed bot's canonical source file."""
         if not _KIND_RE.fullmatch(kind):
             raise AgentUpdateError("Invalid bot type.")
         tree = await self._tree(refresh=True)
-        remote_bots = await self._remote_bots(tree)
-        remote = remote_bots.get(kind)
-        if not remote:
-            raise AgentUpdateError(f"The {kind} bot is not present in the GitHub repository.")
-        return remote
+        local_path = Path(local.get("path") or "").resolve()
+        agents_dir = (self.app_dir / "agents").resolve()
+        if local_path.parent != agents_dir or local_path.suffix != ".py":
+            raise AgentUpdateError("The selected bot is not installed from a canonical plugin file.")
+        relative_path = f"rootfs/agents/{local_path.name}"
+        item = tree.get(relative_path)
+        if not item:
+            return {
+                "kind": kind, "name": str(local.get("name") or kind),
+                "icon": str(local.get("icon") or "✧"), "installed": True,
+                "installed_version": str(local.get("version") or "0.0.0"),
+                "latest_version": None, "available": False, "code_changed": False,
+                "status": "removed_upstream",
+                "message": "This bot file is not in GitHub anymore. Your installed bot and its data are safe.",
+            }
+        content = await self._raw_file(relative_path, str(item["sha"]), _MAX_SOURCE_BYTES)
+        remote = _class_metadata(content, relative_path)
+        if remote["kind"] != kind:
+            raise AgentUpdateError("The selected GitHub file now declares a different bot identity. Update blocked.")
+        local_version = str(local.get("version") or "0.0.0")
+        remote_version = remote["plugin_version"]
+        try:
+            local_sha = git_blob_sha(local_path.read_bytes())
+        except OSError:
+            raise AgentUpdateError("The installed bot file could not be read. No update was attempted.") from None
+        changed = local_sha != str(item["sha"])
+        newer = version_tuple(remote_version) > version_tuple(local_version)
+        older = version_tuple(remote_version) < version_tuple(local_version)
+        available = changed and not older
+        status = "update_available" if available else "remote_older" if older else "up_to_date"
+        message = (
+            "A newer bot version is available." if available and newer else
+            "GitHub code differs but its plugin version was not increased." if available else
+            "GitHub version is older; automatic downgrade is blocked." if older else
+            "This bot is up to date."
+        )
+        return {
+            "kind": kind, "name": remote.get("display_name", kind), "icon": remote.get("icon", "✧"),
+            "installed": True, "installed_version": local_version, "latest_version": remote_version,
+            "available": available, "code_changed": changed, "status": status, "message": message,
+            "repo_path": relative_path,
+        }
+
+    async def download_bot(self, kind: str, preferred_filename: str | None = None) -> dict[str, Any]:
+        if not _KIND_RE.fullmatch(kind):
+            raise AgentUpdateError("Invalid bot type.")
+        tree = await self._tree(refresh=True)
+        prefix = "rootfs/agents/"
+        candidates = [
+            (f"{prefix}{preferred_filename}", tree.get(f"{prefix}{preferred_filename}"))
+        ] if preferred_filename else []
+        if not candidates or not candidates[0][1]:
+            candidates = [
+                (path, item) for path, item in tree.items()
+                if path.startswith(prefix) and path.count("/") == 2 and path.endswith(".py")
+                and PurePosixPath(path).name != "__init__.py"
+                and not PurePosixPath(path).stem.startswith("_")
+            ]
+        for path, item in candidates:
+            if not item:
+                continue
+            content = await self._raw_file(path, str(item["sha"]), _MAX_SOURCE_BYTES)
+            meta = _class_metadata(content, path)
+            if meta["kind"] == kind:
+                return {**meta, "repo_path": path, "filename": PurePosixPath(path).name,
+                        "git_sha": str(item["sha"]), "content": content}
+            if preferred_filename:
+                raise AgentUpdateError("The selected GitHub file now declares a different bot identity. Update blocked.")
+        raise AgentUpdateError(f"The {kind} bot is not present in the GitHub repository.")
 
     async def install(
         self,
@@ -364,7 +292,7 @@ class AgentUpdateManager:
         target_file: Path,
         reload_plugin: Callable[[str], tuple[str, str]],
     ) -> dict[str, Any]:
-        remote = await self.download_bot(kind)
+        remote = await self.download_bot(kind, preferred_filename=Path(target_file).name)
         if version_tuple(remote["plugin_version"]) < version_tuple(installed_version):
             raise AgentUpdateError("The GitHub bot version is older than the installed version. Downgrade blocked.")
         target_file = Path(target_file).resolve()
