@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel, Field
 
-from agent_update_manager import AgentUpdateError, AgentUpdateManager, validate_manifest_url
+from agent_update_manager import AgentUpdateError, AgentUpdateManager
 
 # Allow independent agent files to import the shared contract even when this
 # add-on launches the file as __main__.
@@ -31,13 +31,6 @@ sys.modules.setdefault("main", sys.modules[__name__])
 
 # --- Configuration and secret storage ---
 APP_VERSION = os.getenv("APP_VERSION", "0.0.0").strip() or "0.0.0"
-# The GitHub folder supplied by the administrator is the single update source.
-# This manifest sits beside config.yaml in xrob-community/; its entries point
-# directly to the canonical rootfs/agents/*.py files below.
-DEFAULT_AGENT_UPDATE_MANIFEST_URL = (
-    "https://raw.githubusercontent.com/ahmedxrob/ai-project/main/"
-    "xrob-community/manifest.json"
-)
 @dataclass(frozen=True)
 class Settings:
     admin_username: str = os.getenv("ADMIN_USERNAME", "admin")
@@ -967,7 +960,6 @@ class TokenUpdate(BaseModel):
 class SettingsUpdate(BaseModel):
     telegram_group_id: str = Field(default="", max_length=80)
     timezone: str = Field(default="Africa/Casablanca", min_length=3, max_length=64)
-    agent_update_manifest_url: str = Field(default="", max_length=1024)
 
 
 @asynccontextmanager
@@ -1407,53 +1399,73 @@ async def run_agent_now(agent_id: str, _: str = Depends(require_admin)):
 _agent_update_locks: dict[str, asyncio.Lock] = {}
 
 
-def _agent_update_manifest_url() -> str:
-    """Return the configured manifest URL, migrating the old duplicated layout."""
-    value = str(db.get_setting("agent_update_manifest_url", "") or "").strip()
-    if not value:
-        return DEFAULT_AGENT_UPDATE_MANIFEST_URL
-    legacy_suffix = "/bot-updates/manifest.json"
-    if value.endswith(legacy_suffix):
-        value = value[:-len(legacy_suffix)] + "/manifest.json"
-        db.set_setting("agent_update_manifest_url", value)
-    return value
-
-
 def _agent_update_manager() -> AgentUpdateManager:
-    return AgentUpdateManager(_agent_update_manifest_url(), APP_VERSION)
+    """Use the repository identity embedded in the updater, not a sidecar URL."""
+    return AgentUpdateManager(BASE_DIR, APP_VERSION)
 
 
-def _reload_agent_plugin(kind: str) -> tuple[str, str]:
-    """Reload only one installed specialist; leave all other plugin modules untouched."""
+def _local_agent_update_state() -> dict[str, dict[str, Any]]:
+    local: dict[str, dict[str, Any]] = {}
+    for kind, agent_class in available_agent_types().items():
+        module = sys.modules.get(agent_class.__module__)
+        source_file = getattr(module, "__file__", "") if module else ""
+        source = Path(source_file).resolve() if source_file else Path()
+        if source.parent != (BASE_DIR / "agents").resolve() or source.suffix != ".py":
+            continue
+        records = [item for item in db.list_agents() if item["kind"] == kind]
+        local[kind] = {
+            "version": agent_class.plugin_version,
+            "path": source,
+            "name": agent_class.display_name,
+            "icon": agent_class.icon,
+            "agent_id": records[0]["id"] if records else None,
+        }
+    return local
+
+
+def _load_agent_plugin_file(source: Path, expected_kind: str, allow_new: bool = False) -> tuple[str, str]:
+    """Load exactly one bot module and publish it only after its class validates."""
     global _AGENT_TYPES
-    current_class = get_agent_class(kind)
-    current_module = sys.modules.get(current_class.__module__)
-    source_file = getattr(current_module, "__file__", "") if current_module else ""
-    source = Path(source_file).resolve() if source_file else Path()
-    if source.parent != (BASE_DIR / "agents").resolve() or source.suffix != ".py":
-        raise AgentUpdateError("The selected bot is not a local agent plugin; reload blocked.")
+    source = Path(source).resolve()
+    agents_dir = (BASE_DIR / "agents").resolve()
+    if source.parent != agents_dir or source.suffix != ".py" or not source.is_file():
+        raise AgentUpdateError("The bot source file is outside the installed agents directory.")
+    if not allow_new and expected_kind not in _AGENT_TYPES:
+        raise AgentUpdateError("The selected bot is not currently installed.")
+    if allow_new and expected_kind in _AGENT_TYPES:
+        raise AgentUpdateError("This bot is already installed.")
 
-    module_name = current_class.__module__
+    module_name = f"xrob_community_agent_{source.stem}"
     spec = importlib.util.spec_from_file_location(module_name, source)
     if spec is None or spec.loader is None:
-        raise AgentUpdateError("Could not prepare the selected bot module for reload.")
+        raise AgentUpdateError("Could not prepare the bot module for loading.")
     module = importlib.util.module_from_spec(spec)
     try:
         source_text = source.read_text(encoding="utf-8")
         exec(compile(source_text, str(source), "exec"), module.__dict__)
         replacement = getattr(module, "Agent", None)
-        if not isinstance(replacement, type) or not issubclass(replacement, BaseAgent) or replacement.kind != kind:
-            raise AgentUpdateError("The selected bot module did not expose the expected Agent class.")
+        if not isinstance(replacement, type) or not issubclass(replacement, BaseAgent) or replacement.kind != expected_kind:
+            raise AgentUpdateError("The downloaded module did not expose the expected Agent(BaseAgent) class.")
+        if not isinstance(replacement.plugin_version, str):
+            raise AgentUpdateError("The downloaded bot has no valid plugin version.")
     except AgentUpdateError:
         raise
     except Exception as exc:
-        raise AgentUpdateError(f"The selected bot could not be reloaded ({type(exc).__name__}).") from None
+        raise AgentUpdateError(f"The bot module could not be loaded ({type(exc).__name__}).") from None
 
-    # Publish the module/class only after successful source execution and validation.
     sys.modules[module_name] = module
-    _AGENT_TYPES[kind] = replacement
+    _AGENT_TYPES[expected_kind] = replacement
     _AGENT_TYPES = dict(sorted(_AGENT_TYPES.items(), key=lambda item: (item[1].sort_order, item[0])))
     return replacement.kind, replacement.plugin_version
+
+
+def _reload_agent_plugin(kind: str) -> tuple[str, str]:
+    """Reload only one installed specialist; leave other modules untouched."""
+    current_class = get_agent_class(kind)
+    module = sys.modules.get(current_class.__module__)
+    source_file = getattr(module, "__file__", "") if module else ""
+    source = Path(source_file).resolve() if source_file else Path()
+    return _load_agent_plugin_file(source, kind, allow_new=False)
 
 
 def _agent_plugin_path(agent_class: type[BaseAgent]) -> Path:
@@ -1471,13 +1483,14 @@ async def check_agent_plugin_update(agent_id: str, _: str = Depends(require_admi
     agent = db.get_agent(agent_id)
     if not agent:
         raise HTTPException(404, "Agent not found")
-    agent_class = get_agent_class(agent["kind"])
     try:
-        result = await _agent_update_manager().check(agent["kind"], agent_class.plugin_version)
+        result = await _agent_update_manager().check_all(_local_agent_update_state())
     except AgentUpdateError as exc:
-        db.add_event(agent_id, "updates", f"Bot update check failed: {exc}", "warning")
+        db.add_event(agent_id, "updates", f"Repository update check failed: {exc}", "warning")
         raise HTTPException(502, str(exc)) from None
-    db.add_event(agent_id, "updates", f"Checked bot updates: {result['message']}")
+    selected = next((item for item in result["bots"] if item["kind"] == agent["kind"]), None)
+    result["selected_bot"] = selected
+    db.add_event(agent_id, "updates", "Checked the GitHub repository for app and bot changes.")
     return result
 
 
@@ -1500,8 +1513,6 @@ async def update_agent_plugin(agent_id: str, _: str = Depends(require_admin)):
         except AgentUpdateError as exc:
             db.add_event(agent_id, "updates", f"Bot update failed: {exc}", "error")
             raise HTTPException(502, str(exc)) from None
-        # The running polling task stays alive. New commands instantiate the
-        # reloaded plugin, and Telegram's command menu is refreshed in place.
         await hub.sync()
         current = db.get_agent(agent_id)
         task = hub.tasks.get(agent_id)
@@ -1516,12 +1527,45 @@ async def update_agent_plugin(agent_id: str, _: str = Depends(require_admin)):
         return result
 
 
+@app.post("/api/updates/bots/{kind}/install")
+async def install_new_repository_bot(kind: str, _: str = Depends(require_admin)):
+    if kind in available_agent_types():
+        raise HTTPException(409, "This bot is already installed.")
+    lock = _agent_update_locks.setdefault(kind, asyncio.Lock())
+    async with lock:
+        result: dict[str, Any] | None = None
+        agent_id: str | None = None
+        agent_module = ""
+        try:
+            result = await _agent_update_manager().install_new(
+                kind, BASE_DIR / "agents", lambda path, expected: _load_agent_plugin_file(path, expected, allow_new=True)
+            )
+            agent_module = f"xrob_community_agent_{Path(result['filename']).stem}"
+            agent_class = get_agent_class(kind)
+            agent_id = f"{kind}-{uuid.uuid4().hex[:8]}"
+            db.add_agent(agent_id, agent_class.display_name, kind, agent_class.default_config(db.get_setting("timezone", settings.timezone)))
+            await hub.sync()
+        except AgentUpdateError as exc:
+            raise HTTPException(502, str(exc)) from None
+        except Exception as exc:
+            # If the profile cannot be committed, undo the plugin registration and file.
+            if agent_id:
+                db.delete_agent(agent_id)
+            _AGENT_TYPES.pop(kind, None)
+            if agent_module:
+                sys.modules.pop(agent_module, None)
+            if result and result.get("filename"):
+                (BASE_DIR / "agents" / result["filename"]).unlink(missing_ok=True)
+            raise HTTPException(500, f"The new bot could not be added cleanly ({type(exc).__name__}); no partial bot was kept.") from None
+        db.add_event(agent_id, "updates", f"Installed new specialist {agent_class.display_name} from GitHub. Connect its Telegram token to activate it.")
+        return {**result, "agent": _safe_agent(db.get_agent(agent_id))}
+
+
 @app.get("/api/settings")
 async def read_settings(_: str = Depends(require_admin)):
     return {
         "telegram_group_id": db.get_setting("telegram_group_id", settings.telegram_group_id),
         "timezone": db.get_setting("timezone", settings.timezone),
-        "agent_update_manifest_url": _agent_update_manifest_url(),
         "football_provider_configured": True,
         "football_provider": "Open-Matchday daily football datasets",
     }
@@ -1536,14 +1580,9 @@ async def write_settings(payload: SettingsUpdate, _: str = Depends(require_admin
         ZoneInfo(timezone_name)
     except (ZoneInfoNotFoundError, ValueError) as exc:
         raise HTTPException(400, "Unknown timezone. Use an IANA timezone such as Africa/Casablanca.") from exc
-    try:
-        update_manifest_url = validate_manifest_url(payload.agent_update_manifest_url)
-    except AgentUpdateError as exc:
-        raise HTTPException(400, str(exc)) from None
     previous_timezone = db.get_setting("timezone", settings.timezone)
     db.set_setting("telegram_group_id", payload.telegram_group_id.strip())
     db.set_setting("timezone", timezone_name)
-    db.set_setting("agent_update_manifest_url", update_manifest_url)
     # Keep agents on the global timezone unless an individual agent already has a custom override.
     for agent in db.list_agents():
         config = dict(agent["config"])
