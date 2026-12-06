@@ -4,7 +4,6 @@ import asyncio
 import csv
 import difflib
 import io
-import re
 import time
 import unicodedata
 from datetime import date, datetime
@@ -14,18 +13,13 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-try:
-    from main import AgentError, AgentReply, BaseAgent
-except ImportError:
-    # Allow a bot-only update to remain compatible with the previous core.
-    # Until the app is rebuilt with AgentReply support, fixtures still work as text.
-    from main import AgentError, BaseAgent
-    AgentReply = None  # type: ignore[assignment,misc]
+from main import AgentError, BaseAgent
 
 
 # Open-Matchday publishes daily, no-key fixture/result CSVs for 75 competitions.
-# Its terms describe free use for informational, non-commercial purposes.
 OPEN_MATCHDAY_BASE = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/data"
+# Public 2026 team-logo manifest; its source_logo entries point to ESPN's PNG CDN.
+BADGE_MANIFEST_URL = "https://raw.githubusercontent.com/frertommy/team-logos/main/manifest.json"
 COMPETITIONS: dict[str, tuple[str, tuple[str, ...]]] = {
     "Premier League": ("ENG_1_premier-league", ("premier league", "english premier league", "epl")),
     "LaLiga": ("ESP_1_la-liga", ("laliga", "la liga", "primera division", "spanish primera")),
@@ -39,48 +33,33 @@ COMPETITIONS: dict[str, tuple[str, tuple[str, ...]]] = {
 }
 DEFAULT_COMPETITIONS = ("Premier League", "LaLiga", "UEFA Champions League")
 _CACHE_SECONDS = 20 * 60
+_BADGE_CACHE_SECONDS = 7 * 24 * 60 * 60
+_BADGE_MISS_CACHE_SECONDS = 8 * 60 * 60
+_BADGE_MANIFEST_CACHE_SECONDS = 12 * 60 * 60
 _dataset_cache: dict[str, tuple[float, str]] = {}
-# ESPN's public soccer team catalog returns team names and their current crest URLs.
-# Cache each competition catalog for a week: one request can serve every match in it.
-ESPN_TEAM_APIS = (
-    "https://site.web.api.espn.com/apis/site/v2/sports/soccer/{league}/teams",
-    "https://site.api.espn.com/apis/site/v2/sports/soccer/{league}/teams",
-)
-ESPN_COMPETITIONS = {
-    "Premier League": "eng.1",
-    "LaLiga": "esp.1",
-    "UEFA Champions League": "uefa.champions",
-    "Bundesliga": "ger.1",
-    "Serie A": "ita.1",
-    "Ligue 1": "fra.1",
-    "Eredivisie": "ned.1",
-    "Primeira Liga": "por.1",
-}
-_TEAM_CATALOG_TTL = 7 * 24 * 60 * 60
-_TEAM_CATALOG_MISS_TTL = 60 * 60
-_TEAM_CATALOG_CACHE: dict[str, tuple[float, tuple[tuple[str, str], ...]]] = {}
-_MAX_BADGE_MATCHES = 5
-_TEAM_ALIASES = {
-    "man utd": "Manchester United",
-    "man united": "Manchester United",
-    "man city": "Manchester City",
-    "spurs": "Tottenham Hotspur",
-    "wolves": "Wolverhampton Wanderers",
-    "nottm forest": "Nottingham Forest",
-    "nott'm forest": "Nottingham Forest",
-    "west ham": "West Ham United",
-    "brighton": "Brighton and Hove Albion",
-    "ath bilbao": "Athletic Club",
+_badge_cache: dict[str, tuple[float, str | None]] = {}
+_badge_manifest_cache: tuple[float, list[dict[str, Any]]] | None = None
+_TEAM_SEARCH_ALIASES = {
+    "spurs": "Tottenham",
+    "tottenham hotspur": "Tottenham",
     "athletic bilbao": "Athletic Club",
-    "atletico": "Atletico Madrid",
+    "athletic club bilbao": "Athletic Club",
+    "atletico de madrid": "Atletico Madrid",
+    "atletico madrid": "Atletico Madrid",
+    "ca osasuna": "Osasuna",
+    "elche cf": "Elche",
+    "newcastle united": "Newcastle",
+    "sunderland afc": "Sunderland",
+    "man utd": "Manchester United",
+    "man city": "Manchester City",
     "inter": "Inter Milan",
-    "ac milan": "Milan",
+    "ac milan": "AC Milan",
     "psg": "Paris Saint-Germain",
 }
 
 
 def season_code(day: date) -> str:
-    """Return Open-Matchday's two-digit July-to-June season code (e.g. 2627)."""
+    """Return Open-Matchday's July-to-June season code (e.g. 2627)."""
     start = day.year if day.month >= 7 else day.year - 1
     return f"{start % 100:02d}{(start + 1) % 100:02d}"
 
@@ -100,14 +79,39 @@ def _competition_names(preferences: list[Any]) -> list[str]:
     return selected or list(DEFAULT_COMPETITIONS)
 
 
+def _team_key(value: str) -> str:
+    # Ignore accents/punctuation so Atlético/Atletico and club aliases match.
+    normalized = unicodedata.normalize("NFKD", value.casefold())
+    plain = "".join(char for char in normalized if not unicodedata.combining(char))
+    return " ".join("".join(char if char.isalnum() else " " for char in plain).split())
+
+
+def _safe_badge_url(value: Any) -> str:
+    """Accept only ESPN-hosted soccer PNGs from the published team manifest."""
+    candidate = str(value or "").strip()
+    try:
+        parsed = urlsplit(candidate)
+    except ValueError:
+        return ""
+    if (
+        parsed.scheme != "https"
+        or (parsed.hostname or "").casefold() != "a.espncdn.com"
+        or parsed.username
+        or parsed.password
+        or not parsed.path.startswith("/i/teamlogos/soccer/")
+        or not parsed.path.lower().endswith(".png")
+    ):
+        return ""
+    return candidate
+
+
 class Agent(BaseAgent):
     sort_order = 20
     kind = "football"
-    plugin_version = "1.3.1"
+    plugin_version = "1.3.0"
     display_name = "Football Pro"
-    description = "Personalized Premier League, LaLiga and Champions League fixtures using free daily data."
+    description = "Favourite-team fixtures and results, with club crests attached to Telegram reports when available."
     icon = "⚽"
-    photo_hosts = ("a.espncdn.com",)
     default_id = "football-pro"
     protected = True
     scheduled = True
@@ -116,21 +120,26 @@ class Agent(BaseAgent):
     telegram_commands = [
         {"command": "start", "description": "Start Football Pro"},
         {"command": "matches", "description": "Get today's favourite fixtures"},
-        {"command": "week", "description": "Show your teams' next fixtures with club badges"},
-        {"command": "team", "description": "Find a team's next match: /team Arsenal"},
+        {"command": "week", "description": "Show your teams' next fixtures"},
         {"command": "teams", "description": "Show your favourite teams"},
         {"command": "leagues", "description": "Show your selected competitions"},
         {"command": "id", "description": "Show this chat ID"},
         {"command": "help", "description": "Show Football Pro commands"},
     ]
-    config_fields = {"timezone", "daily_time", "send_daily_summary", "favorite_teams", "favorite_leagues", "max_recommendations", "group_id"}
+    config_fields = {"timezone", "daily_time", "send_daily_summary", "favorite_teams", "favorite_leagues", "max_recommendations", "group_id", "club_badges_enabled"}
     settings_fields = [
         {"key": "daily_time", "label": "Daily match picks time", "type": "time", "default": "09:00"},
         {"key": "send_daily_summary", "label": "Send one daily match update", "type": "checkbox", "default": True},
         {"key": "favorite_teams", "label": "Favourite teams (one per line)", "type": "list", "placeholder": "e.g. Real Madrid, Barcelona, Arsenal, Liverpool"},
         {"key": "favorite_leagues", "label": "Favourite leagues / competitions (one per line)", "type": "list", "default": list(DEFAULT_COMPETITIONS), "placeholder": "Premier League\nLaLiga\nUEFA Champions League"},
         {"key": "max_recommendations", "label": "Maximum recommendations", "type": "number", "min": 1, "max": 10, "default": 7},
+        {"key": "club_badges_enabled", "label": "Attach club crests to Telegram reports", "type": "checkbox", "default": True},
     ]
+
+    def __init__(self, config: dict[str, Any]):
+        super().__init__(config)
+        self._last_selected: list[dict[str, str]] = []
+        self._today: date | None = None
 
     @classmethod
     def default_config(cls, timezone: str) -> dict[str, Any]:
@@ -141,26 +150,16 @@ class Agent(BaseAgent):
             "favorite_teams": [],
             "favorite_leagues": list(DEFAULT_COMPETITIONS),
             "max_recommendations": 7,
+            "club_badges_enabled": True,
         }
 
-    async def handle_command(self, command: str, argument: str, chat_id: int | str) -> str | AgentReply:
+    async def handle_command(self, command: str, argument: str, chat_id: int | str) -> str:
         if command in {"start", "help"}:
-            return (
-                "⚽ Football Pro\n"
-                "/matches — today's fixtures\n"
-                "/week — next 7 days\n"
-                "/team Arsenal — find one team's next match\n"
-                "/teams — your favourites\n"
-                "/leagues — your competitions"
-            )
+            return "⚽ Football Pro is ready. Use /matches for today, /week for the next 7 days, /teams or /leagues. Club crests are attached to Telegram reports when available."
         if command in {"matches", "football", "fixtures", "report", "status"}:
-            return await self.match_reply(team_query=argument.strip() or None)
+            return await self.report()
         if command == "week":
-            return await self.match_reply(days=7, team_query=argument.strip() or None)
-        if command == "team":
-            if not argument.strip():
-                return "⚽ Tell me a team name, for example: /team Arsenal"
-            return await self.match_reply(days=7, team_query=argument.strip())
+            return await self.report(days=7)
         if command == "teams":
             teams = [str(value).strip() for value in self.config.get("favorite_teams", []) if str(value).strip()]
             return "⭐ Your favourite teams:\n" + ("\n".join(f"• {team}" for team in teams) if teams else "No favourites yet. Add your teams in Configure and I'll put them first.")
@@ -169,238 +168,150 @@ class Agent(BaseAgent):
             return "🏆 Your competitions:\n" + "\n".join(f"• {league}" for league in leagues)
         return await super().handle_command(command, argument, chat_id)
 
-    def _today(self) -> date:
+    async def report(self, days: int = 1) -> str:
         timezone = str(self.config.get("timezone", "Africa/Casablanca"))
         try:
-            return datetime.now(ZoneInfo(timezone)).date()
+            today = datetime.now(ZoneInfo(timezone)).date()
         except Exception as exc:
             raise AgentError(f"Football Pro has an invalid timezone: {timezone}") from exc
-
-    async def _rank_matches(self, today: date, days: int, team_query: str | None = None) -> list[dict[str, str]]:
         matches = await self._fixtures_for_range(today, max(1, min(days, 7)))
+        if not matches:
+            self._last_selected = []
+            self._today = today
+            return "⚽ No matches found in your selected competitions today. Try /week to look a little further ahead."
+
         favorite_teams = [str(x).strip().casefold() for x in self.config.get("favorite_teams", []) if str(x).strip()]
         favorite_leagues = {label.casefold() for label in _competition_names(self.config.get("favorite_leagues", []))}
-        query = self._normalize_team(team_query or "")
         scored: list[tuple[int, dict[str, str]]] = []
-        for original in matches:
-            match = dict(original)
-            home_norm = self._normalize_team(match["home"])
-            away_norm = self._normalize_team(match["away"])
-            if query and query not in home_norm and query not in away_norm:
-                # Also allow a fuzzy search for names such as "Man Utd".
-                home_score = difflib.SequenceMatcher(None, query, home_norm).ratio()
-                away_score = difflib.SequenceMatcher(None, query, away_norm).ratio()
-                if max(home_score, away_score) < 0.72:
-                    continue
+        for match in matches:
             teams = f"{match['home']} {match['away']}".casefold()
+            league = match["league"].casefold()
             score = 0
             matching_team = next((team for team in favorite_teams if team in teams), "")
             if matching_team:
                 score += 10
-            if match["league"].casefold() in favorite_leagues:
+            if league in favorite_leagues:
                 score += 3
             match["favourite_team"] = matching_team
             scored.append((score, match))
         scored.sort(key=lambda item: (-item[0], item[1].get("date", ""), item[1].get("time", ""), item[1].get("home", "")))
         limit = max(1, min(int(self.config.get("max_recommendations", 7)), 10))
-        return [match for _, match in scored[:limit]]
+        self._last_selected = [dict(match) for _, match in scored[:limit]]
+        self._today = today
 
-    @staticmethod
-    def _normalize_team(value: str) -> str:
-        value = str(value or "").casefold().strip()
-        value = _TEAM_ALIASES.get(value, value).casefold()
-        value = unicodedata.normalize("NFKD", value)
-        value = "".join(char for char in value if not unicodedata.combining(char))
-        value = re.sub(r"\b(fc|cf|afc|sc|club)\b", "", value)
-        return re.sub(r"[^a-z0-9]+", "", value)
-
-    @classmethod
-    def _badge_candidate_score(cls, requested: str, candidate: str) -> float:
-        left = cls._normalize_team(requested)
-        right = cls._normalize_team(candidate)
-        if not left or not right:
-            return 0.0
-        if left == right:
-            return 1.0
-        if left in right or right in left:
-            return 0.88
-        return difflib.SequenceMatcher(None, left, right).ratio()
-
-    @staticmethod
-    def _safe_espn_badge(value: Any) -> str | None:
-        badge = str(value or "").strip()
-        if not badge:
-            return None
-        try:
-            parsed = urlsplit(badge)
-        except ValueError:
-            return None
-        if (
-            parsed.scheme == "https"
-            and parsed.hostname == "a.espncdn.com"
-            and parsed.path.startswith("/i/teamlogos/soccer/")
-            and not parsed.username
-            and not parsed.password
-        ):
-            return badge
-        return None
-
-    async def _league_badges(
-        self,
-        client: httpx.AsyncClient,
-        competition: str,
-        semaphore: asyncio.Semaphore,
-    ) -> tuple[tuple[str, str], ...]:
-        league_id = ESPN_COMPETITIONS.get(competition)
-        if not league_id:
-            return ()
-        now = time.monotonic()
-        cached = _TEAM_CATALOG_CACHE.get(league_id)
-        if cached:
-            age = now - cached[0]
-            ttl = _TEAM_CATALOG_TTL if cached[1] else _TEAM_CATALOG_MISS_TTL
-            if age < ttl:
-                return cached[1]
-        payload: dict[str, Any] | None = None
-        async with semaphore:
-            for endpoint in ESPN_TEAM_APIS:
-                try:
-                    response = await client.get(endpoint.format(league=league_id), params={"limit": 500})
-                    response.raise_for_status()
-                    candidate = response.json()
-                    if isinstance(candidate, dict) and (candidate.get("sports") or candidate.get("teams")):
-                        payload = candidate
-                        break
-                except (httpx.HTTPError, ValueError):
-                    continue
-        if not isinstance(payload, dict):
-            _TEAM_CATALOG_CACHE[league_id] = (now, ())
-            return ()
-
-        entries: list[tuple[str, str]] = []
-        team_entries: list[Any] = []
-        for sport in payload.get("sports") or []:
-            if not isinstance(sport, dict):
-                continue
-            for league in sport.get("leagues") or []:
-                if isinstance(league, dict):
-                    team_entries.extend(league.get("teams") or [])
-        team_entries.extend(payload.get("teams") or [])
-        for entry in team_entries:
-            if not isinstance(entry, dict):
-                continue
-            team = entry.get("team") if isinstance(entry.get("team"), dict) else entry
-            name = str(team.get("displayName") or team.get("name") or team.get("shortDisplayName") or "").strip()
-            if not name:
-                continue
-            logo_items = team.get("logos") or []
-            urls: list[Any] = []
-            if isinstance(logo_items, list):
-                def logo_priority(item: dict[str, Any]) -> int:
-                    rel = item.get("rel") or []
-                    is_default = "default" in rel if isinstance(rel, (list, tuple, str)) else False
-                    return 0 if is_default else 1
-                sorted_items = sorted(
-                    (item for item in logo_items if isinstance(item, dict)), key=logo_priority
-                )
-                urls.extend(item.get("href") for item in sorted_items)
-            urls.extend((team.get("logo"), team.get("crest")))
-            badge = next((safe for raw in urls if (safe := self._safe_espn_badge(raw))), None)
-            if badge:
-                entries.append((name, badge))
-        unique: dict[str, tuple[str, str]] = {}
-        for name, badge in entries:
-            unique.setdefault(self._normalize_team(name), (name, badge))
-        result = tuple(unique.values())
-        _TEAM_CATALOG_CACHE[league_id] = (now, result)
-        return result
-
-    def _find_team_badge(self, catalog: tuple[tuple[str, str], ...], team_name: str) -> str | None:
-        best: tuple[float, str] | None = None
-        for candidate_name, badge in catalog:
-            score = self._badge_candidate_score(team_name, candidate_name)
-            if score >= 0.76 and (best is None or score > best[0]):
-                best = (score, badge)
-        return best[1] if best else None
-
-    async def _match_badge_photos(self, matches: list[dict[str, str]], today: date) -> tuple[dict[str, str], ...]:
-        candidates = matches[:_MAX_BADGE_MATCHES]
-        competitions = list(dict.fromkeys(str(match.get("league") or "") for match in candidates))
-        semaphore = asyncio.Semaphore(3)
-        try:
-            async with httpx.AsyncClient(
-                timeout=12,
-                follow_redirects=False,
-                headers={"Accept": "application/json", "User-Agent": "XROB-Community/0.4.7"},
-            ) as client:
-                catalogs = await asyncio.gather(*(
-                    self._league_badges(client, competition, semaphore) for competition in competitions
-                ))
-        except Exception:
-            return ()
-        catalog_by_competition = dict(zip(competitions, catalogs))
-        photos: list[dict[str, str]] = []
-        for match in candidates:
-            catalog = catalog_by_competition.get(str(match.get("league") or ""), ())
-            home_badge = self._find_team_badge(catalog, match["home"])
-            away_badge = self._find_team_badge(catalog, match["away"])
-            if not home_badge and not away_badge:
-                continue
+        period = "Today's matches" if days <= 1 else "Matches over the next 7 days"
+        lines = [f"⚽ {period} · {today.day} {today.strftime('%b')}"]
+        if not favorite_teams:
+            lines.append("Add your favourite teams in Configure to put them first.")
+        for match in self._last_selected:
             match_date = match.get("date", "")
-            day_label = "Today" if match_date == today.isoformat() else match_date
-            time_label = match.get("time") or "Time TBC"
-            final_score = f" · 🏁 {match['score']}" if match.get("score") else ""
-            favourite = " · ⭐ Favourite" if match.get("favourite_team") else ""
-            matchup = f"{match['home']} vs {match['away']}"
-            for side, team_name, badge in (("🏠 Home", match["home"], home_badge), ("✈️ Away", match["away"], away_badge)):
-                if not badge:
-                    continue
-                photos.append({
-                    "url": badge,
-                    "caption": (
-                        f"⚽ {matchup}\n🏆 {match['league']}\n"
-                        f"{side}: {team_name}\n🗓️ {day_label} · 🕒 {time_label}{final_score}{favourite}"
-                    ),
-                })
-        return tuple(photos)
-
-    def _format_report(self, today: date, matches: list[dict[str, str]], days: int, team_query: str | None = None) -> str:
-        if not matches:
-            if team_query:
-                return f"⚽ I couldn't find {team_query} in your selected competitions over the next 7 days. Check /leagues or try another team name."
-            return "⚽ No matches found in your selected competitions today. Try /week to look a little further ahead."
-        period = "Today's matches" if days <= 1 else "Next 7 days"
-        if team_query:
-            period = f"{team_query} · next 7 days"
-        lines = [f"⚽ {period} · {today.strftime('%-d %b')}"]
-        for match in matches:
-            match_date = match.get("date", "")
-            date_label = "Today" if match_date == today.isoformat() else match_date
-            time_label = match.get("time") or "time TBC"
-            status = f"\n🏁 {match['score']}" if match.get("score") else ""
-            favourite = " · ⭐ Favourite" if match.get("favourite_team") else ""
-            lines.append(
-                f"\n🆚 {match['home']} vs {match['away']}\n"
-                f"🏆 {match['league']} · 🗓️ {date_label} · 🕒 {time_label}{favourite}{status}"
-            )
-        if not team_query and not self.config.get("favorite_teams"):
-            lines.append("\nAdd favourite teams in Configure to put them first.")
-        lines.append("\n🛡️ Club crests are attached when available.")
+            date_label = "Today" if match_date == today.isoformat() else match_date or "Date TBC"
+            time_label = f" · {match['time']}" if match.get("time") else " · time to be confirmed"
+            status = f" · final score {match['score']}" if match.get("score") else ""
+            if match.get("favourite_team"):
+                status += " · your team"
+            lines.append(f"\n{date_label}: {match['home']} vs {match['away']}\n{match['league']}{time_label}{status}")
+        if self.config.get("club_badges_enabled", True):
+            lines.append("\n🛡️ Club crests are attached below when the badge source has them.")
+        lines.append("\nFixture data refreshes daily; this is not a live-score feed.")
         return "\n".join(lines)
 
-    async def match_reply(self, days: int = 1, team_query: str | None = None) -> str | AgentReply:
-        today = self._today()
-        matches = await self._rank_matches(today, days, team_query)
-        text = self._format_report(today, matches, days, team_query)
-        if not matches:
-            return text
-        photos = await self._match_badge_photos(matches, today)
-        return AgentReply(text=text, photos=photos) if photos and AgentReply is not None else text
+    async def _load_badge_manifest(self, client: httpx.AsyncClient) -> list[dict[str, Any]]:
+        """Load the compact current-team catalogue once, retaining stale data on outages."""
+        global _badge_manifest_cache
+        now = time.monotonic()
+        if _badge_manifest_cache and now - _badge_manifest_cache[0] < _BADGE_MANIFEST_CACHE_SECONDS:
+            return _badge_manifest_cache[1]
+        try:
+            response = await client.get(BADGE_MANIFEST_URL)
+            response.raise_for_status()
+            payload = response.json()
+            teams = payload.get("teams") if isinstance(payload, dict) else None
+            if not isinstance(teams, list):
+                raise ValueError("The club-logo manifest has an unexpected format.")
+            safe_entries = [
+                item for item in teams
+                if isinstance(item, dict) and _safe_badge_url(item.get("source_logo"))
+            ]
+            if not safe_entries:
+                raise ValueError("The club-logo manifest contained no usable images.")
+            _badge_manifest_cache = (now, safe_entries)
+            return safe_entries
+        except (httpx.HTTPError, ValueError, TypeError):
+            # Preserve the last successful snapshot if the provider is temporarily down.
+            return _badge_manifest_cache[1] if _badge_manifest_cache else []
 
-    async def report(self, days: int = 1) -> str:
-        today = self._today()
-        matches = await self._rank_matches(today, days)
-        return self._format_report(today, matches, days)
+    async def _team_badge(self, client: httpx.AsyncClient, team_name: str) -> str:
+        key = _team_key(team_name)
+        now = time.monotonic()
+        cached = _badge_cache.get(key)
+        if cached and now - cached[0] < (_BADGE_CACHE_SECONDS if cached[1] else _BADGE_MISS_CACHE_SECONDS):
+            return cached[1] or ""
+        query = _TEAM_SEARCH_ALIASES.get(key, team_name)
+        target = _team_key(query)
+        try:
+            entries = await self._load_badge_manifest(client)
+            best_url = ""
+            best_score = 0.0
+            for candidate in entries:
+                names = (
+                    _team_key(str(candidate.get("team") or "")),
+                    _team_key(str(candidate.get("matched_as") or "")),
+                )
+                score = max(
+                    1.0 if name == target else difflib.SequenceMatcher(None, target, name).ratio()
+                    for name in names if name
+                ) if any(names) else 0.0
+                # The manifest can list several competition variants. Prefer the
+                # latest MSI2026 entry when scores tie, then exact name matches.
+                if score > best_score:
+                    best_score = score
+                    best_url = _safe_badge_url(candidate.get("source_logo"))
+                elif score == best_score and str(candidate.get("competition", "")) == "MSI2026":
+                    best_url = _safe_badge_url(candidate.get("source_logo")) or best_url
+            if best_score < 0.78 or not best_url:
+                _badge_cache[key] = (now, None)
+                return ""
+            _badge_cache[key] = (now, best_url)
+            return best_url
+        except (httpx.HTTPError, ValueError, TypeError):
+            # Badge failures never block match data or Telegram text delivery.
+            return ""
+
+    async def telegram_media(self) -> list[dict[str, Any]]:
+        """Build Telegram photo-album entries from cached fixtures and verified badge URLs."""
+        if not self.config.get("club_badges_enabled", True) or not self._last_selected:
+            return []
+        team_names = list(dict.fromkeys(
+            name for match in self._last_selected for name in (match.get("home", ""), match.get("away", "")) if name
+        ))
+        semaphore = asyncio.Semaphore(4)
+
+        async with httpx.AsyncClient(timeout=12, follow_redirects=True, headers={"User-Agent": "XROB-Community-FootballPro/1.0"}) as client:
+            await self._load_badge_manifest(client)
+            async def lookup(name: str) -> tuple[str, str]:
+                async with semaphore:
+                    return name, await self._team_badge(client, name)
+            badge_pairs = await asyncio.gather(*(lookup(name) for name in team_names), return_exceptions=True)
+        badges: dict[str, str] = {}
+        for result in badge_pairs:
+            if isinstance(result, tuple):
+                badges[result[0]] = result[1]
+
+        media: list[dict[str, Any]] = []
+        for match in self._last_selected:
+            home, away = match.get("home", "Home"), match.get("away", "Away")
+            match_date = match.get("date", "")
+            date_label = "Today" if self._today and match_date == self._today.isoformat() else match_date
+            time_label = match.get("time") or "TBC"
+            score = f" · FT {match['score']}" if match.get("score") else ""
+            base_caption = f"⚽ {home} vs {away}\n🏆 {match.get('league', 'Football')} · {date_label} · {time_label}{score}"
+            home_badge, away_badge = badges.get(home, ""), badges.get(away, "")
+            if home_badge:
+                media.append({"type": "photo", "media": home_badge, "caption": f"🏠 HOME CREST\n{base_caption}"[:1024]})
+            if away_badge:
+                media.append({"type": "photo", "media": away_badge, "caption": f"🚌 AWAY CREST\n{base_caption}"[:1024]})
+        return media
 
     async def _fixtures_for_range(self, start: date, days: int) -> list[dict[str, str]]:
         end = start.fromordinal(start.toordinal() + days - 1)
