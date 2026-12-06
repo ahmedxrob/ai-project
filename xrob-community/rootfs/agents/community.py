@@ -15,6 +15,7 @@ class Agent(BaseAgent):
     protected = True
     scheduled = False
     telegram_commands = [
+        {"command": "start", "description": "Start XROB Community"},
         {"command": "agents", "description": "List community specialists"},
         {"command": "id", "description": "Show this chat ID"},
         {"command": "help", "description": "Show community commands"},
