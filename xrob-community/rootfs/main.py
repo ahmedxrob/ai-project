@@ -146,6 +146,30 @@ def init_db() -> None:
                    VALUES (?,?,?,?,?,?,?)""",
                 (agent_id, name, kind, 0, json.dumps(config), utc_now(), utc_now()),
             )
+
+        # In earlier releases Weather Pro's daily summary was enabled by a hidden
+        # config value. Disable it once so merely starting the bot never sends a
+        # surprise forecast; users can explicitly enable it in Configure.
+        migration_key = "weather_daily_summary_opt_in_v037"
+        migrated = conn.execute("SELECT 1 FROM app_settings WHERE key=?", (migration_key,)).fetchone()
+        if not migrated:
+            weather_row = conn.execute("SELECT id, config_json FROM agents WHERE kind='weather' ORDER BY id LIMIT 1").fetchone()
+            if weather_row:
+                try:
+                    weather_config = json.loads(weather_row["config_json"] or "{}")
+                except (TypeError, ValueError):
+                    weather_config = {}
+                if weather_config.get("send_daily_summary") is not False:
+                    weather_config["send_daily_summary"] = False
+                    conn.execute(
+                        "UPDATE agents SET config_json=?, updated_at=? WHERE id=?",
+                        (json.dumps(weather_config), utc_now(), weather_row["id"]),
+                    )
+            conn.execute(
+                "INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?)",
+                (migration_key, "1", utc_now()),
+            )
+
         if settings.telegram_group_id:
             conn.execute(
                 "INSERT OR IGNORE INTO app_settings(key,value,updated_at) VALUES(?,?,?)",
@@ -158,6 +182,12 @@ def init_db() -> None:
 
 
 def row_to_agent(row: sqlite3.Row) -> dict[str, Any]:
+    try:
+        config = json.loads(row["config_json"] or "{}")
+        if not isinstance(config, dict):
+            config = {}
+    except (TypeError, ValueError, json.JSONDecodeError):
+        config = {}
     return {
         "id": row["id"],
         "name": row["name"],
@@ -165,7 +195,7 @@ def row_to_agent(row: sqlite3.Row) -> dict[str, Any]:
         "enabled": bool(row["enabled"]),
         "token_enc": row["token_enc"],
         "telegram_username": row["telegram_username"],
-        "config": json.loads(row["config_json"] or "{}"),
+        "config": config,
         "poll_offset": int(row["poll_offset"] or 0),
         "last_scheduled_date": row["last_scheduled_date"],
         "last_seen_at": row["last_seen_at"],
@@ -375,7 +405,7 @@ class TelegramHub:
                 description += " Add the bot to the group and allow it to send messages and photos."
             elif "webhook" in lowered and "getupdates" in lowered:
                 description += " Telegram polling cannot run while a webhook is active; restart the bot in XROB Community after clearing the webhook."
-            elif int(code or 0) == 409 and "getupdates" in lowered:
+            elif str(code).strip() == "409" and "getupdates" in lowered:
                 description += " This token is being polled by another app or another XROB Community instance; use it in only one place."
             raise RuntimeError(f"Telegram API error {code}: {description}")
         return payload
@@ -393,18 +423,39 @@ class TelegramHub:
         result = payload.get("result") or {}
         return {"id": result.get("id"), "username": result.get("username"), "first_name": result.get("first_name")}
 
+    @staticmethod
+    def _split_telegram_text(text: str, limit: int = 4096) -> list[str]:
+        """Split long plain-text messages without silently dropping the tail."""
+        remaining = str(text or "").strip()
+        if not remaining:
+            return []
+        chunks: list[str] = []
+        while len(remaining) > limit:
+            split_at = remaining.rfind("\n", 0, limit + 1)
+            if split_at < limit // 2:
+                split_at = limit
+            chunks.append(remaining[:split_at].rstrip())
+            remaining = remaining[split_at:].lstrip()
+        if remaining:
+            chunks.append(remaining)
+        return chunks
+
     async def send_message(self, agent_id: str, chat_id: str | int, text: str, reply_to: int | None = None) -> None:
         agent = db.get_agent(agent_id)
         if not agent or not agent["token_enc"]:
             raise RuntimeError("This agent has no Telegram bot token configured.")
         token = decrypt_secret(agent["token_enc"])
-        payload: dict[str, Any] = {"chat_id": chat_id, "text": text[:4096], "disable_web_page_preview": True}
-        if reply_to:
-            payload["reply_parameters"] = {"message_id": reply_to, "allow_sending_without_reply": True}
+        chunks = self._split_telegram_text(text)
+        if not chunks:
+            raise RuntimeError("There is no message text to send.")
         try:
             async with httpx.AsyncClient(timeout=15) as client:
-                response = await client.post(f"https://api.telegram.org/bot{token}/sendMessage", json=payload)
-                self._telegram_payload(response, token)
+                for index, chunk in enumerate(chunks):
+                    payload: dict[str, Any] = {"chat_id": chat_id, "text": chunk, "disable_web_page_preview": True}
+                    if reply_to and index == 0:
+                        payload["reply_parameters"] = {"message_id": reply_to, "allow_sending_without_reply": True}
+                    response = await client.post(f"https://api.telegram.org/bot{token}/sendMessage", json=payload)
+                    self._telegram_payload(response, token)
         except httpx.HTTPError as exc:
             # Never persist raw request URLs: they contain the bot token.
             raise RuntimeError(f"Telegram network request failed ({type(exc).__name__}).") from None
@@ -416,11 +467,7 @@ class TelegramHub:
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
                 try:
-                    webhook_response = await client.post(
-                        f"https://api.telegram.org/bot{token}/deleteWebhook",
-                        json={"drop_pending_updates": False},
-                    )
-                    self._telegram_payload(webhook_response, token)
+                    await self._discard_pending_updates(client, token)
                 except Exception as exc:
                     safe_error = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
                     self.poll_errors[agent_id] = f"Could not prepare Telegram long polling: {safe_error}"[:400]
@@ -459,6 +506,14 @@ class TelegramHub:
         finally:
             db.add_event(agent_id, "telegram", f"Polling stopped for {agent_name}.", "warning")
 
+
+    async def _discard_pending_updates(self, client: httpx.AsyncClient, token: str) -> None:
+        """Clear stale messages left while the bot was stopped before listening again."""
+        response = await client.post(
+            f"https://api.telegram.org/bot{token}/deleteWebhook",
+            json={"drop_pending_updates": True},
+        )
+        self._telegram_payload(response, token)
 
     async def _set_command_menu(self, client: httpx.AsyncClient, token: str, agent_id: str) -> None:
         agent = db.get_agent(agent_id)
@@ -515,8 +570,9 @@ class TelegramHub:
         try:
             response = await self._dispatch(agent, command, argument, chat_id)
         except Exception as exc:
-            db.add_event(agent_id, "telegram", f"Command {command} failed: {exc}", "error")
-            response = f"I could not complete that request: {exc}"
+            log.exception("Command %s failed for agent %s", command, agent_id)
+            db.add_event(agent_id, "telegram", f"Command {command} failed: {type(exc).__name__}", "error")
+            response = "Sorry, I couldn't do that just now. Please try again in a moment."
         if response:
             try:
                 await self.send_message(agent_id, chat_id, response, int(message_id) if message_id else None)
@@ -572,6 +628,7 @@ class DailyScheduler:
         self.task: asyncio.Task | None = None
         self.running = False
         self._warned_missing_group: set[tuple[str, str]] = set()
+        self._warned_schedule_issues: set[tuple[str, str]] = set()
         self._retry_after: dict[str, float] = {}
 
     async def start(self) -> None:
@@ -598,60 +655,93 @@ class DailyScheduler:
                 db.add_event(None, "scheduler", "Scheduler tick failed. Check application logs.", "error")
             await asyncio.sleep(20)
 
+    @staticmethod
+    def _within_schedule_window(now: datetime, schedule_time: str, grace_seconds: int = 120) -> bool:
+        """Run near the configured time, not hours later when a bot is enabled/restarted."""
+        hour, minute = (int(part) for part in schedule_time.split(":", 1))
+        if not (0 <= hour <= 23 and 0 <= minute <= 59):
+            raise ValueError("daily_time must use HH:MM (24-hour) format")
+        scheduled_at = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        delay = (now - scheduled_at).total_seconds()
+        return 0 <= delay <= grace_seconds
+
     async def tick(self) -> None:
+        loop_time = asyncio.get_running_loop().time()
         for agent in db.list_agents():
             if not agent["enabled"]:
                 continue
             try:
                 agent_class = get_agent_class(agent["kind"])
             except ValueError:
-                db.add_event(agent["id"], "scheduler", f"Agent plugin '{agent['kind']}' is unavailable; schedule skipped.", "warning")
+                issue = (agent["id"], "plugin")
+                if issue not in self._warned_schedule_issues:
+                    db.add_event(agent["id"], "scheduler", f"Agent plugin '{agent['kind']}' is unavailable; schedule skipped.", "warning")
+                    self._warned_schedule_issues.add(issue)
                 continue
-            if not agent_class.scheduled:
+            if not agent_class.scheduled or not agent["token_enc"]:
                 continue
-            if not agent["token_enc"]:
-                continue
+
             config = agent["config"]
-            timezone = str(config.get("timezone", db.get_setting("timezone", "Africa/Casablanca")))
+            if not bool(config.get("send_daily_summary", True)):
+                continue
+
+            timezone = str(config.get("timezone") or db.get_setting("timezone", "Africa/Casablanca"))
             try:
                 now = datetime.now(ZoneInfo(timezone))
             except Exception:
+                issue = (agent["id"], f"timezone:{timezone}")
+                if issue not in self._warned_schedule_issues:
+                    db.add_event(agent["id"], "scheduler", f"Invalid timezone {timezone}; using Africa/Casablanca.", "warning")
+                    self._warned_schedule_issues.add(issue)
                 now = datetime.now(ZoneInfo("Africa/Casablanca"))
-                db.add_event(agent["id"], "scheduler", f"Invalid timezone {timezone}; using Africa/Casablanca.", "warning")
+
             schedule_time = str(config.get("daily_time", "07:00"))
             try:
-                hour, minute = (int(x) for x in schedule_time.split(":", 1))
-                if not (0 <= hour <= 23 and 0 <= minute <= 59):
-                    raise ValueError
+                due_now = self._within_schedule_window(now, schedule_time)
             except ValueError:
-                db.add_event(agent["id"], "scheduler", f"Invalid daily time: {schedule_time}", "error")
+                issue = (agent["id"], f"daily_time:{schedule_time}")
+                if issue not in self._warned_schedule_issues:
+                    db.add_event(agent["id"], "scheduler", f"Invalid daily time: {schedule_time}", "error")
+                    self._warned_schedule_issues.add(issue)
                 continue
-            if (now.hour, now.minute) < (hour, minute):
-                continue
+
             day = now.date().isoformat()
             if agent.get("last_scheduled_date") == day:
                 continue
-            if asyncio.get_running_loop().time() < self._retry_after.get(agent["id"], 0):
+            retry_pending = agent["id"] in self._retry_after
+            if not due_now and not retry_pending:
                 continue
+            if loop_time < self._retry_after.get(agent["id"], 0):
+                continue
+
             group_id = resolve_group_chat_id(config)
             if not group_id:
                 key = (agent["id"], day)
                 if key not in self._warned_missing_group:
-                    db.add_event(agent["id"], "scheduler", "Daily run is waiting for a Telegram group ID. Use /id in the group and save it in Settings.", "warning")
+                    db.add_event(agent["id"], "scheduler", "Daily report is paused until a Telegram group is set. Use /id in the group and save it in Settings.", "warning")
                     self._warned_missing_group.add(key)
                 continue
+
+            # Retry report-generation failures, but never resend after an ambiguous
+            # Telegram delivery error (Telegram may have accepted the message before
+            # the network timed out). Claim the day before attempting delivery.
             try:
                 report = await create_agent(agent["kind"], config).report()
-                await self.hub.send_message(agent["id"], group_id, report)
-                # Mark only after Telegram confirms success. On failure, retry after a
-                # cooldown instead of silently skipping the whole day or flooding logs.
-                db.mark_scheduled(agent["id"], day)
-                self._retry_after.pop(agent["id"], None)
-                db.add_event(agent["id"], "scheduler", f"Daily {agent['name']} report posted to Telegram.")
             except Exception as exc:
                 self._retry_after[agent["id"]] = asyncio.get_running_loop().time() + 300
-                db.add_event(agent["id"], "scheduler", f"Daily run failed: {exc}. It will retry automatically in about 5 minutes.", "error")
-                log.exception("Scheduled run failed for %s", agent["id"])
+                db.add_event(agent["id"], "scheduler", f"Could not prepare the daily report ({type(exc).__name__}). I’ll try again in about 5 minutes.", "error")
+                log.exception("Scheduled report generation failed for %s", agent["id"])
+                continue
+
+            db.mark_scheduled(agent["id"], day)
+            self._retry_after.pop(agent["id"], None)
+            try:
+                await self.hub.send_message(agent["id"], group_id, report)
+            except Exception as exc:
+                db.add_event(agent["id"], "scheduler", f"Could not confirm delivery ({type(exc).__name__}). I won’t resend automatically to avoid duplicate messages.", "error")
+                log.exception("Scheduled Telegram delivery failed for %s", agent["id"])
+                continue
+            db.add_event(agent["id"], "scheduler", f"Daily {agent['name']} update sent.")
 
 # --- Independent specialist plugin registry ---
 log = logging.getLogger("xrob-community.agents")
@@ -764,10 +854,10 @@ class BaseAgent:
         if command in {"start", "help"}:
             return f"{self.icon} {self.display_name} is ready."
         if command in {"id", "chatid"}:
-            return f"This chat ID is: {chat_id}"
+            return f"This chat's ID is {chat_id}."
         if command in {"report", "status"}:
             return await self.report()
-        return "I didn't recognize that command. Use /help to see what this specialist can do."
+        return "I’m not sure what you mean. Send /help to see what I can do."
 
 
 _AGENT_TYPES: dict[str, type[BaseAgent]] = {}
