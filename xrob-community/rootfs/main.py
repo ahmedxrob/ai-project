@@ -498,42 +498,43 @@ class TelegramHub:
         self, agent_id: str, chat_id: str | int, text: str, specialist: BaseAgent | None = None,
         reply_to: int | None = None,
     ) -> int:
-        """Send the text report, then optional agent-specific media. Returns media count."""
-        await self.send_message(agent_id, chat_id, text, reply_to)
-        if not specialist or not hasattr(specialist, "telegram_media"):
-            return 0
-        try:
-            media = await specialist.telegram_media()
-        except Exception as exc:
-            db.add_event(agent_id, "media", f"Optional report media unavailable ({type(exc).__name__}); text report was delivered.", "warning")
-            return 0
-        if not media:
-            return 0
-        token = decrypt_secret((db.get_agent(agent_id) or {}).get("token_enc") or "")
-        sent = 0
-        try:
-            async with httpx.AsyncClient(timeout=25) as client:
-                for start in range(0, len(media), 10):
-                    batch = media[start:start + 10]
-                    if len(batch) == 1:
-                        item = batch[0]
+        """Deliver a specialist report. Football Pro can replace text with one composed match card."""
+        if specialist and callable(getattr(specialist, "telegram_report_card", None)):
+            try:
+                card = await specialist.telegram_report_card()
+            except Exception as exc:
+                card = None
+                db.add_event(agent_id, "media", f"Match-card rendering failed ({type(exc).__name__}); using text-only delivery.", "warning")
+            if card:
+                agent = db.get_agent(agent_id)
+                if not agent or not agent.get("token_enc"):
+                    raise RuntimeError("This agent has no Telegram bot token configured.")
+                token = decrypt_secret(agent["token_enc"])
+                caption_builder = getattr(specialist, "telegram_report_caption", None)
+                caption = caption_builder() if callable(caption_builder) else ""
+                data: dict[str, str] = {"chat_id": str(chat_id), "caption": str(caption or "")[:1024]}
+                if reply_to:
+                    data["reply_parameters"] = json.dumps({"message_id": reply_to, "allow_sending_without_reply": True})
+                try:
+                    async with httpx.AsyncClient(timeout=30) as client:
                         response = await client.post(
                             f"https://api.telegram.org/bot{token}/sendPhoto",
-                            json={"chat_id": chat_id, "photo": item["media"], "caption": item.get("caption", "")},
+                            data=data,
+                            files={"photo": ("football-pro-matchday.png", card, "image/png")},
                         )
-                    else:
-                        response = await client.post(
-                            f"https://api.telegram.org/bot{token}/sendMediaGroup",
-                            json={"chat_id": chat_id, "media": batch},
-                        )
-                    self._telegram_payload(response, token)
-                    sent += len(batch)
-        except Exception as exc:
-            db.add_event(agent_id, "media", f"Club crest delivery failed ({type(exc).__name__}); the text report was already delivered.", "warning")
-            return 0
-        if sent:
-            db.add_event(agent_id, "media", f"Delivered {sent} club badge image(s) with the report.")
-        return sent
+                        self._telegram_payload(response, token)
+                    db.add_event(agent_id, "media", "Delivered one combined Football Pro match card with each club crest beside its team name.")
+                    return 1
+                except RuntimeError as exc:
+                    # A clear Telegram API rejection (not a timeout) may be recoverable as text.
+                    if not str(exc).startswith("Telegram API error 400:"):
+                        raise
+                    db.add_event(agent_id, "media", "Telegram rejected the match card; sent the fixture report as text instead.", "warning")
+                except httpx.HTTPError as exc:
+                    # A timeout is ambiguous: do not send a second message that could duplicate a successful upload.
+                    raise RuntimeError(f"Telegram match-card upload failed ({type(exc).__name__}).") from None
+        await self.send_message(agent_id, chat_id, text, reply_to)
+        return 0
 
     async def _poll_agent(self, agent_id: str, token: str, agent_name: str) -> None:
         offset = (db.get_agent(agent_id) or {}).get("poll_offset", 0)
@@ -620,7 +621,8 @@ class TelegramHub:
         message = update.get("message")
         if not message or not isinstance(message, dict):
             return
-        text = str(message.get("text") or "").strip()
+        text = str(message.get("text") or message.get("caption") or "").strip()
+        sender = message.get("from") or {}
         chat = message.get("chat") or {}
         chat_id = chat.get("id")
         if chat_id is None:
@@ -644,12 +646,39 @@ class TelegramHub:
                     db.add_event(agent_id, "community", f"Welcomed {len(welcome.splitlines())} new human group member(s).")
             except Exception as exc:
                 db.add_event(agent_id, "community", f"Could not welcome new members ({type(exc).__name__}).", "warning")
-        if not text:
+        if sender.get("is_bot"):
             return
 
         me = agent.get("telegram_username") or ""
         command, argument, addressed = self._parse_message(text, me, agent["kind"])
-        if chat_type in {"group", "supergroup"} and not addressed:
+        is_group = chat_type in {"group", "supergroup"}
+        configured_group = str(db.get_setting("telegram_group_id", settings.telegram_group_id) or "").strip()
+        owner_id = str(db.get_setting("owner_user_id", "") or "").strip()
+        sender_id = str(sender.get("id", "") or "").strip()
+        king_speaking = bool(
+            is_group and configured_group and str(chat_id).strip() == configured_group
+            and owner_id and sender_id and secrets.compare_digest(owner_id, sender_id)
+        )
+
+        # When Telegram forwards a King's ordinary group message to each bot,
+        # each specialist greets him once in its own voice. Addressed commands
+        # are still executed by their target bot and include the greeting once.
+        if king_speaking:
+            if not addressed or not command:
+                try:
+                    greeter = create_agent(agent["kind"], agent["config"])
+                    greeter.sender = dict(sender)
+                    greeting = greeter.king_greeting()
+                    if greeting:
+                        await self.send_message(agent_id, chat_id, greeting, int(message_id) if message_id else None)
+                        db.add_event(agent_id, "community", "Recognized and greeted the King in the configured group.")
+                except Exception as exc:
+                    db.add_event(agent_id, "community", f"King greeting failed ({type(exc).__name__}).", "warning")
+                return
+
+        if not text:
+            return
+        if is_group and not addressed:
             return
         if not command:
             return
@@ -722,8 +751,10 @@ class TelegramHub:
         specialist = create_agent(agent["kind"], agent["config"])
         specialist.sender = dict(sender or {})
         response = await specialist.handle_command(command, argument, chat_id)
-        if specialist.is_king() and command not in {"king", "hail", "whoami", "myid"}:
-            response = f"👑 At your service, {specialist.king_name()}.\n\n{response}"
+        if specialist.is_king():
+            greeting = specialist.king_greeting()
+            if greeting:
+                response = f"{greeting}\n\n{response}"
         return response, specialist
 
 
@@ -890,6 +921,12 @@ class BaseAgent:
     def king_name(self) -> str:
         return db.get_setting("owner_display_name", "The King") or "The King"
 
+    def king_greeting(self) -> str:
+        """A short, agent-specific greeting used only for the verified King account."""
+        if not self.is_king():
+            return ""
+        return f"👑 At your service, {self.king_name()}. {self.display_name} is ready, Your Majesty."
+
     @classmethod
     def default_config(cls, timezone: str) -> dict[str, Any]:
         return {"timezone": timezone}
@@ -987,23 +1024,6 @@ class BaseAgent:
         if command in {"report", "status"}:
             return await self.report()
         return "I’m not sure what you mean. Send /help to see what I can do."
-
-
-class TeamFanBase(BaseAgent):
-    """Shared foundation for future club-fan agents and friendly rivalry banter."""
-    club_name = "Your club"
-    friendly_rivals: tuple[str, ...] = ()
-
-    @staticmethod
-    def result_banter(club: str, opponent: str, club_goals: int, opponent_goals: int) -> str:
-        if club_goals > opponent_goals:
-            return f"{club} got the job done against {opponent} 😎 The group chat may need a victory parade."
-        if club_goals < opponent_goals:
-            return f"Rough one for {club} against {opponent} 😅 The rivals have earned one gentle joke today."
-        return f"{club} and {opponent} shared the points 🤝 Nobody gets bragging rights this time."
-
-    def rivalry_message(self, opponent: str, club_goals: int, opponent_goals: int) -> str:
-        return self.result_banter(self.club_name, opponent, club_goals, opponent_goals)
 
 
 _AGENT_TYPES: dict[str, type[BaseAgent]] = {}
@@ -1298,7 +1318,7 @@ async def overview(_: str = Depends(require_admin)):
         "owner_display_name": db.get_setting("owner_display_name", "The King"),
         "providers": {
             "weather": {"name": "Open-Meteo", "configured": True},
-            "football": {"name": "Open-Matchday fixtures + 2026 club-crest index (ESPN CDN)", "configured": True},
+            "football": {"name": "Open-Matchday fixtures rendered in a combined club-crest match card", "configured": True},
         },
         "agents": agents,
         "events": events,
@@ -1377,7 +1397,7 @@ async def stop_agent_route(agent_id: str, _: str = Depends(require_admin)):
 
 @app.post("/api/agents/{agent_id}/capability-test")
 async def test_agent_capabilities(agent_id: str, _: str = Depends(require_admin)):
-    """Exercise the agent's real feature and publish text plus optional media."""
+    """Exercise the real agent feature and deliver it in its appropriate Telegram format."""
     agent = db.get_agent(agent_id)
     if not agent:
         raise HTTPException(404, "Agent not found")
@@ -1402,7 +1422,7 @@ async def test_agent_capabilities(agent_id: str, _: str = Depends(require_admin)
 
         feature_labels = {
             "weather": "Live weather conditions, rain probability, wind and two-day forecast (Open-Meteo)",
-            "football": "Favourite-team fixtures from Open-Matchday with available 2026 club crests from the public ESPN-backed team index",
+            "football": "Open-Matchday fixtures rendered as one match card with club crests beside the team names",
             "community": "Specialist directory and bot connection overview",
             "solar": "Today’s PV generation estimate from panel-tilted solar irradiance plus configured Home Assistant inverter/battery sensor readings",
         }
@@ -1432,7 +1452,7 @@ async def test_agent_capabilities(agent_id: str, _: str = Depends(require_admin)
         )
 
         stage = "Telegram group delivery"
-        media_count = await hub.send_agent_report(agent_id, group_id, message, specialist)
+        delivered_card = await hub.send_agent_report(agent_id, group_id, message, specialist)
     except Exception as exc:
         safe_error = str(exc) if isinstance(exc, (RuntimeError, ValueError, AgentError)) else type(exc).__name__
         db.add_event(agent_id, "agent", f"Capability test failed during {stage}: {safe_error}", "error")
@@ -1441,7 +1461,7 @@ async def test_agent_capabilities(agent_id: str, _: str = Depends(require_admin)
     checks = [
         {"name": "Telegram bot authentication", "status": "pass", "detail": f"Telegram verified @{username} with getMe."},
         {"name": "Core feature", "status": "pass", "detail": feature},
-        {"name": "Telegram group delivery", "status": "pass", "detail": f"A capability report was sent to chat {group_id}" + (f" with {media_count} club badge image(s)." if media_count else ".")},
+        {"name": "Telegram group delivery", "status": "pass", "detail": f"A capability report was sent to chat {group_id}" + (" as one combined Football Pro match card." if delivered_card else ".")},
         {"name": "Command listener", "status": polling_status, "detail": polling_detail},
     ]
     event_level = "warning" if polling_status != "pass" else "info"
@@ -2182,7 +2202,7 @@ async def read_settings(_: str = Depends(require_admin)):
         "owner_user_id": db.get_setting("owner_user_id", ""),
         "owner_display_name": db.get_setting("owner_display_name", "The King"),
         "football_provider_configured": True,
-        "football_provider": "Open-Matchday fixtures with a cached public 2026 club-crest index",
+        "football_provider": "Open-Matchday fixtures with one composed match card and inline club crests",
     }
 
 
