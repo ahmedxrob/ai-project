@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import ast
+import hashlib
+import re
+import tempfile
 import importlib.util
 import json
 import logging
 import os
-import re
 import secrets
 import sqlite3
 import sys
@@ -13,9 +16,8 @@ import uuid
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
-from typing import Any
-from urllib.parse import urlsplit
+from pathlib import Path, PurePosixPath
+from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -24,8 +26,8 @@ from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel, Field
+from urllib.parse import quote, urlsplit
 
-from agent_update_manager import AgentUpdateError, AgentUpdateManager
 
 # Allow independent agent files to import the shared contract even when this
 # add-on launches the file as __main__.
@@ -151,6 +153,26 @@ def init_db() -> None:
                 (agent_id, name, kind, 0, json.dumps(config), utc_now(), utc_now()),
             )
 
+        # Give legacy default Community profiles the new President title once.
+        # Deliberately preserve custom names and every existing bot credential.
+        community_migration_key = "community_president_name_v1"
+        community_migrated = conn.execute(
+            "SELECT 1 FROM app_settings WHERE key=?", (community_migration_key,)
+        ).fetchone()
+        if not community_migrated:
+            community_row = conn.execute(
+                "SELECT id,name FROM agents WHERE id='community' AND kind='community'"
+            ).fetchone()
+            if community_row and community_row["name"] in {"XROB Community", "Community"}:
+                conn.execute(
+                    "UPDATE agents SET name=?, updated_at=? WHERE id=?",
+                    ("XROB Community President", utc_now(), community_row["id"]),
+                )
+            conn.execute(
+                "INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?)",
+                (community_migration_key, "1", utc_now()),
+            )
+
         # In earlier releases Weather Pro's daily summary was enabled by a hidden
         # config value. Disable it once so merely starting the bot never sends a
         # surprise forecast; users can explicitly enable it in Configure.
@@ -182,6 +204,14 @@ def init_db() -> None:
         conn.execute(
             "INSERT OR IGNORE INTO app_settings(key,value,updated_at) VALUES(?,?,?)",
             ("timezone", settings.timezone, utc_now()),
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO app_settings(key,value,updated_at) VALUES(?,?,?)",
+            ("owner_user_id", "", utc_now()),
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO app_settings(key,value,updated_at) VALUES(?,?,?)",
+            ("owner_display_name", "The King", utc_now()),
         )
 
 
@@ -464,144 +494,46 @@ class TelegramHub:
             # Never persist raw request URLs: they contain the bot token.
             raise RuntimeError(f"Telegram network request failed ({type(exc).__name__}).") from None
 
-    async def _download_agent_photo(
-        self, client: httpx.AsyncClient, url: str, allowed_hosts: set[str]
-    ) -> tuple[bytes, str, str] | None:
-        """Download a plugin-approved image so Telegram receives bytes, not a remote URL."""
-        try:
-            parsed = urlsplit(str(url or "").strip())
-        except ValueError:
-            return None
-        if (
-            parsed.scheme != "https"
-            or parsed.hostname not in allowed_hosts
-            or parsed.username
-            or parsed.password
-        ):
-            return None
-        try:
-            response = await client.get(url)
-            response.raise_for_status()
-            final = urlsplit(str(response.url))
-            if final.scheme != "https" or final.hostname not in allowed_hosts or final.username or final.password:
-                return None
-            content = response.content
-            if not content or len(content) > 2 * 1024 * 1024:
-                return None
-            content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-            signatures = (
-                ("image/png", content.startswith(b"\x89PNG\r\n\x1a\n"), "png"),
-                ("image/jpeg", content.startswith(b"\xff\xd8\xff"), "jpg"),
-                ("image/webp", content.startswith(b"RIFF") and content[8:12] == b"WEBP", "webp"),
-            )
-            for mime, valid, extension in signatures:
-                if valid and (not content_type.startswith("image/") or content_type == mime):
-                    return content, mime, extension
-        except (httpx.HTTPError, ValueError):
-            return None
-        return None
-
-    async def send_agent_reply(
-        self,
-        agent_id: str,
-        chat_id: str | int,
-        reply: "AgentReply",
+    async def send_agent_report(
+        self, agent_id: str, chat_id: str | int, text: str, specialist: BaseAgent | None = None,
         reply_to: int | None = None,
-    ) -> None:
-        """Send text plus real uploaded team crests in Telegram photo albums."""
-        if reply.text.strip():
-            await self.send_message(agent_id, chat_id, reply.text, reply_to)
-        if not reply.photos:
-            return
-
-        agent = db.get_agent(agent_id)
-        if not agent or not agent["token_enc"]:
-            raise RuntimeError("This agent has no Telegram bot token configured.")
-        token = decrypt_secret(agent["token_enc"])
+    ) -> int:
+        """Send the text report, then optional agent-specific media. Returns media count."""
+        await self.send_message(agent_id, chat_id, text, reply_to)
+        if not specialist or not hasattr(specialist, "telegram_media"):
+            return 0
         try:
-            allowed_hosts = set(get_agent_class(agent["kind"]).photo_hosts)
-        except ValueError:
-            allowed_hosts = set()
-        if not allowed_hosts:
-            db.add_event(agent_id, "telegram", "This bot returned images but has not declared any trusted photo hosts.", "warning")
-            return
-
-        semaphore = asyncio.Semaphore(4)
-        requested_photos = tuple(item for item in reply.photos[:20] if isinstance(item, dict))
-        image_timeout = httpx.Timeout(connect=8, read=15, write=10, pool=8)
-        image_headers = {
-            "User-Agent": "Mozilla/5.0 XROB-Community/0.4.7",
-            "Accept": "image/png,image/jpeg,image/webp,*/*;q=0.5",
-        }
-        try:
-            async with httpx.AsyncClient(
-                timeout=image_timeout, follow_redirects=True, headers=image_headers
-            ) as image_client:
-                async def fetch(item: dict[str, str]):
-                    async with semaphore:
-                        image = await self._download_agent_photo(
-                            image_client, str(item.get("url") or ""), allowed_hosts
-                        )
-                    if not image:
-                        return None
-                    content, mime, extension = image
-                    return {
-                        "content": content, "mime": mime, "extension": extension,
-                        "caption": str(item.get("caption") or "").strip()[:1024],
-                    }
-                downloaded = [item for item in await asyncio.gather(*(fetch(item) for item in requested_photos)) if item]
+            media = await specialist.telegram_media()
         except Exception as exc:
-            db.add_event(agent_id, "telegram", f"Match report sent, but team crest download failed ({type(exc).__name__}).", "warning")
-            return
-        if not downloaded:
-            db.add_event(agent_id, "telegram", "Match report sent, but no team crests could be downloaded from ESPN.", "warning")
-            return
-
-        timeout = httpx.Timeout(connect=10, read=30, write=25, pool=10)
+            db.add_event(agent_id, "media", f"Optional report media unavailable ({type(exc).__name__}); text report was delivered.", "warning")
+            return 0
+        if not media:
+            return 0
+        token = decrypt_secret((db.get_agent(agent_id) or {}).get("token_enc") or "")
+        sent = 0
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
-                for offset in range(0, len(downloaded), 10):
-                    batch = downloaded[offset:offset + 10]
-                    first = offset == 0
+            async with httpx.AsyncClient(timeout=25) as client:
+                for start in range(0, len(media), 10):
+                    batch = media[start:start + 10]
                     if len(batch) == 1:
-                        photo = batch[0]
-                        data: dict[str, str] = {"chat_id": str(chat_id)}
-                        if photo["caption"]:
-                            data["caption"] = photo["caption"]
-                        if reply_to and first:
-                            data["reply_parameters"] = json.dumps({
-                                "message_id": reply_to, "allow_sending_without_reply": True,
-                            })
-                        files = {
-                            "photo": (f"team-crest.{photo['extension']}", photo["content"], photo["mime"])
-                        }
+                        item = batch[0]
                         response = await client.post(
-                            f"https://api.telegram.org/bot{token}/sendPhoto", data=data, files=files
+                            f"https://api.telegram.org/bot{token}/sendPhoto",
+                            json={"chat_id": chat_id, "photo": item["media"], "caption": item.get("caption", "")},
                         )
                     else:
-                        media: list[dict[str, str]] = []
-                        files: dict[str, tuple[str, bytes, str]] = {}
-                        for index, photo in enumerate(batch):
-                            attachment = f"crest{index}"
-                            media_item = {"type": "photo", "media": f"attach://{attachment}"}
-                            if photo["caption"]:
-                                media_item["caption"] = photo["caption"]
-                            media.append(media_item)
-                            files[attachment] = (
-                                f"team-crest-{index}.{photo['extension']}", photo["content"], photo["mime"]
-                            )
-                        data = {"chat_id": str(chat_id), "media": json.dumps(media, ensure_ascii=False)}
-                        if reply_to and first:
-                            data["reply_parameters"] = json.dumps({
-                                "message_id": reply_to, "allow_sending_without_reply": True,
-                            })
                         response = await client.post(
-                            f"https://api.telegram.org/bot{token}/sendMediaGroup", data=data, files=files
+                            f"https://api.telegram.org/bot{token}/sendMediaGroup",
+                            json={"chat_id": chat_id, "media": batch},
                         )
                     self._telegram_payload(response, token)
-        except (httpx.HTTPError, RuntimeError) as exc:
-            error = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
-            db.add_event(agent_id, "telegram", f"Match report sent; team crests could not be delivered: {error[:220]}", "warning")
+                    sent += len(batch)
+        except Exception as exc:
+            db.add_event(agent_id, "media", f"Club crest delivery failed ({type(exc).__name__}); the text report was already delivered.", "warning")
+            return 0
+        if sent:
+            db.add_event(agent_id, "media", f"Delivered {sent} club badge image(s) with the report.")
+        return sent
 
     async def _poll_agent(self, agent_id: str, token: str, agent_name: str) -> None:
         offset = (db.get_agent(agent_id) or {}).get("poll_offset", 0)
@@ -658,6 +590,18 @@ class TelegramHub:
         )
         self._telegram_payload(response, token)
 
+    @staticmethod
+    def _command_menu(commands: list[dict[str, str]]) -> list[dict[str, str]]:
+        menu = list(commands or [])
+        existing = {str(item.get("command", "")).casefold() for item in menu}
+        for item in (
+            {"command": "whoami", "description": "Show your Telegram user ID"},
+            {"command": "king", "description": "Greet the community King"},
+        ):
+            if item["command"] not in existing:
+                menu.append(item)
+        return menu[:100]
+
     async def _set_command_menu(self, client: httpx.AsyncClient, token: str, agent_id: str) -> None:
         agent = db.get_agent(agent_id)
         if not agent:
@@ -665,7 +609,7 @@ class TelegramHub:
         try:
             response = await client.post(
                 f"https://api.telegram.org/bot{token}/setMyCommands",
-                json={"commands": get_agent_class(agent["kind"]).telegram_commands},
+                json={"commands": self._command_menu(get_agent_class(agent["kind"]).telegram_commands)},
             )
             self._telegram_payload(response, token)
         except Exception as exc:
@@ -677,8 +621,6 @@ class TelegramHub:
         if not message or not isinstance(message, dict):
             return
         text = str(message.get("text") or "").strip()
-        if not text:
-            return
         chat = message.get("chat") or {}
         chat_id = chat.get("id")
         if chat_id is None:
@@ -689,6 +631,21 @@ class TelegramHub:
         if not agent:
             return
         db.mark_seen(agent_id)
+
+        # Service messages contain new_chat_members but often have no text.
+        joined = message.get("new_chat_members") or []
+        if agent.get("kind") == "community" and chat_type in {"group", "supergroup"} and joined:
+            try:
+                president = create_agent("community", agent["config"])
+                president.sender = message.get("from") or {}
+                welcome = president.welcome_members(joined)
+                if welcome:
+                    await self.send_message(agent_id, chat_id, welcome)
+                    db.add_event(agent_id, "community", f"Welcomed {len(welcome.splitlines())} new human group member(s).")
+            except Exception as exc:
+                db.add_event(agent_id, "community", f"Could not welcome new members ({type(exc).__name__}).", "warning")
+        if not text:
+            return
 
         me = agent.get("telegram_username") or ""
         command, argument, addressed = self._parse_message(text, me, agent["kind"])
@@ -710,19 +667,16 @@ class TelegramHub:
                     f"Saved Telegram group destination {confirmed_chat_id} from an addressed /{command} command.",
                 )
 
+        specialist: BaseAgent | None = None
         try:
-            response = await self._dispatch(agent, command, argument, chat_id)
+            response, specialist = await self._dispatch(agent, command, argument, chat_id, message.get("from") or {})
         except Exception as exc:
             log.exception("Command %s failed for agent %s", command, agent_id)
             db.add_event(agent_id, "telegram", f"Command {command} failed: {type(exc).__name__}", "error")
             response = "Sorry, I couldn't do that just now. Please try again in a moment."
         if response:
             try:
-                reply_to = int(message_id) if message_id else None
-                if isinstance(response, AgentReply):
-                    await self.send_agent_reply(agent_id, chat_id, response, reply_to)
-                else:
-                    await self.send_message(agent_id, chat_id, str(response), reply_to)
+                await self.send_agent_report(agent_id, chat_id, response, specialist, int(message_id) if message_id else None)
                 db.add_event(agent_id, "telegram", f"Replied to {command} in {chat_type}.")
             except Exception as exc:
                 db.add_event(agent_id, "telegram", f"Could not send reply: {exc}", "error")
@@ -761,9 +715,16 @@ class TelegramHub:
                 return agent_class.natural_language_command, value, addressed
         return "", "", addressed
 
-    async def _dispatch(self, agent: dict[str, Any], command: str, argument: str, chat_id: int | str) -> str | AgentReply:
+    async def _dispatch(
+        self, agent: dict[str, Any], command: str, argument: str, chat_id: int | str,
+        sender: dict[str, Any] | None = None,
+    ) -> tuple[str, BaseAgent]:
         specialist = create_agent(agent["kind"], agent["config"])
-        return await specialist.handle_command(command, argument, chat_id)
+        specialist.sender = dict(sender or {})
+        response = await specialist.handle_command(command, argument, chat_id)
+        if specialist.is_king() and command not in {"king", "hail", "whoami", "myid"}:
+            response = f"👑 At your service, {specialist.king_name()}.\n\n{response}"
+        return response, specialist
 
 
 # --- Persistent daily scheduler ---
@@ -874,10 +835,7 @@ class DailyScheduler:
             # the network timed out). Claim the day before attempting delivery.
             try:
                 specialist = create_agent(agent["kind"], config)
-                if agent["kind"] == "football" and hasattr(specialist, "match_reply"):
-                    report = await specialist.match_reply()
-                else:
-                    report = await specialist.report()
+                report = await specialist.report()
             except Exception as exc:
                 self._retry_after[agent["id"]] = asyncio.get_running_loop().time() + 300
                 db.add_event(agent["id"], "scheduler", f"Could not prepare the daily report ({type(exc).__name__}). I’ll try again in about 5 minutes.", "error")
@@ -887,10 +845,7 @@ class DailyScheduler:
             db.mark_scheduled(agent["id"], day)
             self._retry_after.pop(agent["id"], None)
             try:
-                if isinstance(report, AgentReply):
-                    await self.hub.send_agent_reply(agent["id"], group_id, report)
-                else:
-                    await self.hub.send_message(agent["id"], group_id, str(report))
+                await self.hub.send_agent_report(agent["id"], group_id, report, specialist)
             except Exception as exc:
                 db.add_event(agent["id"], "scheduler", f"Could not confirm delivery ({type(exc).__name__}). I won’t resend automatically to avoid duplicate messages.", "error")
                 log.exception("Scheduled Telegram delivery failed for %s", agent["id"])
@@ -904,14 +859,6 @@ class AgentError(RuntimeError):
     """An expected error from an agent's external service or business logic."""
 
 
-@dataclass(frozen=True)
-class AgentReply:
-    """A normal text reply with optional Telegram photo attachments."""
-
-    text: str = ""
-    photos: tuple[dict[str, str], ...] = ()
-
-
 class BaseAgent:
     kind = "base"
     plugin_version = "1.0.0"
@@ -919,7 +866,6 @@ class BaseAgent:
     display_name = "Specialist"
     description = "A specialist in your XROB Community."
     icon = "✧"
-    photo_hosts: tuple[str, ...] = ()
     default_id = ""
     protected = False
     scheduled = True
@@ -934,6 +880,15 @@ class BaseAgent:
 
     def __init__(self, config: dict[str, Any]):
         self.config = dict(config or {})
+        self.sender: dict[str, Any] = {}
+
+    def is_king(self) -> bool:
+        configured_id = str(db.get_setting("owner_user_id", "")).strip()
+        sender_id = str((self.sender or {}).get("id", "")).strip()
+        return bool(configured_id and sender_id and secrets.compare_digest(configured_id, sender_id))
+
+    def king_name(self) -> str:
+        return db.get_setting("owner_display_name", "The King") or "The King"
 
     @classmethod
     def default_config(cls, timezone: str) -> dict[str, Any]:
@@ -1016,80 +971,43 @@ class BaseAgent:
 
     async def handle_command(self, command: str, argument: str, chat_id: int | str) -> str:
         if command in {"start", "help"}:
-            return f"{self.icon} {self.display_name} is ready."
+            return f"{self.icon} {self.display_name} is ready. Use /whoami to see your Telegram user ID and /king for the community greeting."
         if command in {"id", "chatid"}:
             return f"This chat's ID is {chat_id}."
+        if command in {"whoami", "myid"}:
+            sender_id = str((self.sender or {}).get("id", "")).strip()
+            if not sender_id:
+                return "I could not read your Telegram user ID from this message."
+            return f"Your Telegram user ID is: {sender_id}\nUse this numeric ID in XROB Community → Settings → King identity."
+        if command in {"king", "hail"}:
+            name = self.king_name()
+            if self.is_king():
+                return f"👑 Welcome, {name}! Your community is at your service."
+            return f"👑 Our community is led by {name}. Send /whoami to identify your Telegram account."
         if command in {"report", "status"}:
             return await self.report()
         return "I’m not sure what you mean. Send /help to see what I can do."
 
 
+class TeamFanBase(BaseAgent):
+    """Shared foundation for future club-fan agents and friendly rivalry banter."""
+    club_name = "Your club"
+    friendly_rivals: tuple[str, ...] = ()
+
+    @staticmethod
+    def result_banter(club: str, opponent: str, club_goals: int, opponent_goals: int) -> str:
+        if club_goals > opponent_goals:
+            return f"{club} got the job done against {opponent} 😎 The group chat may need a victory parade."
+        if club_goals < opponent_goals:
+            return f"Rough one for {club} against {opponent} 😅 The rivals have earned one gentle joke today."
+        return f"{club} and {opponent} shared the points 🤝 Nobody gets bragging rights this time."
+
+    def rivalry_message(self, opponent: str, club_goals: int, opponent_goals: int) -> str:
+        return self.result_banter(self.club_name, opponent, club_goals, opponent_goals)
+
+
 _AGENT_TYPES: dict[str, type[BaseAgent]] = {}
 _DISCOVERED = False
-
-
-def _plugin_class_error(agent_class: type[BaseAgent]) -> str | None:
-    """Validate the stable plugin contract before exposing a bot to the app."""
-    kind = str(getattr(agent_class, "kind", "")).strip()
-    version = str(getattr(agent_class, "plugin_version", "")).strip()
-    if not re.fullmatch(r"[a-z][a-z0-9_-]{1,39}", kind) or kind == "base":
-        return "Agent.kind must be a stable lowercase identifier (2–40 characters)."
-    if not re.fullmatch(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)", version):
-        return "Agent.plugin_version must use semantic versioning (for example 1.0.0)."
-    if not str(getattr(agent_class, "display_name", "")).strip() or len(str(agent_class.display_name)) > 64:
-        return "Agent.display_name must contain 1–64 characters."
-    if not str(getattr(agent_class, "icon", "")).strip() or len(str(agent_class.icon)) > 16:
-        return "Agent.icon must contain 1–16 characters."
-    sort_order = getattr(agent_class, "sort_order", 100)
-    if isinstance(sort_order, bool) or not isinstance(sort_order, int) or not -10000 <= sort_order <= 10000:
-        return "Agent.sort_order must be an integer between -10000 and 10000."
-    if agent_class.report is BaseAgent.report:
-        return "Every specialist must implement report()."
-    photo_hosts = getattr(agent_class, "photo_hosts", ())
-    if not isinstance(photo_hosts, (tuple, list)) or any(
-        not isinstance(host, str) or not re.fullmatch(r"[a-z0-9.-]+", host) or ".." in host
-        for host in photo_hosts
-    ):
-        return "Agent.photo_hosts must be a list of trusted HTTPS hostnames."
-    commands = getattr(agent_class, "telegram_commands", None)
-    if not isinstance(commands, list) or len(commands) > 100:
-        return "Agent.telegram_commands must be a list of at most 100 commands."
-    seen: set[str] = set()
-    for command in commands:
-        if not isinstance(command, dict):
-            return "Every Telegram command must be an object."
-        name = str(command.get("command", "")).strip()
-        description = str(command.get("description", "")).strip()
-        if not re.fullmatch(r"[a-z0-9_]{1,32}", name) or name in seen:
-            return "Telegram command names must be unique lowercase letters, numbers or underscores."
-        if len(description) > 256:
-            return f"Telegram command /{name} has a description longer than 256 characters."
-        seen.add(name)
-    fields = getattr(agent_class, "config_fields", set())
-    if not isinstance(fields, (set, frozenset, list, tuple)) or any(not isinstance(key, str) for key in fields):
-        return "Agent.config_fields must be a collection of string keys."
-    settings = getattr(agent_class, "settings_fields", [])
-    if not isinstance(settings, list) or len(settings) > 100:
-        return "Agent.settings_fields must be a list of at most 100 fields."
-    setting_keys: set[str] = set()
-    for field in settings:
-        if not isinstance(field, dict):
-            return "Every agent setting must be an object."
-        key = str(field.get("key", "")).strip()
-        if not key or key in setting_keys:
-            return "Agent setting keys must be non-empty and unique."
-        setting_keys.add(key)
-    if not setting_keys.issubset(set(fields)):
-        return "Every visible setting key must also be declared in Agent.config_fields."
-    try:
-        defaults = agent_class.default_config("Africa/Casablanca")
-    except Exception as exc:
-        return f"Agent.default_config() failed ({type(exc).__name__})."
-    if not isinstance(defaults, dict):
-        return "Agent.default_config() must return a dictionary."
-    if not set(defaults).issubset(set(fields)):
-        return "Every default config key must be declared in Agent.config_fields."
-    return None
 
 
 def discover_agents(force: bool = False, plugin_root: Path | None = None) -> dict[str, type[BaseAgent]]:
@@ -1126,20 +1044,13 @@ def discover_agents(force: bool = False, plugin_root: Path | None = None) -> dic
             continue
         agent_class = getattr(module, "Agent", None)
         if not isinstance(agent_class, type) or not issubclass(agent_class, BaseAgent):
-            sys.modules.pop(module_name, None)
             log.warning("Agent plugin %s has no Agent(BaseAgent) class", source.name)
-            continue
-        contract_error = _plugin_class_error(agent_class)
-        if contract_error:
-            sys.modules.pop(module_name, None)
-            log.warning("Skipping invalid agent plugin %s: %s", source.name, contract_error)
             continue
         kind = str(getattr(agent_class, "kind", "")).strip()
         if not kind or kind == "base":
             log.warning("Agent plugin %s has an empty or reserved kind", source.name)
             continue
         if kind in discovered:
-            sys.modules.pop(module_name, None)
             log.error("Duplicate agent kind '%s' in %s; keeping the first plugin", kind, source.name)
             continue
         discovered[kind] = agent_class
@@ -1192,6 +1103,8 @@ class TokenUpdate(BaseModel):
 class SettingsUpdate(BaseModel):
     telegram_group_id: str = Field(default="", max_length=80)
     timezone: str = Field(default="Africa/Casablanca", min_length=3, max_length=64)
+    owner_user_id: str = Field(default="", max_length=40)
+    owner_display_name: str = Field(default="The King", min_length=1, max_length=48)
 
 
 @asynccontextmanager
@@ -1381,9 +1294,11 @@ async def overview(_: str = Depends(require_admin)):
         "group_configured": bool(group_id),
         "group_chat_id": group_id,
         "timezone": db.get_setting("timezone", settings.timezone),
+        "king_configured": bool(db.get_setting("owner_user_id", "").strip()),
+        "owner_display_name": db.get_setting("owner_display_name", "The King"),
         "providers": {
             "weather": {"name": "Open-Meteo", "configured": True},
-            "football": {"name": "Open-Matchday daily football datasets", "configured": True},
+            "football": {"name": "Open-Matchday fixtures + 2026 club-crest index (ESPN CDN)", "configured": True},
         },
         "agents": agents,
         "events": events,
@@ -1462,7 +1377,7 @@ async def stop_agent_route(agent_id: str, _: str = Depends(require_admin)):
 
 @app.post("/api/agents/{agent_id}/capability-test")
 async def test_agent_capabilities(agent_id: str, _: str = Depends(require_admin)):
-    """Exercise the agent's real feature and publish its result as plain text."""
+    """Exercise the agent's real feature and publish text plus optional media."""
     agent = db.get_agent(agent_id)
     if not agent:
         raise HTTPException(404, "Agent not found")
@@ -1479,14 +1394,15 @@ async def test_agent_capabilities(agent_id: str, _: str = Depends(require_admin)
         username = str(identity.get("username") or agent.get("telegram_username") or "connected bot")
 
         stage = "core feature"
-        report = await create_agent(agent["kind"], agent["config"]).report()
+        specialist = create_agent(agent["kind"], agent["config"])
+        report = await specialist.report()
         report = str(report or "").strip()
         if not report:
             raise AgentError("The agent returned an empty result.")
 
         feature_labels = {
             "weather": "Live weather conditions, rain probability, wind and two-day forecast (Open-Meteo)",
-            "football": "Today's football fixtures and favourite-team/league picks (Open-Matchday)",
+            "football": "Favourite-team fixtures from Open-Matchday with available 2026 club crests from the public ESPN-backed team index",
             "community": "Specialist directory and bot connection overview",
             "solar": "Today’s PV generation estimate from panel-tilted solar irradiance plus configured Home Assistant inverter/battery sensor readings",
         }
@@ -1516,7 +1432,7 @@ async def test_agent_capabilities(agent_id: str, _: str = Depends(require_admin)
         )
 
         stage = "Telegram group delivery"
-        await hub.send_message(agent_id, group_id, message)
+        media_count = await hub.send_agent_report(agent_id, group_id, message, specialist)
     except Exception as exc:
         safe_error = str(exc) if isinstance(exc, (RuntimeError, ValueError, AgentError)) else type(exc).__name__
         db.add_event(agent_id, "agent", f"Capability test failed during {stage}: {safe_error}", "error")
@@ -1525,7 +1441,7 @@ async def test_agent_capabilities(agent_id: str, _: str = Depends(require_admin)
     checks = [
         {"name": "Telegram bot authentication", "status": "pass", "detail": f"Telegram verified @{username} with getMe."},
         {"name": "Core feature", "status": "pass", "detail": feature},
-        {"name": "Telegram group delivery", "status": "pass", "detail": f"A plain-text capability report was sent to chat {group_id}."},
+        {"name": "Telegram group delivery", "status": "pass", "detail": f"A capability report was sent to chat {group_id}" + (f" with {media_count} club badge image(s)." if media_count else ".")},
         {"name": "Command listener", "status": polling_status, "detail": polling_detail},
     ]
     event_level = "warning" if polling_status != "pass" else "info"
@@ -1606,23 +1522,16 @@ async def run_agent_now(agent_id: str, _: str = Depends(require_admin)):
         raise HTTPException(409, f"Agent plugin is not installed: {agent['kind']}") from exc
     try:
         specialist = create_agent(agent["kind"], agent["config"])
-        if agent["kind"] == "football" and hasattr(specialist, "match_reply"):
-            report_result = await specialist.match_reply()
-        else:
-            report_result = await specialist.report()
-        report_text = report_result.text if isinstance(report_result, AgentReply) else str(report_result or "")
+        report = await specialist.report()
     except Exception as exc:
-        db.add_event(agent_id, "agent", f"Manual run failed: {type(exc).__name__}", "error")
-        raise HTTPException(502, f"The report could not be generated ({type(exc).__name__}).") from None
+        db.add_event(agent_id, "agent", f"Manual run failed: {exc}", "error")
+        raise HTTPException(502, str(exc)) from exc
     group_id = resolve_group_chat_id(agent["config"])
     posted = False
     not_posted_reason = ""
     if group_id and agent["token_enc"]:
         try:
-            if isinstance(report_result, AgentReply):
-                await hub.send_agent_reply(agent_id, group_id, report_result)
-            else:
-                await hub.send_message(agent_id, group_id, report_text)
+            await hub.send_agent_report(agent_id, group_id, report, specialist)
             posted = True
         except Exception as exc:
             safe_error = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
@@ -1633,7 +1542,471 @@ async def run_agent_now(agent_id: str, _: str = Depends(require_admin)):
     elif not group_id:
         not_posted_reason = "Set the Telegram group chat ID in Settings to publish the report."
     db.add_event(agent_id, "agent", "Manual report generated" + (" and posted to the group." if posted else f" (not posted: {not_posted_reason})."))
-    return {"ok": True, "report": report_text, "posted": posted, "not_posted_reason": not_posted_reason}
+    return {"ok": True, "report": report, "posted": posted, "not_posted_reason": not_posted_reason}
+
+
+
+# --- Embedded GitHub bot/app updater (kept in the single main runtime file) ---
+GITHUB_OWNER = "ahmedxrob"
+GITHUB_REPOSITORY = "ai-project"
+GITHUB_BRANCH = "main"
+APP_DIRECTORY = "xrob-community"
+GITHUB_API_TREE_URL = (
+    f"https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPOSITORY}"
+    f"/git/trees/{GITHUB_BRANCH}?recursive=1"
+)
+GITHUB_RAW_ROOT = (
+    f"https://raw.githubusercontent.com/{GITHUB_OWNER}/{GITHUB_REPOSITORY}"
+    f"/{GITHUB_BRANCH}/{APP_DIRECTORY}/"
+)
+_VERSION_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
+_KIND_RE = re.compile(r"^[a-z][a-z0-9_-]{1,39}$")
+_MAX_TREE_BYTES = 7 * 1024 * 1024
+_MAX_SOURCE_BYTES = 512 * 1024
+_MAX_APP_FILE_BYTES = 2 * 1024 * 1024
+
+
+class AgentUpdateError(RuntimeError):
+    """An update source, metadata, or plugin validation error."""
+
+
+def version_tuple(value: str) -> tuple[int, int, int]:
+    match = _VERSION_RE.fullmatch(str(value or "").strip())
+    if not match:
+        raise AgentUpdateError("Versions must use stable semantic format, for example 1.2.3.")
+    return tuple(int(part) for part in match.groups())
+
+
+def git_blob_sha(content: bytes) -> str:
+    """Return the SHA-1 Git uses for a blob; this matches GitHub tree entries."""
+    header = b"blob " + str(len(content)).encode("ascii") + b"\0"
+    return hashlib.sha1(header + content).hexdigest()
+
+
+def _class_metadata(source: bytes, filename: str) -> dict[str, str]:
+    try:
+        text = source.decode("utf-8")
+        tree = ast.parse(text, filename=filename)
+        compile(tree, filename, "exec")
+    except (UnicodeDecodeError, SyntaxError):
+        raise AgentUpdateError(f"{filename} is not valid UTF-8 Python source.") from None
+
+    cls = next((node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "Agent"), None)
+    if cls is None:
+        raise AgentUpdateError(f"{filename} does not define an Agent class.")
+    values: dict[str, str] = {}
+    for statement in cls.body:
+        if isinstance(statement, ast.Assign):
+            targets, value = statement.targets, statement.value
+        elif isinstance(statement, ast.AnnAssign):
+            targets, value = [statement.target], statement.value
+        else:
+            continue
+        if value is None:
+            continue
+        for target in targets:
+            if isinstance(target, ast.Name) and target.id in {
+                "kind", "plugin_version", "display_name", "description", "icon"
+            }:
+                try:
+                    literal = ast.literal_eval(value)
+                except (ValueError, TypeError):
+                    continue
+                if isinstance(literal, (str, int, float)):
+                    values[target.id] = str(literal)
+    kind = values.get("kind", "").strip()
+    version = values.get("plugin_version", "").strip()
+    if not _KIND_RE.fullmatch(kind) or kind == "base":
+        raise AgentUpdateError(f"{filename} has an invalid Agent.kind value.")
+    version_tuple(version)
+    values["kind"] = kind
+    values["plugin_version"] = version
+    values.setdefault("display_name", kind.replace("_", " ").title())
+    values.setdefault("description", "A specialist in your XROB Community.")
+    values.setdefault("icon", "✧")
+    return values
+
+
+class AgentUpdateManager:
+    """Read the repository tree and update one bot without a static manifest."""
+
+    def __init__(self, app_dir: Path, app_version: str) -> None:
+        self.app_dir = Path(app_dir).resolve()
+        self.app_version = str(app_version or "0.0.0").strip()
+        version_tuple(self.app_version)
+        self._tree_cache: dict[str, dict[str, Any]] | None = None
+
+    async def _get_json(self, url: str) -> dict[str, Any]:
+        headers = {
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "XROB-Community-Updater",
+        }
+        try:
+            async with httpx.AsyncClient(timeout=20, follow_redirects=False, headers=headers) as client:
+                response = await client.get(url)
+                response.raise_for_status()
+                if len(response.content) > _MAX_TREE_BYTES:
+                    raise AgentUpdateError("GitHub returned an unexpectedly large repository tree.")
+                payload = response.json()
+        except AgentUpdateError:
+            raise
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 404:
+                raise AgentUpdateError("The configured GitHub repository or branch was not found.") from None
+            if exc.response.status_code == 403:
+                raise AgentUpdateError("GitHub rate limit or access restriction reached. Try again later.") from None
+            raise AgentUpdateError(f"GitHub returned HTTP {exc.response.status_code}.") from None
+        except (httpx.HTTPError, ValueError) as exc:
+            raise AgentUpdateError(f"Could not read the GitHub repository ({type(exc).__name__}).") from None
+        if not isinstance(payload, dict):
+            raise AgentUpdateError("GitHub returned an unexpected repository response.")
+        return payload
+
+    async def _tree(self, refresh: bool = True) -> dict[str, dict[str, Any]]:
+        if not refresh and self._tree_cache is not None:
+            return self._tree_cache
+        payload = await self._get_json(GITHUB_API_TREE_URL)
+        if payload.get("truncated"):
+            raise AgentUpdateError("GitHub's repository tree was truncated; no update was attempted.")
+        raw_tree = payload.get("tree")
+        if not isinstance(raw_tree, list):
+            raise AgentUpdateError("GitHub's repository tree is missing its file list.")
+        prefix = APP_DIRECTORY + "/"
+        tree: dict[str, dict[str, Any]] = {}
+        for item in raw_tree:
+            if not isinstance(item, dict) or item.get("type") != "blob":
+                continue
+            path = str(item.get("path") or "")
+            if path.startswith(prefix) and isinstance(item.get("sha"), str):
+                tree[path[len(prefix):]] = item
+        if not tree:
+            raise AgentUpdateError(f"The GitHub repository does not contain {APP_DIRECTORY}/.")
+        self._tree_cache = tree
+        return tree
+
+    async def _raw_file(self, relative_path: str, expected_sha: str, limit: int = _MAX_SOURCE_BYTES) -> bytes:
+        pure = PurePosixPath(relative_path)
+        if (
+            not relative_path
+            or relative_path.startswith("/")
+            or "\\" in relative_path
+            or any(part in {"", ".", ".."} for part in pure.parts)
+        ):
+            raise AgentUpdateError("GitHub returned an unsafe repository file path.")
+        url = GITHUB_RAW_ROOT + quote(relative_path, safe="/")
+        try:
+            async with httpx.AsyncClient(timeout=20, follow_redirects=True, headers={"User-Agent": "XROB-Community-Updater"}) as client:
+                response = await client.get(url)
+                response.raise_for_status()
+                final = urlsplit(str(response.url))
+                if final.scheme != "https" or final.hostname != "raw.githubusercontent.com" or final.username or final.password:
+                    raise AgentUpdateError("GitHub redirected the download to an untrusted host. The file was blocked.")
+                content = response.content
+        except AgentUpdateError:
+            raise
+        except httpx.HTTPStatusError as exc:
+            raise AgentUpdateError(f"GitHub could not download {relative_path} (HTTP {exc.response.status_code}).") from None
+        except httpx.HTTPError as exc:
+            raise AgentUpdateError(f"Could not download {relative_path} ({type(exc).__name__}).") from None
+        if len(content) > limit:
+            raise AgentUpdateError(f"{relative_path} is larger than the allowed download size.")
+        if git_blob_sha(content) != expected_sha:
+            raise AgentUpdateError(f"GitHub content verification failed for {relative_path}. Nothing was installed.")
+        return content
+
+    async def _remote_bots(self, tree: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        prefix = "rootfs/agents/"
+        candidates = [
+            (path, item) for path, item in tree.items()
+            if path.startswith(prefix) and path.count("/") == 2 and path.endswith(".py")
+            and PurePosixPath(path).name != "__init__.py"
+            and not PurePosixPath(path).stem.startswith("_")
+        ]
+        result: dict[str, dict[str, Any]] = {}
+        for path, item in candidates:
+            content = await self._raw_file(path, str(item["sha"]), _MAX_SOURCE_BYTES)
+            meta = _class_metadata(content, path)
+            kind = meta["kind"]
+            if kind in result:
+                raise AgentUpdateError(f"The GitHub repository contains duplicate bot kind '{kind}'.")
+            result[kind] = {
+                **meta,
+                "repo_path": path,
+                "filename": PurePosixPath(path).name,
+                "git_sha": str(item["sha"]),
+                "content": content,
+            }
+        return result
+
+    async def check_all(self, local_agents: dict[str, dict[str, Any]]) -> dict[str, Any]:
+        tree = await self._tree(refresh=True)
+        remote_bots = await self._remote_bots(tree)
+        local_kinds = set(local_agents)
+        remote_kinds = set(remote_bots)
+        bot_results: list[dict[str, Any]] = []
+
+        for kind in sorted(local_kinds | remote_kinds):
+            local = local_agents.get(kind)
+            remote = remote_bots.get(kind)
+            if local and remote:
+                local_path = Path(local["path"]).resolve()
+                try:
+                    local_sha = git_blob_sha(local_path.read_bytes())
+                except OSError:
+                    local_sha = ""
+                changed = bool(local_sha and local_sha != remote["git_sha"])
+                local_version = str(local.get("version") or "0.0.0")
+                remote_version = remote["plugin_version"]
+                newer = version_tuple(remote_version) > version_tuple(local_version)
+                older = version_tuple(remote_version) < version_tuple(local_version)
+                available = changed and not older
+                status = "update_available" if available else "remote_older" if older else "up_to_date"
+                note = (
+                    "Bot code has changed in GitHub." if available and newer else
+                    "GitHub code differs but its version was not increased." if available else
+                    "GitHub version is older; automatic downgrade is blocked." if older else
+                    "This bot is up to date."
+                )
+                bot_results.append({
+                    "kind": kind, "name": remote["display_name"], "icon": remote["icon"],
+                    "installed": True, "installed_version": local_version,
+                    "latest_version": remote_version, "available": available,
+                    "code_changed": changed, "status": status, "message": note,
+                    "repo_path": remote["repo_path"],
+                })
+            elif remote:
+                bot_results.append({
+                    "kind": kind, "name": remote["display_name"], "icon": remote["icon"],
+                    "installed": False, "installed_version": None,
+                    "latest_version": remote["plugin_version"], "available": True,
+                    "code_changed": True, "status": "new_bot", "message": "A new bot is available in the repository.",
+                    "repo_path": remote["repo_path"],
+                })
+            else:
+                bot_results.append({
+                    "kind": kind, "name": str(local.get("name") or kind), "icon": str(local.get("icon") or "✧"),
+                    "installed": True, "installed_version": str(local.get("version") or "0.0.0"),
+                    "latest_version": None, "available": False,
+                    "code_changed": False, "status": "removed_upstream",
+                    "message": "This bot is no longer in GitHub. The local bot and its data were kept safe.",
+                    "repo_path": None,
+                })
+
+        app_file_changes = await self._compare_app_files(tree)
+        remote_app_version = await self._remote_app_version(tree)
+        local_app_version = self.app_version
+        version_newer = version_tuple(remote_app_version) > version_tuple(local_app_version)
+        version_older = version_tuple(remote_app_version) < version_tuple(local_app_version)
+        app_available = version_newer or bool(app_file_changes and not version_older)
+        app_message = (
+            f"XROB Community v{remote_app_version} is available. Rebuild the Home Assistant app to apply it."
+            if version_newer else
+            "App files differ in GitHub, but the app version was not increased. Review the release before rebuilding."
+            if app_file_changes and not version_older else
+            "The GitHub branch is older than this installation; no app downgrade will be offered."
+            if version_older else
+            "The app is up to date."
+        )
+        return {
+            "ok": True,
+            "source": {
+                "repository": f"{GITHUB_OWNER}/{GITHUB_REPOSITORY}",
+                "branch": GITHUB_BRANCH,
+                "directory": APP_DIRECTORY,
+            },
+            "checked_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(timespec="seconds"),
+            "app": {
+                "installed_version": local_app_version,
+                "latest_version": remote_app_version,
+                "available": app_available,
+                "requires_rebuild": app_available,
+                "files_changed": app_file_changes,
+                "message": app_message,
+            },
+            "bots": bot_results,
+            "summary": {
+                "bot_updates": sum(1 for x in bot_results if x["status"] == "update_available"),
+                "new_bots": sum(1 for x in bot_results if x["status"] == "new_bot"),
+                "removed_bots": sum(1 for x in bot_results if x["status"] == "removed_upstream"),
+                "app_update": app_available,
+            },
+        }
+
+    async def _compare_app_files(self, tree: dict[str, dict[str, Any]]) -> list[dict[str, str]]:
+        remote_paths = {
+            path for path in tree
+            if path.startswith("rootfs/") and not path.startswith("rootfs/agents/")
+        }
+        local_paths: set[str] = set()
+        for item in self.app_dir.rglob("*"):
+            if not item.is_file() or "__pycache__" in item.parts:
+                continue
+            relative = item.relative_to(self.app_dir).as_posix()
+            if relative.startswith("agents/") or relative.startswith("."):
+                continue
+            local_paths.add("rootfs/" + relative)
+        changes: list[dict[str, str]] = []
+        for path in sorted(remote_paths | local_paths):
+            remote = tree.get(path)
+            local_path = self.app_dir / path[len("rootfs/"):] if path.startswith("rootfs/") else None
+            if remote is None:
+                changes.append({"path": path, "status": "removed_upstream"})
+            elif local_path is None or not local_path.is_file():
+                changes.append({"path": path, "status": "new_in_repository"})
+            else:
+                try:
+                    local_content = local_path.read_bytes()
+                except OSError:
+                    local_content = b""
+                if len(local_content) > _MAX_APP_FILE_BYTES:
+                    raise AgentUpdateError(f"Local app file {path} is unexpectedly large; update scan stopped.")
+                if git_blob_sha(local_content) != str(remote["sha"]):
+                    changes.append({"path": path, "status": "changed"})
+        return changes
+
+    async def _remote_app_version(self, tree: dict[str, dict[str, Any]]) -> str:
+        item = tree.get("config.yaml")
+        if not item:
+            raise AgentUpdateError(f"The GitHub {APP_DIRECTORY}/config.yaml file is missing.")
+        content = await self._raw_file("config.yaml", str(item["sha"]), 128 * 1024)
+        match = re.search(rb"(?m)^version\s*:\s*['\"]?([0-9]+\.[0-9]+\.[0-9]+)['\"]?\s*$", content)
+        if not match:
+            raise AgentUpdateError("Could not read a semantic version from GitHub config.yaml.")
+        version = match.group(1).decode("ascii")
+        version_tuple(version)
+        return version
+
+    async def download_bot(self, kind: str) -> dict[str, Any]:
+        if not _KIND_RE.fullmatch(kind):
+            raise AgentUpdateError("Invalid bot type.")
+        tree = await self._tree(refresh=True)
+        remote_bots = await self._remote_bots(tree)
+        remote = remote_bots.get(kind)
+        if not remote:
+            raise AgentUpdateError(f"The {kind} bot is not present in the GitHub repository.")
+        return remote
+
+    async def install(
+        self,
+        kind: str,
+        installed_version: str,
+        target_file: Path,
+        reload_plugin: Callable[[str], tuple[str, str]],
+    ) -> dict[str, Any]:
+        remote = await self.download_bot(kind)
+        if version_tuple(remote["plugin_version"]) < version_tuple(installed_version):
+            raise AgentUpdateError("The GitHub bot version is older than the installed version. Downgrade blocked.")
+        target_file = Path(target_file).resolve()
+        agents_dir = (self.app_dir / "agents").resolve()
+        if target_file.parent != agents_dir or target_file.suffix != ".py" or not target_file.is_file():
+            raise AgentUpdateError("The target is not an installed bot source file.")
+        if git_blob_sha(target_file.read_bytes()) == remote["git_sha"]:
+            raise AgentUpdateError("This bot is already up to date.")
+        return await self._write_and_reload(remote, target_file, installed_version, reload_plugin)
+
+    async def install_new(
+        self,
+        kind: str,
+        target_dir: Path,
+        reload_new_plugin: Callable[[Path, str], tuple[str, str]],
+    ) -> dict[str, Any]:
+        remote = await self.download_bot(kind)
+        agents_dir = Path(target_dir).resolve()
+        filename = remote["filename"]
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.py", filename):
+            raise AgentUpdateError("The new bot has an unsafe Python filename. Installation blocked.")
+        target_file = (agents_dir / filename).resolve()
+        if target_file.parent != agents_dir or target_file.exists():
+            raise AgentUpdateError("A local bot file already uses this filename. Resolve the conflict before installing.")
+        metadata = _class_metadata(remote["content"], filename)
+        if metadata["kind"] != kind:
+            raise AgentUpdateError("The downloaded bot's identity did not match the requested bot.")
+        return await self._write_new_and_load(remote, target_file, reload_new_plugin)
+
+    async def _write_and_reload(
+        self,
+        remote: dict[str, Any],
+        target_file: Path,
+        previous_version: str,
+        reload_plugin: Callable[[str], tuple[str, str]],
+    ) -> dict[str, Any]:
+        content = remote["content"]
+        original = target_file.read_bytes()
+        temp_name: str | None = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="wb", prefix=f".{target_file.stem}-", suffix=".tmp", dir=target_file.parent, delete=False) as temp:
+                temp.write(content)
+                temp.flush()
+                os.fsync(temp.fileno())
+                temp_name = temp.name
+            os.replace(temp_name, target_file)
+            temp_name = None
+            actual_kind, actual_version = reload_plugin(remote["kind"])
+            if actual_kind != remote["kind"] or actual_version != remote["plugin_version"]:
+                raise AgentUpdateError("The updated bot did not reload with the expected identity and version.")
+        except Exception as exc:
+            self._restore(target_file, original)
+            try:
+                reload_plugin(remote["kind"])
+            except Exception:
+                pass
+            if isinstance(exc, AgentUpdateError):
+                raise
+            raise AgentUpdateError(f"The bot update failed and was rolled back ({type(exc).__name__}).") from None
+        finally:
+            if temp_name:
+                Path(temp_name).unlink(missing_ok=True)
+        return {
+            "ok": True,
+            "kind": remote["kind"],
+            "previous_version": previous_version,
+            "installed_version": remote["plugin_version"],
+            "message": "Bot updated successfully. Other bot modules were left untouched.",
+        }
+
+    async def _write_new_and_load(
+        self,
+        remote: dict[str, Any],
+        target_file: Path,
+        reload_new_plugin: Callable[[Path, str], tuple[str, str]],
+    ) -> dict[str, Any]:
+        temp_name: str | None = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="wb", prefix=f".{target_file.stem}-", suffix=".tmp", dir=target_file.parent, delete=False) as temp:
+                temp.write(remote["content"])
+                temp.flush()
+                os.fsync(temp.fileno())
+                temp_name = temp.name
+            os.replace(temp_name, target_file)
+            temp_name = None
+            actual_kind, actual_version = reload_new_plugin(target_file, remote["kind"])
+            if actual_kind != remote["kind"] or actual_version != remote["plugin_version"]:
+                raise AgentUpdateError("The new bot did not load with the expected identity and version.")
+        except Exception as exc:
+            target_file.unlink(missing_ok=True)
+            if isinstance(exc, AgentUpdateError):
+                raise
+            raise AgentUpdateError(f"The new bot could not be loaded; its file was removed ({type(exc).__name__}).") from None
+        finally:
+            if temp_name:
+                Path(temp_name).unlink(missing_ok=True)
+        return {
+            "ok": True,
+            "kind": remote["kind"],
+            "installed_version": remote["plugin_version"],
+            "filename": target_file.name,
+            "message": "New bot installed. Configure its Telegram token to bring it online.",
+        }
+
+    @staticmethod
+    def _restore(target_file: Path, original: bytes) -> None:
+        with tempfile.NamedTemporaryFile(mode="wb", prefix=f".{target_file.stem}-rollback-", suffix=".tmp", dir=target_file.parent, delete=False) as temp:
+            temp.write(original)
+            temp.flush()
+            os.fsync(temp.fileno())
+            rollback_name = temp.name
+        os.replace(rollback_name, target_file)
 
 
 _agent_update_locks: dict[str, asyncio.Lock] = {}
@@ -1644,21 +2017,15 @@ def _agent_update_manager() -> AgentUpdateManager:
     return AgentUpdateManager(BASE_DIR, APP_VERSION)
 
 
-def _local_agent_update_state(only_kind: str | None = None) -> dict[str, dict[str, Any]]:
+def _local_agent_update_state() -> dict[str, dict[str, Any]]:
     local: dict[str, dict[str, Any]] = {}
-    profiles = db.list_agents()
-    profiles_by_kind: dict[str, list[dict[str, Any]]] = {}
-    for profile in profiles:
-        profiles_by_kind.setdefault(profile["kind"], []).append(profile)
     for kind, agent_class in available_agent_types().items():
-        if only_kind and kind != only_kind:
-            continue
         module = sys.modules.get(agent_class.__module__)
         source_file = getattr(module, "__file__", "") if module else ""
         source = Path(source_file).resolve() if source_file else Path()
         if source.parent != (BASE_DIR / "agents").resolve() or source.suffix != ".py":
             continue
-        records = profiles_by_kind.get(kind, [])
+        records = [item for item in db.list_agents() if item["kind"] == kind]
         local[kind] = {
             "version": agent_class.plugin_version,
             "path": source,
@@ -1692,9 +2059,8 @@ def _load_agent_plugin_file(source: Path, expected_kind: str, allow_new: bool = 
         replacement = getattr(module, "Agent", None)
         if not isinstance(replacement, type) or not issubclass(replacement, BaseAgent) or replacement.kind != expected_kind:
             raise AgentUpdateError("The downloaded module did not expose the expected Agent(BaseAgent) class.")
-        contract_error = _plugin_class_error(replacement)
-        if contract_error:
-            raise AgentUpdateError(f"The downloaded bot does not meet the plugin contract: {contract_error}")
+        if not isinstance(replacement.plugin_version, str):
+            raise AgentUpdateError("The downloaded bot has no valid plugin version.")
     except AgentUpdateError:
         raise
     except Exception as exc:
@@ -1730,20 +2096,15 @@ async def check_agent_plugin_update(agent_id: str, _: str = Depends(require_admi
     agent = db.get_agent(agent_id)
     if not agent:
         raise HTTPException(404, "Agent not found")
-    local = _local_agent_update_state(agent["kind"]).get(agent["kind"])
-    if not local:
-        raise HTTPException(409, "The selected bot has no canonical local plugin file.")
     try:
-        selected = await _agent_update_manager().check_one(agent["kind"], local)
+        result = await _agent_update_manager().check_all(_local_agent_update_state())
     except AgentUpdateError as exc:
-        db.add_event(agent_id, "updates", f"Bot update check failed: {exc}", "warning")
+        db.add_event(agent_id, "updates", f"Repository update check failed: {exc}", "warning")
         raise HTTPException(502, str(exc)) from None
-    db.add_event(agent_id, "updates", f"Checked GitHub for {agent['name']} only.")
-    return {
-        "ok": True, "bot": selected,
-        "source": {"repository": "ahmedxrob/ai-project", "branch": "main", "directory": "xrob-community"},
-        "checked_at": utc_now(),
-    }
+    selected = next((item for item in result["bots"] if item["kind"] == agent["kind"]), None)
+    result["selected_bot"] = selected
+    db.add_event(agent_id, "updates", "Checked the GitHub repository for app and bot changes.")
+    return result
 
 
 @app.post("/api/agents/{agent_id}/update")
@@ -1818,8 +2179,10 @@ async def read_settings(_: str = Depends(require_admin)):
     return {
         "telegram_group_id": db.get_setting("telegram_group_id", settings.telegram_group_id),
         "timezone": db.get_setting("timezone", settings.timezone),
+        "owner_user_id": db.get_setting("owner_user_id", ""),
+        "owner_display_name": db.get_setting("owner_display_name", "The King"),
         "football_provider_configured": True,
-        "football_provider": "Open-Matchday daily football datasets",
+        "football_provider": "Open-Matchday fixtures with a cached public 2026 club-crest index",
     }
 
 
@@ -1833,8 +2196,14 @@ async def write_settings(payload: SettingsUpdate, _: str = Depends(require_admin
     except (ZoneInfoNotFoundError, ValueError) as exc:
         raise HTTPException(400, "Unknown timezone. Use an IANA timezone such as Africa/Casablanca.") from exc
     previous_timezone = db.get_setting("timezone", settings.timezone)
+    owner_user_id = payload.owner_user_id.strip()
+    if owner_user_id and (not owner_user_id.isdigit() or int(owner_user_id) <= 0):
+        raise HTTPException(400, "Telegram user ID must be a positive number. Get it with /whoami in your group.")
+    owner_display_name = payload.owner_display_name.strip() or "The King"
     db.set_setting("telegram_group_id", payload.telegram_group_id.strip())
     db.set_setting("timezone", timezone_name)
+    db.set_setting("owner_user_id", owner_user_id)
+    db.set_setting("owner_display_name", owner_display_name[:48])
     # Keep agents on the global timezone unless an individual agent already has a custom override.
     for agent in db.list_agents():
         config = dict(agent["config"])
