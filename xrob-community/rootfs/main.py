@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field
 sys.modules.setdefault("main", sys.modules[__name__])
 
 # --- Configuration and secret storage ---
+APP_VERSION = "0.3.4"
 @dataclass(frozen=True)
 class Settings:
     admin_username: str = os.getenv("ADMIN_USERNAME", "admin")
@@ -407,25 +408,6 @@ class TelegramHub:
         except httpx.HTTPError as exc:
             # Never persist raw request URLs: they contain the bot token.
             raise RuntimeError(f"Telegram network request failed ({type(exc).__name__}).") from None
-
-    async def send_photo(self, agent_id: str, chat_id: str | int, photo_path: Path, caption: str) -> None:
-        agent = db.get_agent(agent_id)
-        if not agent or not agent["token_enc"]:
-            raise RuntimeError("This agent has no Telegram bot token configured.")
-        if not photo_path.is_file():
-            raise RuntimeError("The bundled test image is missing from the app installation.")
-        token = decrypt_secret(agent["token_enc"])
-        try:
-            photo = photo_path.read_bytes()
-            async with httpx.AsyncClient(timeout=25) as client:
-                response = await client.post(
-                    f"https://api.telegram.org/bot{token}/sendPhoto",
-                    data={"chat_id": str(chat_id), "caption": caption[:1024]},
-                    files={"photo": (photo_path.name, photo, "image/png")},
-                )
-                self._telegram_payload(response, token)
-        except httpx.HTTPError as exc:
-            raise RuntimeError(f"Telegram photo upload failed ({type(exc).__name__}).") from None
 
     async def _poll_agent(self, agent_id: str, token: str, agent_name: str) -> None:
         offset = (db.get_agent(agent_id) or {}).get("poll_offset", 0)
@@ -887,7 +869,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="XROB Community",
-    version="0.3.2",
+    version=APP_VERSION,
     docs_url=None,
     redoc_url=None,
     openapi_url=None,
@@ -958,7 +940,7 @@ def _validate_config(kind: str, incoming: dict[str, Any], existing: dict[str, An
 
 @app.get("/healthz")
 async def healthz():
-    return {"ok": True, "service": "xrob-community", "version": "0.3.2"}
+    return {"ok": True, "service": "xrob-community", "version": APP_VERSION}
 
 
 @app.get("/")
@@ -1074,25 +1056,90 @@ async def stop_agent_route(agent_id: str, _: str = Depends(require_admin)):
     return _safe_agent(db.get_agent(agent_id))
 
 
-@app.post("/api/agents/{agent_id}/test-image")
-async def test_agent_image(agent_id: str, _: str = Depends(require_admin)):
+@app.post("/api/agents/{agent_id}/capability-test")
+async def test_agent_capabilities(agent_id: str, _: str = Depends(require_admin)):
+    """Exercise the agent's real feature and publish its result as plain text."""
     agent = db.get_agent(agent_id)
     if not agent:
         raise HTTPException(404, "Agent not found")
-    if not agent["token_enc"]:
-        raise HTTPException(409, "Connect this agent's Telegram bot token before sending a test image.")
+    if not agent.get("token_enc"):
+        raise HTTPException(409, "Connect this agent's Telegram bot token before running a capability test.")
     group_id = resolve_group_chat_id(agent["config"])
     if not group_id:
-        raise HTTPException(409, "Set the Telegram group chat ID in Settings first. The bot must also be a member of that group.")
-    caption = f"✅ {agent['name']} · XROB Community test\nThis bot successfully sent a photo to this Telegram group."
+        raise HTTPException(409, "Set the Telegram group chat ID in Settings before running a capability test.")
+
+    stage = "Telegram bot authentication"
     try:
-        await hub.send_photo(agent_id, group_id, BASE_DIR / "www" / "test-card.png", caption)
+        token = decrypt_secret(agent["token_enc"])
+        identity = await hub.validate_token(token)
+        username = str(identity.get("username") or agent.get("telegram_username") or "connected bot")
+
+        stage = "core feature"
+        report = await create_agent(agent["kind"], agent["config"]).report()
+        report = str(report or "").strip()
+        if not report:
+            raise AgentError("The agent returned an empty result.")
+
+        feature_labels = {
+            "weather": "Live weather conditions, rain probability, wind and two-day forecast (Open-Meteo)",
+            "football": "Today's football fixtures and favourite-team/league picks (OpenFootball)",
+            "community": "Specialist directory and bot connection overview",
+        }
+        feature = feature_labels.get(agent["kind"], "Agent report generation")
+
+        task = hub.tasks.get(agent_id)
+        poll_error = hub.poll_errors.get(agent_id, "")
+        if poll_error:
+            polling_status = "fail"
+            polling_detail = poll_error
+        elif agent.get("enabled") and task is not None and not task.done():
+            polling_status = "pass"
+            polling_detail = "Telegram command listener is running."
+        else:
+            polling_status = "warning"
+            polling_detail = "The report can be generated and sent, but command listening is not running. Press Start bot to receive Telegram commands."
+
+        report_limit = 3000
+        preview = report if len(report) <= report_limit else report[:report_limit].rstrip() + "\n… report shortened for Telegram."
+        message = (
+            f"🧪 CAPABILITY TEST · {agent['name']}\n"
+            f"✅ Telegram identity: @{username}\n"
+            f"✅ Core feature: {feature}\n"
+            f"{'✅' if polling_status == 'pass' else '⚠️'} Command listener: "
+            f"{'running' if polling_status == 'pass' else 'not confirmed'}\n\n"
+            f"LIVE FEATURE OUTPUT\n{preview}"
+        )
+
+        stage = "Telegram group delivery"
+        await hub.send_message(agent_id, group_id, message)
     except Exception as exc:
-        safe_error = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
-        db.add_event(agent_id, "telegram", f"Test image to chat {group_id} could not be sent: {safe_error}", "error")
-        raise HTTPException(502, f"Test image to chat {group_id} failed: {safe_error}") from None
-    db.add_event(agent_id, "telegram", f"Test image sent successfully to group {group_id}.")
-    return {"ok": True, "sent": True, "chat_id": group_id}
+        safe_error = str(exc) if isinstance(exc, (RuntimeError, ValueError, AgentError)) else type(exc).__name__
+        db.add_event(agent_id, "agent", f"Capability test failed during {stage}: {safe_error}", "error")
+        raise HTTPException(502, f"Capability test failed during {stage}: {safe_error}") from None
+
+    checks = [
+        {"name": "Telegram bot authentication", "status": "pass", "detail": f"Telegram verified @{username} with getMe."},
+        {"name": "Core feature", "status": "pass", "detail": feature},
+        {"name": "Telegram group delivery", "status": "pass", "detail": f"A plain-text capability report was sent to chat {group_id}."},
+        {"name": "Command listener", "status": polling_status, "detail": polling_detail},
+    ]
+    event_level = "warning" if polling_status != "pass" else "info"
+    db.add_event(
+        agent_id,
+        "agent",
+        f"Capability test completed: Telegram authentication, {agent['kind']} feature and group delivery passed; command listener {polling_status}.",
+        event_level,
+    )
+    return {
+        "ok": True,
+        "agent_id": agent_id,
+        "agent_name": agent["name"],
+        "telegram_username": username,
+        "chat_id": group_id,
+        "checks": checks,
+        "report": report,
+        "posted": True,
+    }
 
 
 @app.post("/api/agents/{agent_id}/token")
