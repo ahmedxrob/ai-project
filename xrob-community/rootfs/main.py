@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field
 sys.modules.setdefault("main", sys.modules[__name__])
 
 # --- Configuration and secret storage ---
-APP_VERSION = "0.3.4"
+APP_VERSION = "0.3.5"
 @dataclass(frozen=True)
 class Settings:
     admin_username: str = os.getenv("ADMIN_USERNAME", "admin")
@@ -317,18 +317,29 @@ class TelegramHub:
 
     async def sync(self) -> None:
         desired: dict[str, tuple[str, dict[str, Any]]] = {}
+        blocked: set[str] = set()
         for agent in db.list_agents():
             if not agent["enabled"] or not agent["token_enc"]:
                 continue
             try:
                 get_agent_class(agent["kind"])
             except ValueError:
-                db.add_event(agent["id"], "telegram", f"Agent plugin '{agent['kind']}' is unavailable; bot polling is paused.", "warning")
+                blocked.add(agent["id"])
+                message = f"Agent plugin '{agent['kind']}' is unavailable; bot polling is paused."
+                changed = self.poll_errors.get(agent["id"]) != message
+                self.poll_errors[agent["id"]] = message
+                if changed:
+                    db.add_event(agent["id"], "telegram", message, "warning")
                 continue
             try:
                 token = decrypt_secret(agent["token_enc"])
             except Exception as exc:
-                db.add_event(agent["id"], "telegram", f"Bot token could not be decrypted: {exc}", "error")
+                blocked.add(agent["id"])
+                message = f"Bot token could not be decrypted ({type(exc).__name__}); reconnect this bot token."
+                changed = self.poll_errors.get(agent["id"]) != message
+                self.poll_errors[agent["id"]] = message
+                if changed:
+                    db.add_event(agent["id"], "telegram", message, "error")
                 continue
             desired[agent["id"]] = (token, agent)
 
@@ -340,7 +351,8 @@ class TelegramHub:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             self.token_fingerprints.pop(agent_id, None)
-            self.poll_errors.pop(agent_id, None)
+            if agent_id not in blocked:
+                self.poll_errors.pop(agent_id, None)
 
         for agent_id, (token, agent) in desired.items():
             task = self.tasks.get(agent_id)
@@ -364,6 +376,10 @@ class TelegramHub:
             raise RuntimeError(f"Telegram returned an invalid response (HTTP {response.status_code}).")
         if not response.is_success or not payload.get("ok"):
             code = payload.get("error_code") or response.status_code
+            try:
+                numeric_code = int(code)
+            except (TypeError, ValueError):
+                numeric_code = response.status_code
             description = str(payload.get("description") or "Request rejected")
             if token:
                 description = description.replace(token, "[hidden token]")
@@ -375,7 +391,7 @@ class TelegramHub:
                 description += " Add the bot to the group and allow it to send messages and photos."
             elif "webhook" in lowered and "getupdates" in lowered:
                 description += " Telegram polling cannot run while a webhook is active; restart the bot in XROB Community after clearing the webhook."
-            elif int(code or 0) == 409 and "getupdates" in lowered:
+            elif numeric_code == 409 and "getupdates" in lowered:
                 description += " This token is being polled by another app or another XROB Community instance; use it in only one place."
             raise RuntimeError(f"Telegram API error {code}: {description}")
         return payload
@@ -433,31 +449,42 @@ class TelegramHub:
                             json={"offset": offset, "timeout": 30, "allowed_updates": ["message"]},
                         )
                         payload = self._telegram_payload(response, token)
-                        self.poll_errors.pop(agent_id, None)
+                        updates = payload.get("result", [])
+                        if not isinstance(updates, list):
+                            raise RuntimeError("Telegram returned an invalid updates list; polling will retry.")
+                        recovered_error = self.poll_errors.pop(agent_id, None)
+                        if recovered_error:
+                            db.add_event(agent_id, "telegram", "Telegram polling has recovered; the bot is receiving updates again.", "info")
                         self.last_poll_success[agent_id] = utc_now()
-                        for update in payload.get("result", []):
-                            update_id = int(update.get("update_id", 0))
-                            offset = max(offset, update_id + 1)
-                            db.update_offset(agent_id, offset)
+                        for update in updates:
+                            if not isinstance(update, dict):
+                                db.add_event(agent_id, "telegram", "Ignored a malformed Telegram update.", "warning")
+                                continue
                             try:
+                                update_id = int(update.get("update_id", 0))
+                                offset = max(offset, update_id + 1)
+                                db.update_offset(agent_id, offset)
                                 await self._handle_update(agent_id, token, update)
                             except asyncio.CancelledError:
                                 raise
                             except Exception as exc:
                                 log.exception("Error handling Telegram update for %s", agent_id)
-                                db.add_event(agent_id, "telegram", f"Update handler error: {exc}", "error")
+                                db.add_event(agent_id, "telegram", f"Update handler failed ({type(exc).__name__}): {str(exc)[:300]}", "error")
                     except asyncio.CancelledError:
                         raise
                     except (httpx.HTTPError, ValueError, RuntimeError) as exc:
                         # Never include httpx's exception text here: its request URL contains the bot token.
                         safe_error = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
-                        self.poll_errors[agent_id] = safe_error[:400]
-                        db.add_event(agent_id, "telegram", f"Polling error: {safe_error}; retrying.", "warning")
+                        normalized_error = safe_error[:400]
+                        previous_error = self.poll_errors.get(agent_id)
+                        self.poll_errors[agent_id] = normalized_error
+                        if previous_error != normalized_error:
+                            db.add_event(agent_id, "telegram", f"Polling error: {normalized_error}; retrying.", "warning")
                         await asyncio.sleep(12 if "409" in safe_error else 5)
         except asyncio.CancelledError:
             raise
         finally:
-            db.add_event(agent_id, "telegram", f"Polling stopped for {agent_name}.", "warning")
+            db.add_event(agent_id, "telegram", f"Telegram polling session closed for {agent_name}.", "info")
 
 
     async def _set_command_menu(self, client: httpx.AsyncClient, token: str, agent_id: str) -> None:
@@ -514,9 +541,13 @@ class TelegramHub:
 
         try:
             response = await self._dispatch(agent, command, argument, chat_id)
+        except AgentError as exc:
+            db.add_event(agent_id, "telegram", f"Command {command} could not complete: {exc}", "warning")
+            response = f"⚠️ {exc}"
         except Exception as exc:
-            db.add_event(agent_id, "telegram", f"Command {command} failed: {exc}", "error")
-            response = f"I could not complete that request: {exc}"
+            log.exception("Telegram command %s failed for %s", command, agent_id)
+            db.add_event(agent_id, "telegram", f"Command {command} failed ({type(exc).__name__}): {str(exc)[:300]}", "error")
+            response = "⚠️ I couldn't complete that request because something went wrong. Please try again in a moment."
         if response:
             try:
                 await self.send_message(agent_id, chat_id, response, int(message_id) if message_id else None)
@@ -572,6 +603,7 @@ class DailyScheduler:
         self.task: asyncio.Task | None = None
         self.running = False
         self._warned_missing_group: set[tuple[str, str]] = set()
+        self._warned_settings: set[tuple[str, str]] = set()
         self._retry_after: dict[str, float] = {}
 
     async def start(self) -> None:
@@ -605,26 +637,39 @@ class DailyScheduler:
             try:
                 agent_class = get_agent_class(agent["kind"])
             except ValueError:
-                db.add_event(agent["id"], "scheduler", f"Agent plugin '{agent['kind']}' is unavailable; schedule skipped.", "warning")
+                warning_key = (agent["id"], f"plugin:{agent['kind']}")
+                if warning_key not in self._warned_settings:
+                    db.add_event(agent["id"], "scheduler", f"Agent plugin '{agent['kind']}' is unavailable; schedule skipped.", "warning")
+                    self._warned_settings.add(warning_key)
                 continue
             if not agent_class.scheduled:
                 continue
             if not agent["token_enc"]:
                 continue
             config = agent["config"]
+            # Weather Pro exposes this switch so users can keep live /weather
+            # commands while disabling the automatic daily group message.
+            if config.get("send_daily_summary", True) is False:
+                continue
             timezone = str(config.get("timezone", db.get_setting("timezone", "Africa/Casablanca")))
             try:
                 now = datetime.now(ZoneInfo(timezone))
             except Exception:
                 now = datetime.now(ZoneInfo("Africa/Casablanca"))
-                db.add_event(agent["id"], "scheduler", f"Invalid timezone {timezone}; using Africa/Casablanca.", "warning")
+                warning_key = (agent["id"], f"timezone:{timezone}")
+                if warning_key not in self._warned_settings:
+                    db.add_event(agent["id"], "scheduler", f"Invalid timezone {timezone}; using Africa/Casablanca.", "warning")
+                    self._warned_settings.add(warning_key)
             schedule_time = str(config.get("daily_time", "07:00"))
             try:
                 hour, minute = (int(x) for x in schedule_time.split(":", 1))
                 if not (0 <= hour <= 23 and 0 <= minute <= 59):
                     raise ValueError
             except ValueError:
-                db.add_event(agent["id"], "scheduler", f"Invalid daily time: {schedule_time}", "error")
+                warning_key = (agent["id"], f"daily_time:{schedule_time}")
+                if warning_key not in self._warned_settings:
+                    db.add_event(agent["id"], "scheduler", f"Invalid daily time: {schedule_time}", "error")
+                    self._warned_settings.add(warning_key)
                 continue
             if (now.hour, now.minute) < (hour, minute):
                 continue
@@ -650,7 +695,8 @@ class DailyScheduler:
                 db.add_event(agent["id"], "scheduler", f"Daily {agent['name']} report posted to Telegram.")
             except Exception as exc:
                 self._retry_after[agent["id"]] = asyncio.get_running_loop().time() + 300
-                db.add_event(agent["id"], "scheduler", f"Daily run failed: {exc}. It will retry automatically in about 5 minutes.", "error")
+                detail = str(exc) if isinstance(exc, AgentError) else type(exc).__name__
+                db.add_event(agent["id"], "scheduler", f"Daily report could not be completed ({detail}). It will retry in about 5 minutes.", "error")
                 log.exception("Scheduled run failed for %s", agent["id"])
 
 # --- Independent specialist plugin registry ---
@@ -694,11 +740,26 @@ class BaseAgent:
         for key, value in incoming.items():
             if key not in cls.config_fields:
                 continue
-            if key in {"favorite_teams", "favorite_leagues"}:
+            if key == "timezone":
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError("timezone must be an IANA timezone such as Africa/Casablanca")
+                from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+                try:
+                    ZoneInfo(value.strip())
+                except (ZoneInfoNotFoundError, ValueError):
+                    raise ValueError("Unknown timezone. Use an IANA timezone such as Africa/Casablanca.") from None
+                result[key] = value.strip()
+            elif key == "city":
+                if not isinstance(value, str) or not value.strip() or len(value.strip()) > 100:
+                    raise ValueError("city must be a non-empty name of up to 100 characters")
+                result[key] = value.strip()
+            elif key in {"favorite_teams", "favorite_leagues"}:
                 if not isinstance(value, list) or len(value) > 40 or any(not isinstance(x, str) or len(x) > 80 for x in value):
                     raise ValueError(f"{key} must be a list of up to 40 short text values")
                 result[key] = [x.strip() for x in value if x.strip()]
             elif key in {"latitude", "longitude"}:
+                if isinstance(value, bool):
+                    raise ValueError(f"{key} must be a number")
                 try:
                     number = float(value)
                 except (TypeError, ValueError):
@@ -713,6 +774,12 @@ class BaseAgent:
                     raise ValueError("daily_time must use HH:MM (24-hour) format")
                 result[key] = value
             elif key in {"rain_alert_percent", "max_recommendations"}:
+                if isinstance(value, bool):
+                    raise ValueError(f"{key} must be an integer")
+                if isinstance(value, float) and not value.is_integer():
+                    raise ValueError(f"{key} must be an integer")
+                if isinstance(value, str) and not value.strip().lstrip("+-").isdigit():
+                    raise ValueError(f"{key} must be an integer")
                 try:
                     number = int(value)
                 except (TypeError, ValueError):
@@ -731,12 +798,6 @@ class BaseAgent:
             elif isinstance(value, str):
                 if len(value) > 100:
                     raise ValueError(f"{key} must be short text")
-                if key == "timezone":
-                    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-                    try:
-                        ZoneInfo(value.strip())
-                    except (ZoneInfoNotFoundError, ValueError):
-                        raise ValueError("Unknown timezone. Use an IANA timezone such as Africa/Casablanca.") from None
                 result[key] = value.strip()
             else:
                 result[key] = value
@@ -963,6 +1024,7 @@ async def agent_types(_: str = Depends(require_admin)):
             "icon": cls.icon,
             "scheduled": cls.scheduled,
             "protected": cls.protected,
+            "default_id": cls.default_id,
             "settings_fields": cls.settings_fields,
         }
         for kind, cls in available_agent_types().items()
@@ -1003,13 +1065,16 @@ async def create_agent_route(payload: AgentCreate, _: str = Depends(require_admi
         agent_class = get_agent_class(payload.kind)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+    name = payload.name.strip()
+    if len(name) < 2:
+        raise HTTPException(400, "Agent name must contain at least two non-space characters.")
     agent_id = f"{payload.kind}-{uuid.uuid4().hex[:8]}"
     config = _default_config(payload.kind)
     try:
-        db.add_agent(agent_id, payload.name.strip(), payload.kind, config)
+        db.add_agent(agent_id, name, payload.kind, config)
     except Exception as exc:
         raise HTTPException(409, f"Could not create agent: {exc}") from exc
-    db.add_event(agent_id, "agent", f"Created {payload.name} from {payload.kind} template.")
+    db.add_event(agent_id, "agent", f"Created {name} from {payload.kind} template.")
     return _safe_agent(db.get_agent(agent_id))
 
 
@@ -1022,7 +1087,10 @@ async def update_agent_route(agent_id: str, payload: AgentUpdate, _: str = Depen
     if payload.enabled is not None:
         fields["enabled"] = int(payload.enabled)
     if payload.name is not None:
-        fields["name"] = payload.name.strip()
+        name = payload.name.strip()
+        if len(name) < 2:
+            raise HTTPException(400, "Agent name must contain at least two non-space characters.")
+        fields["name"] = name
     if payload.config is not None:
         config = _validate_config(agent["kind"], payload.config, agent["config"])
         fields["config_json"] = __import__("json").dumps(config)
@@ -1052,7 +1120,7 @@ async def stop_agent_route(agent_id: str, _: str = Depends(require_admin)):
         raise HTTPException(404, "Agent not found")
     db.update_agent(agent_id, enabled=0)
     await hub.sync()
-    db.add_event(agent_id, "agent", "Bot stopped; Telegram polling is disabled.", "warning")
+    db.add_event(agent_id, "agent", "Bot stopped; Telegram polling is disabled.")
     return _safe_agent(db.get_agent(agent_id))
 
 
@@ -1180,13 +1248,14 @@ async def remove_agent(agent_id: str, _: str = Depends(require_admin)):
         raise HTTPException(404, "Agent not found")
     try:
         protected = get_agent_class(agent["kind"]).protected
+        protected = protected and agent["id"] == get_agent_class(agent["kind"]).default_id
     except ValueError:
         protected = False  # Allow removal of records whose plugin folder was intentionally removed.
     if protected:
         raise HTTPException(400, "This core agent is protected. Disable it instead of deleting it.")
     deleted = db.delete_agent(agent_id)
     await hub.sync()
-    db.add_event(None, "agent", f"Removed agent {agent['name']}.", "warning")
+    db.add_event(None, "agent", f"Removed agent {agent['name']}.")
     return {"ok": deleted}
 
 
@@ -1202,8 +1271,9 @@ async def run_agent_now(agent_id: str, _: str = Depends(require_admin)):
     try:
         report = await create_agent(agent["kind"], agent["config"]).report()
     except Exception as exc:
-        db.add_event(agent_id, "agent", f"Manual run failed: {exc}", "error")
-        raise HTTPException(502, str(exc)) from exc
+        detail = str(exc) if isinstance(exc, AgentError) else f"Unexpected error ({type(exc).__name__})"
+        db.add_event(agent_id, "agent", f"Manual report could not be generated: {detail}", "error")
+        raise HTTPException(502, detail) from None
     group_id = resolve_group_chat_id(agent["config"])
     posted = False
     not_posted_reason = ""
