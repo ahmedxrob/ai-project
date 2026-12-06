@@ -1,6 +1,6 @@
 name: XROB Community
-description: "Telegram specialist community with automatic GitHub discovery, per-bot updates and app update detection."
-version: 0.4.6
+description: "Telegram specialist community with independent bot updates and validated plugin discovery."
+version: 0.4.7
 slug: xrob_community
 init: false
 startup: services
