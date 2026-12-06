@@ -274,7 +274,6 @@ main{max-width:none;width:calc(100% - 238px);padding:28px clamp(18px,2.2vw,42px)
 .meals-shopping-panel .shopping-add-form{padding:12px 0 16px;border-bottom:1px solid #304237}.meals-shopping-panel .shopping-add-form input{background:#101711;border-color:#3b5041}.meals-shopping-panel .shopping-row{padding:12px 8px;border-bottom:1px solid #2c3e33}.meals-shopping-panel .shopping-row:hover{background:#1b2920;border-radius:9px}.meals-shopping-panel .shopping-progress-track{height:8px;border-radius:99px;overflow:hidden;background:#293a2e}.meals-shopping-panel .shopping-progress-track span{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,#45b879,#a3df86)}
 .cal-event.cook{background:#463a24;color:#f6dfa9}
 .cal-event.document{background:#3c3548;color:#e0d2f7}
-.cal-event.rating{background:#3c3150;color:#eadcff;border-color:#614a83}
 @media(max-width:700px){.meal-stock-control{flex-wrap:wrap}.meal-stock-control input{flex:0 0 76px}.meals-shopping-panel{padding:15px}}
 
 /* XROB 0.4.4 — unified responsive design for desktop, tablet and phone */
@@ -1384,7 +1383,7 @@ h1,h2,h3{letter-spacing:-.025em}
 @media(max-width:700px){.mikasa-quick-prompts{grid-template-columns:repeat(2,minmax(0,1fr))}.mikasa-knowledge-form{grid-template-columns:minmax(0,1fr)}.mikasa-knowledge-card{grid-template-columns:minmax(0,1fr)}.mikasa-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.mikasa-tab{min-width:0;padding:10px 5px;font-size:11px}}
 
 /* Mikasa English command guide */
-.mikasa-command-groups{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:12px 0 16px}
+.mikasa-command-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:12px 0 16px}
 .mikasa-command-group{display:flex;flex-direction:column;gap:7px;padding:12px;border:1px solid var(--line);border-radius:13px;background:var(--surface-soft,rgba(120,140,130,.06))}
 .mikasa-command-group>b{font-size:.76rem;letter-spacing:.04em;color:var(--muted);margin-bottom:2px}
 .mikasa-command-group button{border:0;background:transparent;color:var(--text);text-align:left;padding:5px 0;font:inherit;cursor:pointer;border-bottom:1px solid var(--line)}
@@ -1561,7 +1560,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .mikasa-chat-panel>.panel-head{padding:19px 21px;margin:0;border-bottom:1px solid #2e3949;background:linear-gradient(100deg,#321820,#20202d)}
 .mikasa-chat-panel>.panel-head h3{font-size:17px}
 .mikasa-chat-panel>.panel-head .muted{font-size:11px}
-.mikasa-command-groups{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;padding:15px 18px 4px}
+.mikasa-command-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;padding:15px 18px 4px}
 .mikasa-command-group{display:flex;flex-wrap:wrap;align-content:start;gap:7px;padding:11px;border:1px solid #303c4b;border-radius:12px;background:#141e2a}
 .mikasa-command-group>b{width:100%;font-size:9px;letter-spacing:1px;color:#e98b98}
 .mikasa-command-group button{border:1px solid #3b4657;background:#1c2938;color:#dbe4ef;border-radius:8px;padding:7px 9px;font-size:11px;cursor:pointer}
@@ -1800,13 +1799,26 @@ input,select,textarea{accent-color:var(--accent,#70a5ff)}
   *,*::before,*::after{transition-duration:.01ms!important;animation-duration:.01ms!important;animation-iteration-count:1!important}
 }
 
-/* 1.5.25 — Daily rating beta */
-.daily-rating-page{max-width:1180px;margin:0 auto}.daily-rating-heading{align-items:center}.daily-rating-heading .eyebrow{margin-bottom:6px}.daily-rating-date-panel{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:13px 17px}.daily-rating-date-controls{display:flex;align-items:center;gap:9px;flex-wrap:wrap}.daily-rating-date-controls label{font-size:12px;color:var(--muted)}.daily-rating-date-controls input{background:#0e1726;color:var(--text);border:1px solid #30425c;border-radius:8px;padding:8px 9px;font:inherit;font-size:12px}.daily-rating-score-panel{background:linear-gradient(125deg,#182a20,#121b17 70%);border-color:#295139}.daily-rating-score-main{display:flex;align-items:center;justify-content:space-between;gap:18px}.daily-rating-score-value{font-size:50px;font-weight:800;letter-spacing:-2px;line-height:1.15;color:#a6f0c0}.daily-rating-score-value small{font-size:18px;color:#8eaa97;letter-spacing:0}.daily-rating-heart{font-size:55px;color:#9ae4b2;opacity:.75}.daily-rating-category-scores{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;margin-top:19px}.daily-rating-category-score-pill{background:#0e1713;border:1px solid #2c4b35;border-radius:10px;padding:10px 12px;display:flex;justify-content:space-between;gap:8px;font-size:12px}.daily-rating-category-score-pill span{color:#9eb4a4}.daily-rating-category-score-pill b{color:#b8f3ca;font-variant-numeric:tabular-nums}.daily-rating-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.daily-rating-category{padding:18px}.daily-rating-card-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:15px}.daily-rating-card-head>div{display:flex;align-items:center;gap:11px;min-width:0}.daily-rating-icon{width:36px;height:36px;border-radius:11px;background:#1e3325;color:#a5e6b8;display:grid;place-items:center;font-size:20px;flex:none}.daily-rating-card-head h3{font-size:15px}.daily-rating-card-head p{font-size:11px}.rating-category-score{font-size:12px;font-weight:750;color:#ace9bc;white-space:nowrap;font-variant-numeric:tabular-nums}.rating-question{display:grid;grid-template-columns:minmax(0,1fr) minmax(115px,auto);gap:12px;align-items:center;padding:13px 0;border-top:1px solid #26342b}.rating-question>div b,.rating-check-row b,.rating-auto-meal b{display:block;font-size:13px;color:var(--text)}.rating-question small,.rating-check-row small,.rating-auto-meal small{display:block;font-size:11px;color:var(--muted);margin-top:3px}.rating-select-label{display:grid;gap:4px;font-size:10px;color:var(--muted);min-width:118px}.rating-select-label select,.rating-category-intensity-grid input,.rating-criteria-setting input[type=text],.rating-criteria-setting input[type=number],.rating-reminder-settings input[type=time]{width:100%;min-width:0;background:#0e1713;color:var(--text);border:1px solid #344638;border-radius:8px;padding:8px 9px;font:inherit;font-size:12px}.rating-inline-check{grid-column:1/-1;display:flex;align-items:center;gap:8px;color:#b9d9c1;font-size:11px}.rating-inline-check input,.rating-check-row input,.rating-setting-switch input,.rating-criteria-setting input[type=checkbox]{accent-color:#68c98b;width:16px;height:16px;flex:none}.rating-exemption-note{grid-column:1/-1;color:#a5e6b8;background:#172b1e;border-radius:8px;padding:8px 10px;font-size:11px;margin:0}.rating-check-row{display:flex;align-items:center;gap:10px;border-top:1px solid #26342b;padding:13px 0;cursor:pointer}.rating-check-row>span:nth-child(2){flex:1;min-width:0}.rating-bonus-label{font-size:10px;color:#8fe4ac;background:#173323;border:1px solid #285d3a;border-radius:20px;padding:4px 8px;white-space:nowrap}.rating-auto-block{border-top:1px solid #26342b;margin-top:3px;padding-top:13px}.rating-auto-heading{display:grid;gap:3px;margin-bottom:8px}.rating-auto-heading b{font-size:12px}.rating-auto-heading small{color:var(--muted);font-size:10px}.rating-auto-list{display:grid;gap:7px}.rating-auto-row,.rating-auto-meal{display:flex;align-items:center;gap:9px;background:#101a14;border:1px solid #263b2b;padding:9px 10px;border-radius:9px}.rating-auto-row>div,.rating-auto-meal>div{flex:1;min-width:0}.rating-auto-row b{display:block;font-size:12px}.rating-auto-row small{display:block;color:var(--muted);font-size:10px}.rating-auto-row .tag{font-size:9px}.rating-auto-dot{width:8px;height:8px;border-radius:50%;background:#798a7d;flex:none}.rating-auto-dot.good{background:var(--green);box-shadow:0 0 0 3px #56d6a01c}.rating-auto-dot.bad{background:var(--red)}.rating-auto-meal{margin-bottom:3px}.daily-rating-actions{display:flex;align-items:center;gap:13px;flex-wrap:wrap;margin:2px 0 17px}.daily-rating-actions .primary{min-width:180px}.daily-rating-history{display:grid;gap:7px}.daily-rating-history-row{display:flex;align-items:center;gap:10px;border-top:1px solid #28352c;padding:10px 2px}.daily-rating-history-row:first-child{border-top:0}.daily-rating-history-row>div{flex:1;min-width:0}.daily-rating-history-row b{display:block;font-size:12px}.daily-rating-history-row small{display:block;color:var(--muted);font-size:10px}.daily-rating-history-row strong{color:#a5e6b8;font-size:15px;font-variant-numeric:tabular-nums}.daily-rating-history-row button{font-size:10px}.rating-reminder-settings{display:grid;grid-template-columns:minmax(0,1fr) minmax(120px,180px);gap:10px;align-items:center;background:#101a14;border:1px solid #293c2e;border-radius:10px;padding:13px}.rating-reminder-settings>small{grid-column:1/-1;color:var(--muted);font-size:10px}.rating-setting-switch{display:flex;align-items:center;gap:9px;font-size:12px}.rating-category-intensities,.rating-criteria-settings{margin-top:18px}.rating-category-intensities h4,.rating-criteria-settings h4{margin:0;font-size:13px}.rating-category-intensity-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:9px}.rating-category-intensity-grid label{display:grid;gap:5px;color:#c5d4c8;font-size:11px}.rating-category-intensity-grid small{color:var(--muted);font-size:9px}.rating-criteria-settings>div{display:grid;gap:7px;margin-top:9px}.rating-criteria-setting{display:grid;grid-template-columns:24px minmax(120px,1fr) minmax(78px,100px);gap:8px;align-items:center;padding:8px 0;border-top:1px solid #26342b}.rating-criteria-setting input[type=text]{grid-column:2}.rating-criteria-setting input[type=number]{grid-column:3}.rating-criteria-setting .rating-criteria-name{grid-column:2/-1;color:var(--muted);font-size:9px;margin-top:-5px}.daily-rating-settings-actions{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:18px}.daily-rating-footnote{color:var(--muted);font-size:11px;line-height:1.65;margin:0 0 30px}.daily-rating-settings-panel .panel-head{margin-bottom:5px}
-@media(max-width:760px){.daily-rating-grid{grid-template-columns:1fr}.daily-rating-category-scores{grid-template-columns:1fr}.daily-rating-date-panel{align-items:flex-start;flex-direction:column}.daily-rating-date-controls{width:100%}.daily-rating-date-controls input{flex:1;min-width:120px}.rating-category-intensity-grid{grid-template-columns:1fr 1fr}.daily-rating-heading{align-items:flex-start}}
-@media(max-width:420px){.daily-rating-card-head{align-items:flex-start}.rating-question{grid-template-columns:minmax(0,1fr) minmax(110px,124px);gap:8px}.rating-reminder-settings{grid-template-columns:1fr 115px}.rating-category-intensity-grid{grid-template-columns:1fr}.rating-criteria-setting{grid-template-columns:20px minmax(90px,1fr) 70px;gap:6px}.daily-rating-score-value{font-size:43px}}
+
+.mikasa-drawer{margin:12px 14px 0;border:1px solid #303c4b;border-radius:12px;background:#111a25;overflow:hidden}
+.mikasa-drawer>summary{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 15px;color:#e7edf5;font-size:13px;font-weight:750;cursor:pointer;list-style:none}
+.mikasa-drawer>summary::-webkit-details-marker{display:none}
+.mikasa-drawer>summary::after{content:'＋';color:#e98b98;font-size:17px;line-height:1}
+.mikasa-drawer[open]>summary::after{content:'−'}
+.mikasa-drawer>summary span{margin-left:auto;color:#91a0b2;font-size:11px;font-weight:500;text-align:right}
+.mikasa-drawer[open]>summary{border-bottom:1px solid #303c4b}
+.mikasa-quick-drawer .mikasa-command-groups{padding:12px;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));margin:0}
+.mikasa-quick-drawer .mikasa-command-group{padding:10px 11px}
+.mikasa-quick-drawer .mikasa-command-group button{font-size:11px;min-height:30px}
+.mikasa-context-panel{margin-top:10px}
+.mikasa-context-content{padding:10px 13px 13px}
+.mikasa-context-content>.panel-head{margin-bottom:10px}
+.mikasa-context-content>.panel-head p{margin:0;font-size:11px}
+.mikasa-studio-page .mikasa-chat-history{margin:13px 18px 0;min-height:290px;max-height:min(58vh,620px)}
+@media(max-width:700px){.mikasa-drawer{margin:10px 10px 0}.mikasa-drawer>summary{align-items:flex-start;flex-direction:column;gap:4px}.mikasa-drawer>summary span{margin:0;text-align:left}.mikasa-quick-drawer .mikasa-command-groups{grid-template-columns:1fr}.mikasa-studio-page .mikasa-chat-history{margin:10px 10px 0;min-height:240px;max-height:46vh}}
 
 </style></head>
-<body><a class="skip-link" href="#main-content">Skip to content</a><aside class="sidebar"><div class="brand"><img alt="XROB Assistant logo" class="logo-img" src="/static/xrob-logo.png"/><div><b>XROB</b><small>Personal Life Manager</small></div></div><nav aria-label="Main navigation" id="nav"><button aria-current="page" aria-label="Overview" class="active" data-page="overview" title="Overview"><span class="nav-icon">⌂</span><span class="nav-label">Overview</span></button><button aria-label="Planner" data-page="calendar" title="Planner"><span class="nav-icon">▦</span><span class="nav-label">Planner</span></button><button aria-label="Fitness" data-page="fitness" title="Fitness"><span class="nav-icon">♧</span><span class="nav-label">Fitness</span></button><button aria-label="Bills" data-page="bills" title="Bills"><span class="nav-icon">▤</span><span class="nav-label">Bills</span></button><button aria-label="Routines" data-page="care" title="Routines"><span class="nav-icon">♡</span><span class="nav-label">Routines</span></button><button aria-label="Daily Rating" data-page="daily-rating" title="Daily Rating"><span class="nav-icon">✦</span><span class="nav-label">Rating</span></button><button aria-label="Meals" data-page="meals" title="Meals"><span class="nav-icon">🍲</span><span class="nav-label">Meals</span></button><button aria-label="Settings" data-page="settings" title="Settings"><span class="nav-icon">⚙</span><span class="nav-label">Settings</span></button><button aria-label="Mikasa" data-page="mikasa" title="Chat with Mikasa"><span class="nav-icon">💗</span><span class="nav-label">Mikasa</span></button></nav><div class="sidefoot">LOCAL · SELF-HOSTED<br/><span id="api-status">Connecting…</span></div></aside>
+<body><a class="skip-link" href="#main-content">Skip to content</a><aside class="sidebar"><div class="brand"><img alt="XROB Assistant logo" class="logo-img" src="/static/xrob-logo.png"/><div><b>XROB</b><small>Personal Life Manager</small></div></div><nav aria-label="Main navigation" id="nav"><button aria-current="page" aria-label="Overview" class="active" data-page="overview" title="Overview"><span class="nav-icon">⌂</span><span class="nav-label">Overview</span></button><button aria-label="Planner" data-page="calendar" title="Planner"><span class="nav-icon">▦</span><span class="nav-label">Planner</span></button><button aria-label="Fitness" data-page="fitness" title="Fitness"><span class="nav-icon">♧</span><span class="nav-label">Fitness</span></button><button aria-label="Bills" data-page="bills" title="Bills"><span class="nav-icon">▤</span><span class="nav-label">Bills</span></button><button aria-label="Routines" data-page="care" title="Routines"><span class="nav-icon">♡</span><span class="nav-label">Routines</span></button><button aria-label="Meals" data-page="meals" title="Meals"><span class="nav-icon">🍲</span><span class="nav-label">Meals</span></button><button aria-label="Settings" data-page="settings" title="Settings"><span class="nav-icon">⚙</span><span class="nav-label">Settings</span></button><button aria-label="Mikasa" data-page="mikasa" title="Chat with Mikasa"><span class="nav-icon">💗</span><span class="nav-label">Mikasa</span></button></nav><div class="sidefoot">LOCAL · SELF-HOSTED<br/><span id="api-status">Connecting…</span></div></aside>
 <main id="main-content" tabindex="-1"><header><div><p class="eyebrow">PERSONAL CONTROL CENTER</p><h1 id="page-title">Good day.</h1><p class="muted" id="today-label"></p></div><div class="header-right"><button class="mikasa-header-shortcut" data-go="mikasa" type="button"><img data-mikasa-avatar alt="Mikasa"/> Chat with Mikasa <span>↗</span></button><span class="local-pill">● Local database</span></div></header>
 <section class="page active" id="overview"><div class="hero overview-hero"><div class="overview-hero-copy"><p class="eyebrow">TODAY AT A GLANCE</p><h2 id="overview-greeting">A clear plan for today.</h2><p id="overview-subtitle">Your priorities, schedule and progress in one place.</p></div></div><div class="stats overview-stats" id="stats"></div><div class="overview-layout"><div class="overview-column overview-primary-column"><article class="panel today-agenda-panel"><div class="panel-head"><div><h3>Today's agenda</h3><p class="muted">What needs attention and what is already handled.</p></div><button class="text-btn" data-go="calendar">Planner ↗</button></div><div class="today-agenda" id="today-agenda"></div></article><article class="panel overview-fitness-panel"><div class="panel-head"><h3>Your fitness</h3><button class="text-btn" data-go="fitness">Fitness ↗</button></div><div class="snapshot" id="fitness-snapshot"></div></article></div><div class="overview-column overview-secondary-column"><article class="panel today-meal-panel"><div class="panel-head"><h3>Today's suggested plate</h3><button class="text-btn" data-go="meals">Meals ↗</button></div><div class="today-meal-card" id="today-meal-card"></div></article><article class="panel overview-progress-panel"><div class="panel-head"><div><h3>Daily progress</h3><p class="muted">Your open items and completed work.</p></div><button class="text-btn" data-go="calendar">Open day ↗</button></div><div class="today-progress" id="today-progress"></div></article></div></div></section>
 <section class="page" id="calendar"><div class="section-head"><div><h2>Planner</h2><p class="muted">Your calendar for events, tasks, routines, bills and meal records.</p></div><button class="primary" data-modal="planner">＋ Add planner item</button></div><article class="panel calendar-day-panel"><div class="panel-head"><div><h3 id="calendar-selected-label">Thursday · 19/11/26</h3><p class="muted">Other items scheduled or recorded for this day</p></div><button class="text-btn" id="calendar-day-today">Go to today</button></div><div class="calendar-day-detail" id="calendar-day-detail"></div></article><div class="panel calendar-month-panel"><div class="panel-head"><div><h3 id="calendar-month-label">Month</h3><p class="muted">Select a date to see its schedule above.</p></div><div class="action-group"><button aria-label="Previous month" class="mini-btn" id="month-prev">‹</button><button class="mini-btn" id="month-today">Today</button><button aria-label="Next month" class="mini-btn" id="month-next">›</button></div></div><div class="calendar-grid" id="calendar-grid"></div></div></section>
@@ -1824,33 +1836,6 @@ input,select,textarea{accent-color:var(--accent,#70a5ff)}
 <article class="panel weekly-plan"><div class="panel-head"><div><h3>Weekly workout plan</h3><p class="muted">Your plan, kept at the bottom for occasional reference.</p></div></div><form class="form plan-inline" id="plan-form"><label>Day<select name="weekday"><option>Monday</option><option>Tuesday</option><option>Wednesday</option><option>Thursday</option><option>Friday</option><option>Saturday</option><option>Sunday</option></select></label><label>Workout name<input name="name" placeholder="Push day" required=""/></label><label>Notes<input name="notes" placeholder="Optional"/></label><button class="primary">Add workout day</button></form><div class="rows" id="workout-plan-list"></div></article></div></div></section>
 <section class="page" id="bills"><div class="section-head"><div><h2>Bills &amp; payments</h2><p class="muted">Track due dates and payment status. Amounts are optional. Telegram sends one reminder 3 days before; from 1 day before, it repeats every 4 hours until you mark the bill paid. No payments are made by the app.</p></div><button class="primary" data-modal="bill">＋ Add bill</button></div><div class="stats" id="bill-summary"></div><article class="panel"><div class="rows" id="bills-list"></div></article></section>
 <section class="page" id="care"><div class="section-head"><div><h2>Routines</h2><p class="muted">Set a target time and optionally add a late Telegram reminder for routines you have not checked off.</p></div><button class="primary" data-modal="routine">＋ Add routine</button></div><article class="panel"><div class="rows" id="routines-list"></div></article></section>
-<section class="page daily-rating-page" id="daily-rating">
- <div class="section-head daily-rating-heading"><div><p class="eyebrow">BETA · DAILY REFLECTION</p><h2>Daily Rating</h2><p class="muted">One daily check-in with three independent scores: responsibility, self-care and happiness. No overall score and no judgement of your worth.</p></div><span class="tag">Beta · editable</span></div>
- <article class="panel daily-rating-date-panel"><div class="daily-rating-date-controls"><button class="mini-btn" id="daily-rating-prev" type="button" aria-label="Previous day">‹</button><label for="daily-rating-date">Review date</label><input id="daily-rating-date" type="date"/><button class="mini-btn" id="daily-rating-next" type="button" aria-label="Next day" disabled>›</button><button class="mini-btn" id="daily-rating-today" type="button">Today</button></div><span id="daily-rating-save-state" class="muted" aria-live="polite">Loading your check-in…</span></article>
- <article class="panel daily-rating-score-panel"><div class="daily-rating-score-main"><div><p class="eyebrow">THREE INDEPENDENT RATINGS</p><p class="muted" id="daily-rating-score-caption">Responsibility, self-care and happiness each receive their own rating. They are never combined into one score.</p></div><span class="daily-rating-heart">♡</span></div><div class="daily-rating-category-scores" id="daily-rating-category-scores"></div></article>
- <div class="daily-rating-grid">
-  <article class="panel daily-rating-category"><div class="daily-rating-card-head"><div><span class="daily-rating-icon">◎</span><div><h3 id="rating-category-title-responsibility">1 · Responsibility</h3><p class="muted">What mattered for your commitments today.</p></div></div><span class="rating-category-score" id="rating-responsibility-score">—/10</span></div>
-   <div class="rating-question" id="rating-study-question"><div><b id="rating-study-label">Study</b><small>Rate your focus and effort from 1 to 10.</small></div><label class="rating-select-label">Rating<select id="rating-study-rating"><option value="">Choose 1–10</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option><option>9</option><option>10</option></select></label><label class="rating-inline-check"><input id="rating-study-necessary" type="checkbox" checked/><span>Studying was necessary today</span></label><p class="rating-exemption-note" id="rating-study-exemption" hidden>Study is excluded from today's rating, so holidays and days off will not lower your score.</p></div>
-   <div class="rating-question"><div><b id="rating-prayer-label">Prayer</b><small>Choose the option that best describes today.</small></div><label class="rating-select-label">Today<select id="rating-prayer"><option value="">Choose…</option><option value="yes">Yes</option><option value="little">A little</option><option value="no">No</option></select></label></div>
-   <div class="rating-question"><div><b id="rating-healthy-eating-label">Eat healthy</b><small>Did you eat in line with your healthy-food goal today?</small></div><label class="rating-select-label">Today<select id="rating-healthy-eating"><option value="">Choose…</option><option value="yes">Yes</option><option value="no">No</option></select></label></div>
-  </article>
-  <article class="panel daily-rating-category"><div class="daily-rating-card-head"><div><span class="daily-rating-icon">♡</span><div><h3 id="rating-category-title-selfcare">2 · Self-care</h3><p class="muted">The basics and your automatically tracked routines.</p></div></div><span class="rating-category-score" id="rating-selfcare-score">—/10</span></div>
-   <div class="rating-question"><div><b id="rating-brush-teeth-label">Brush teeth</b><small>A daily yes/no check.</small></div><label class="rating-select-label">Today<select id="rating-brush-teeth"><option value="">Choose…</option><option value="yes">Yes</option><option value="no">No</option></select></label></div>
-   <label class="rating-check-row"><input id="rating-prepare-food" type="checkbox"/><span><b id="rating-prepare-food-label">Prepare food</b><small>Positive bonus only. Not doing it never reduces your score.</small></span><span class="rating-bonus-label">Bonus</span></label>
-   <div class="rating-auto-block"><div class="rating-auto-heading"><b>Automatically detected from Routines</b><small>Due routines reduce self-care if they are not completed.</small></div><div id="daily-rating-auto-routines" class="rating-auto-list"></div></div>
-  </article>
-  <article class="panel daily-rating-category daily-rating-happiness"><div class="daily-rating-card-head"><div><span class="daily-rating-icon">☼</span><div><h3 id="rating-category-title-happiness">3 · Happiness</h3><p class="muted">Enjoyment and little moments that make the day yours.</p></div></div><span class="rating-category-score" id="rating-happiness-score">—/10</span></div>
-   <div class="rating-auto-meal" id="daily-rating-outside-meal"><span class="rating-auto-dot"></span><div><b id="rating-outside-meal-label">Outside meal</b><small>Detected automatically when an outside plate is confirmed as eaten in Meals.</small></div><span class="rating-bonus-label">Bonus</span></div>
-   <label class="rating-check-row"><input id="rating-movies-matches" type="checkbox"/><span><b id="rating-movies-matches-label">Watch a movie or match</b><small>Optional positive activity. No penalty when you skip it.</small></span><span class="rating-bonus-label">Bonus</span></label>
-   <label class="rating-check-row"><input id="rating-gaming" type="checkbox"/><span><b id="rating-gaming-label">Play games</b><small>Optional positive activity. No penalty when you skip it.</small></span><span class="rating-bonus-label">Bonus</span></label>
-  </article>
- </div>
- <div id="daily-rating-load-error" class="muted" role="alert" hidden>Could not load this check-in. Your saved answers are unchanged. <button class="mini-btn" id="daily-rating-retry" type="button">Try again</button></div>
- <div class="daily-rating-actions"><button class="primary" id="daily-rating-save" type="button">Save daily rating</button><span class="muted">You can reopen and edit any past check-in.</span></div>
- <article class="panel daily-rating-history-panel"><div class="panel-head"><div><h3>Recent check-ins</h3><p class="muted">Your recent saved days.</p></div></div><div id="daily-rating-history" class="daily-rating-history"></div></article>
- <article class="panel daily-rating-settings-panel"><div class="panel-head"><div><h3>Customize your rating</h3><p class="muted">Edit the questions, turn criteria on or off, and set the intensity of each item and the importance of each category in its own score.</p></div><button class="text-btn" id="daily-rating-settings-toggle" type="button" aria-expanded="false">Show settings</button></div><div id="daily-rating-settings-content" hidden><form id="daily-rating-settings-form" class="daily-rating-settings-form"><div class="rating-reminder-settings"><label class="rating-setting-switch"><input id="rating-reminder-enabled" type="checkbox"/><span>Ask me to fill this in every day</span></label><label>Reminder time<input id="rating-reminder-time" type="time" value="22:00"/></label><small>Mikasa will send one Telegram reminder at this time until the day is completed.</small></div><div class="rating-category-intensities"><h4>Category importance</h4><p class="muted">Category importance amplifies or softens how strongly that category’s weighted items affect its own /10 score. It changes scoring only, never Mikasa’s personality or replies.</p><div class="rating-category-intensity-grid"><label>Responsibility name<input id="rating-label-responsibility" type="text" maxlength="60"/><small>Displayed category name</small></label><label>Category importance <input id="rating-weight-responsibility" type="number" min="1" max="10"/><small>Importance 1–10</small></label><label>Self-care name<input id="rating-label-selfcare" type="text" maxlength="60"/><small>Displayed category name</small></label><label>Category importance <input id="rating-weight-selfcare" type="number" min="1" max="10"/><small>Importance 1–10</small></label><label>Happiness name<input id="rating-label-happiness" type="text" maxlength="60"/><small>Displayed category name</small></label><label>Category importance <input id="rating-weight-happiness" type="number" min="1" max="10"/><small>Importance 1–10</small></label></div></div><div class="rating-criteria-settings"><h4>Individual questions and intensity</h4><div id="daily-rating-criteria-settings"></div></div><div class="daily-rating-settings-actions"><span id="daily-rating-settings-status" class="muted" aria-live="polite"></span><button class="primary" type="submit" id="daily-rating-settings-save">Save customization</button></div></form></div></article>
- <p class="daily-rating-footnote">Beta scoring: responsibility, self-care and happiness are always shown separately. Study is excluded when it was not necessary. Positive activities add points but never subtract points. A due shower, nail-care or treadmill routine is read from your existing routine history. Category importance amplifies or softens the weighted items in that category only; individual intensity controls how much each item contributes.</p>
-</section>
 <section class="page" id="meals">
 <div class="section-head"><div><h2>Meals</h2><p class="muted">Your daily plate, home meal stock, outside options and shopping list.</p></div><button class="primary" id="add-recipe-btn">＋ Add meal</button></div>
 <article class="panel meals-daily-plate-panel"><div class="panel-head"><div><h3>🍽️ Today's plate</h3><p class="muted">Your suggested meal and confirmation status.</p></div><span class="tag">Daily</span></div><div class="today-meal-card" id="meals-today-meal-card"></div></article>
@@ -1879,20 +1864,34 @@ input,select,textarea{accent-color:var(--accent,#70a5ff)}
 <section aria-labelledby="mikasa-tab-chat" class="mikasa-tab-panel active" data-mikasa-panel="chat" id="mikasa-panel-chat" role="tabpanel" tabindex="0">
 <article class="panel mikasa-chat-panel">
 <div class="panel-head"><div><h3>Chat with Mikasa</h3><p class="muted">Your day, plans, fitness, meals and reminders — all in one conversation.</p></div><button class="mini-btn" id="mikasa-chat-refresh" type="button">↻ Refresh</button></div>
-<div aria-label="Quick prompts" class="mikasa-command-groups">
-<div class="mikasa-command-group"><b>📅 DAILY PLAN</b><button data-mikasa-prompt="/today" type="button">Today's agenda</button><button data-mikasa-prompt="/tomorrow" type="button">Tomorrow's agenda</button><button data-mikasa-prompt="/tasks" type="button">Open tasks</button><button data-mikasa-prompt="what is my daily rating?" type="button">Daily Rating</button></div>
-<div class="mikasa-command-group"><b>⚖️ FITNESS &amp; WEIGHT</b><button data-mikasa-prompt="has my weight increased or decreased?" type="button">Compare my weight</button><button data-mikasa-prompt="my progress" type="button">My progress</button><button data-mikasa-prompt="compare my last 7 days with the previous 7 days" type="button">Compare last 7 days</button><button data-mikasa-prompt="/fitnessweek" type="button">Fitness this week</button></div>
-<div class="mikasa-command-group"><b>🍽 MEALS &amp; SHOPPING</b><button data-mikasa-prompt="/meals" type="button">Meal plan</button><button data-mikasa-prompt="/shopping" type="button">Shopping list</button><button data-mikasa-prompt="what do you know about me" type="button">My saved information</button></div>
-</div>
 <div aria-live="polite" class="mikasa-chat-history" id="mikasa-chat-history"><div class="mikasa-chat-empty">Hello! I’m here. Ask me about your plans, fitness, meals or anything you have saved in XROB.</div></div>
-<form class="mikasa-chat-form" id="mikasa-chat-form"><textarea aria-label="Message for Mikasa" id="mikasa-chat-input" maxlength="1200" placeholder="Write your message in English…" required="" rows="2"></textarea><button class="primary" id="mikasa-chat-send" type="submit">Send ↗</button></form>
-<p class="muted mikasa-chat-footnote">Mikasa uses the same validated XROB actions as Telegram. Destructive changes always require confirmation. Your data stays local.</p>
+<form class="mikasa-chat-form" id="mikasa-chat-form"><textarea aria-label="Message for Mikasa" id="mikasa-chat-input" maxlength="1200" placeholder="Ask Mikasa to check or change something in XROB…" required="" rows="2"></textarea><button class="primary" id="mikasa-chat-send" type="submit">Send ↗</button></form>
+<details class="mikasa-drawer mikasa-quick-drawer">
+<summary>Quick actions <span>Common shortcuts for your XROB records</span></summary>
+<div aria-label="Quick prompts" class="mikasa-command-groups">
+<div class="mikasa-command-group"><b>📅 DAILY PLAN</b><button data-mikasa-prompt="/today" type="button">Today's agenda</button><button data-mikasa-prompt="/tomorrow" type="button">Tomorrow's agenda</button><button data-mikasa-prompt="what should I do next" type="button">What should I do next?</button></div>
+<div class="mikasa-command-group"><b>🔁 TASKS &amp; ROUTINES</b><button data-mikasa-prompt="/tasks" type="button">Open tasks</button><button data-mikasa-prompt="/routines" type="button">My routines</button><button data-mikasa-prompt="Shower tomorrow" type="button">Move Shower to tomorrow</button></div>
+<div class="mikasa-command-group"><b>🍽 MEALS &amp; SHOPPING</b><button data-mikasa-prompt="/meals" type="button">Today's meal</button><button data-mikasa-prompt="/mealplan" type="button">Upcoming meal plan</button><button data-mikasa-prompt="I ate it" type="button">Confirm today's plate</button></div>
+<div class="mikasa-command-group"><b>🏃 FITNESS &amp; PROGRESS</b><button data-mikasa-prompt="/fitnessweek" type="button">Fitness this week</button><button data-mikasa-prompt="has my weight increased or decreased?" type="button">Compare my weight</button><button data-mikasa-prompt="Add weight" type="button">Log weight</button><button data-mikasa-prompt="Add treadmill" type="button">Log treadmill</button></div>
+<div class="mikasa-command-group"><b>💳 BILLS &amp; INSIGHTS</b><button data-mikasa-prompt="/bills" type="button">Unpaid bills</button><button data-mikasa-prompt="what documents are expiring?" type="button">Expiring documents</button><button data-mikasa-prompt="/status" type="button">Full app overview</button><button data-mikasa-prompt="what data can you analyse?" type="button">What can you analyse?</button></div>
+<div class="mikasa-command-group"><b>🛠 RECORD MANAGEMENT</b><button data-mikasa-prompt="what can you manage" type="button">All supported features</button><button data-mikasa-prompt="how do i edit records" type="button">Edit a saved record</button><button data-mikasa-prompt="how do i delete a record" type="button">Delete safely</button></div>
+</div>
+</details>
+<details class="mikasa-drawer mikasa-context-panel" aria-label="Live XROB data access">
+<summary>Live XROB data <span>See the records Mikasa can analyse</span></summary>
+<div class="mikasa-context-content">
+<div class="panel-head"><p class="muted">Counts are read from your local XROB database.</p><button class="mini-btn" id="mikasa-context-refresh" type="button">↻ Refresh data</button></div>
+<div class="mikasa-context-sources" id="mikasa-context-sources"><span class="muted">Loading saved data…</span></div>
+<div class="mikasa-context-weight" id="mikasa-context-weight">Checking your weight history…</div>
+</div>
+</details>
+<p class="muted mikasa-chat-footnote">Mikasa uses the same validated XROB actions as Telegram. Destructive changes require confirmation. Your records stay local.</p>
 </article>
 </section>
 <section aria-labelledby="mikasa-tab-activity" class="mikasa-tab-panel" data-mikasa-panel="activity" hidden="" id="mikasa-panel-activity" role="tabpanel" tabindex="0">
 <article class="panel">
 <div class="panel-head"><div><h3>Assistant activity</h3><p class="muted">Review commands, completed actions, unmatched messages and errors recorded by Mikasa.</p></div><span class="tag" id="mikasa-activity-total">Loading…</span></div>
-<div class="mikasa-activity-toolbar"><label>Event type<select id="mikasa-activity-filter"><option value="all">All activity</option><option value="command">Commands</option><option value="action">Actions</option><option value="missed">Unmatched messages</option><option value="error">Errors</option><option value="conversation">Chat</option></select></label><label>Search activity<input id="mikasa-activity-search" placeholder="Search messages or actions…" type="search"/></label><div class="mikasa-activity-simple-actions"><button class="secondary" id="mikasa-activity-refresh" type="button">↻ Refresh</button><a class="secondary button-link" download="" href="/api/mikasa/activity/export.txt">↓ Export logs</a></div></div>
+<div class="mikasa-activity-toolbar"><label>Event type<select id="mikasa-activity-filter"><option value="all">All activity</option><option value="command">Commands</option><option value="action">Actions</option><option value="missed">Unmatched messages</option><option value="error">Errors</option><option value="conversation">Chat</option></select></label><label>Search activity<input id="mikasa-activity-search" placeholder="Search messages or actions…" type="search"/></label><div class="mikasa-activity-simple-actions"><button class="secondary" id="mikasa-activity-refresh" type="button">↻ Refresh</button><a class="secondary button-link" download="" href="/api/mikasa/activity/export.txt">↓ Export activity</a><a class="secondary button-link" download="" href="/api/mikasa/learning/export.txt">↓ Export missed</a><button class="secondary" id="mikasa-activity-clear" type="button" title="Clear Mikasa activity, chat and unresolved-message export records. Learned replies and XROB records are kept.">Clear exports</button></div></div>
 <div class="mikasa-activity-summary" id="mikasa-activity-summary"></div>
 <div aria-live="polite" class="mikasa-activity-list" id="mikasa-activity-list"><p class="muted">Loading activity…</p></div>
 <div class="mikasa-activity-pagination"><button class="mini-btn" disabled="" id="mikasa-activity-newer" type="button">Newer</button><span id="mikasa-activity-page">0 messages</span><button class="mini-btn" disabled="" id="mikasa-activity-older" type="button">Older</button></div>
@@ -1901,7 +1900,7 @@ input,select,textarea{accent-color:var(--accent,#70a5ff)}
 </section>
 </section>
 <section class="page" id="settings">
-<div class="section-head"><div><h2>Settings</h2><p class="muted">Adjust the rules that shape your meal labels, activity colours and Mikasa check-ins.</p></div><button class="secondary" data-go="app-info" type="button">App info &amp; help ↗</button></div>
+<div class="section-head"><div><h2>Settings</h2><p class="muted">Adjust meal labels, activity colours and Mikasa notifications.</p></div><button class="secondary" data-go="app-info" type="button">App info &amp; help ↗</button></div>
 <article class="panel">
 <div class="settings-section-title"><div><h3>Meal calorie intensity</h3><p class="muted">Set the top of the Light and Medium ranges. High starts above Medium.</p></div><span class="tag">Per plate</span></div>
 <form id="app-settings-form">
@@ -1938,7 +1937,7 @@ const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const isoDate=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
 let today=isoDate(new Date());let cache={},calendarMonth=new Date(today+'T12:00:00'),mealFilter='all',refreshSequence=0;
 let appSettings={meal_intensity_light_max_kcal:400,meal_intensity_medium_max_kcal:700,treadmill_heat_red_max_minutes:30,treadmill_heat_green_min_minutes:60,gym_heat_red_max_sessions:1,gym_heat_green_min_sessions:3};
-const titles={overview:'Good day.',calendar:'Planner',fitness:'Fitness',bills:'Bills & payments',care:'Routines','daily-rating':'Daily Rating',meals:'Meals',mikasa:'Mikasa',settings:'Settings','app-info':'App info & help'};
+const titles={overview:'Good day.',calendar:'Planner',fitness:'Fitness',bills:'Bills & payments',care:'Routines',meals:'Meals',mikasa:'Mikasa',settings:'Settings','app-info':'App info & help'};
 let selectedCalendarDate=today;
 function formatDate(v){if(!v)return '—';const m=String(v).match(/^(\d{4})-(\d{2})-(\d{2})/);return m?`${m[3]}/${m[2]}/${m[1].slice(-2)}`:String(v)}
 function formatDateTime(v){if(!v)return '—';const s=String(v);return `${formatDate(s)}${s.includes('T')?' '+s.slice(11,16):''}`}
@@ -2137,7 +2136,6 @@ function renderTodayAgenda(agenda){
   if(x.type==='meal'&&x.status==='pending'&&id)return `<span class="action-group"><button class="mini-btn success" data-meal-confirm="${id}" data-meal-decision="yes">I ate it</button><button class="mini-btn" data-meal-confirm="${id}" data-meal-decision="no">Move</button></span>`;
   if(x.type==='meal'&&x.status==='completed'&&id)return `<button class="mini-btn" data-meal-confirm="${id}" data-meal-decision="undo">Undo eaten</button>`;
   if(x.type==='cook')return `<button class="mini-btn" data-go="meals">Meals</button>`;
-  if(x.type==='daily-rating')return `<button class="mini-btn" data-go="daily-rating">Open rating</button>`;
   return '';
  };
  const statusLabel={overdue:'Overdue',due:'Due today',pending:'Pending',scheduled:'Scheduled',upcoming:'Soon',completed:'Done'};
@@ -2158,7 +2156,7 @@ async function refresh(){const requestId=++refreshSequence;try{
  syncCurrentDate(sum.today);
  const mealWeekStart=weekStartISO(today),mealWeekEnd=addDaysISO(mealWeekStart,13);
  const endpoints=[
-  'events?limit=10000','tasks?limit=10000','weights?limit=10000','treadmill?limit=10000','workouts?limit=10000','workout_plan','bills?limit=10000','routines?limit=10000','recipes?limit=10000','daily_meals?limit=10000','shopping_items?limit=10000','meal_cook_reminders?limit=10000',`meal-schedule-skips?start_date=${mealWeekStart}&end_date=${mealWeekEnd}`,'daily-rating/settings','daily-rating/history'
+  'events?limit=10000','tasks?limit=10000','weights?limit=10000','treadmill?limit=10000','workouts?limit=10000','workout_plan','bills?limit=10000','routines?limit=10000','recipes?limit=10000','daily_meals?limit=10000','shopping_items?limit=10000','meal_cook_reminders?limit=10000',`meal-schedule-skips?start_date=${mealWeekStart}&end_date=${mealWeekEnd}`
  ];
  // A single optional endpoint failure must not blank every dashboard page.
  // Keep the last successful dataset for that resource and report partial status.
@@ -2166,8 +2164,8 @@ async function refresh(){const requestId=++refreshSequence;try{
  if(requestId!==refreshSequence)return;
  const failed=[];
  const take=(index,key)=>{const result=settled[index];if(result.status==='fulfilled')return result.value;failed.push(endpoints[index]);const previous=cache[key];return Array.isArray(previous)?previous:[]};
- const events=take(0,'events'),tasks=take(1,'tasks'),weights=take(2,'weights'),treadmills=take(3,'treadmill'),workouts=take(4,'workouts'),workout_plan=take(5,'workout_plan'),bills=take(6,'bills'),routines=take(7,'routines'),recipes=take(8,'recipes'),dailyMeals=take(9,'daily_meals'),shoppingItems=take(10,'shopping_items'),cookReminders=take(11,'meal_cook_reminders'),mealSkips=take(12,'meal_schedule_skips'),dailyRatingConfig=settled[13]?.status==='fulfilled'?settled[13].value:(cache.daily_rating_config||{enabled:true,reminder_time:'22:00',category_labels:{}}),dailyRatingHistory=take(14,'daily_rating_history');
- const todayAgenda=sum.today_agenda||{date:today,count:0,open_count:0,scheduled_count:0,completed_count:0,items:[]};const greeting=$('#overview-greeting');if(greeting)greeting.textContent='A clear plan for today.';const overviewSubtitle=$('#overview-subtitle');if(overviewSubtitle){const open=Number(todayAgenda.open_count||0),done=Number(todayAgenda.completed_count||0);overviewSubtitle.textContent=open?`You have ${open} ${open===1?'thing':'things'} to take care of today${done?` — and ${done} already handled`:''}. I’ve brought everything together for you.`:done?`You’ve handled ${done} ${done===1?'item':'items'} today. Everything else is looking clear — enjoy the breathing room.`:'Your schedule, reminders and progress are all in one place. Let’s keep the day feeling manageable.';}cache={events,tasks,weights,treadmill:treadmills,workouts,workout_plan,bills,routines,recipes,daily_meals:dailyMeals,shopping_items:shoppingItems,meal_cook_reminders:cookReminders,meal_schedule_skips:mealSkips,daily_rating_config:dailyRatingConfig,daily_rating_history:dailyRatingHistory,today_agenda:todayAgenda,outside_meal_week:sum.outside_meal_week_status||{outside_plates_this_week:0,outside_plates_limit:1}};const billGroups=groupBillSeries(bills);$('#api-status').textContent=failed.length?`API connected · ${failed.length} data source(s) unavailable`:'API connected';if(failed.length)console.warn('Some XROB data sources could not refresh; previous values were retained where available:',failed);
+ const events=take(0,'events'),tasks=take(1,'tasks'),weights=take(2,'weights'),treadmills=take(3,'treadmill'),workouts=take(4,'workouts'),workout_plan=take(5,'workout_plan'),bills=take(6,'bills'),routines=take(7,'routines'),recipes=take(8,'recipes'),dailyMeals=take(9,'daily_meals'),shoppingItems=take(10,'shopping_items'),cookReminders=take(11,'meal_cook_reminders'),mealSkips=take(12,'meal_schedule_skips');
+ const todayAgenda=sum.today_agenda||{date:today,count:0,open_count:0,scheduled_count:0,completed_count:0,items:[]};const greeting=$('#overview-greeting');if(greeting)greeting.textContent='A clear plan for today.';const overviewSubtitle=$('#overview-subtitle');if(overviewSubtitle){const open=Number(todayAgenda.open_count||0),done=Number(todayAgenda.completed_count||0);overviewSubtitle.textContent=open?`You have ${open} ${open===1?'thing':'things'} to take care of today${done?` — and ${done} already handled`:''}. I’ve brought everything together for you.`:done?`You’ve handled ${done} ${done===1?'item':'items'} today. Everything else is looking clear — enjoy the breathing room.`:'Your schedule, reminders and progress are all in one place. Let’s keep the day feeling manageable.';}cache={events,tasks,weights,treadmill:treadmills,workouts,workout_plan,bills,routines,recipes,daily_meals:dailyMeals,shopping_items:shoppingItems,meal_cook_reminders:cookReminders,meal_schedule_skips:mealSkips,today_agenda:todayAgenda,outside_meal_week:sum.outside_meal_week_status||{outside_plates_this_week:0,outside_plates_limit:1}};const billGroups=groupBillSeries(bills);$('#api-status').textContent=failed.length?`API connected · ${failed.length} data source(s) unavailable`:'API connected';if(failed.length)console.warn('Some XROB data sources could not refresh; previous values were retained where available:',failed);
  const nextBill=sum.upcoming_bill;
  const billHint=nextBill?`${esc(nextBill.name)} · ${formatDate(nextBill.due_date)}`:'No unpaid bills coming up';
  const tomorrowISO=addDaysISO(today,1);
@@ -2200,7 +2198,7 @@ async function refresh(){const requestId=++refreshSequence;try{
 function calendarItemsForDay(day){
  const c=cache;
  if(day===today&&Array.isArray(c.today_agenda?.items)){
-  const typeMap={routine:'care','routine-done':'care',cook:'care','workout-plan':'gym',workout:'gym',meal:'meal',bill:'bill',task:'task','task-done':'task',document:'task',event:'event','daily-rating':'rating'};
+  const typeMap={routine:'care','routine-done':'care',cook:'care','workout-plan':'gym',workout:'gym',meal:'meal',bill:'bill',task:'task','task-done':'task',document:'task',event:'event'};
   return c.today_agenda.items.map(x=>({type:x.type==='meal'&&x.status==='completed'?'meal-eaten':(typeMap[x.type]||x.type),status:x.status||'scheduled',sortTime:x.time||null,text:`${x.time?x.time+' ':''}${x.title}`,detail:x.detail}));
  }
  const items=[];
@@ -2213,18 +2211,7 @@ function calendarItemsForDay(day){
  for(const group of groupBillSeries(c.bills||[]).filter(x=>x.next&&x.next.due_date===day))items.push({type:'bill',status:group.next.due_date<today?'overdue':group.next.due_date===today?'due':'scheduled',sortTime:null,text:`Bill: ${group.next.name}`,detail:`${formatDate(group.next.due_date)} · payment status: unpaid`});
  for(const m of (c.daily_meals||[]).filter(x=>x.plan_date===day))items.push({type:m.status==='eaten'?'meal-eaten':'meal',status:m.status==='eaten'?'completed':m.plan_date<today?'overdue':'pending',sortTime:null,text:`${m.status==='eaten'?'✓ ':'🍽 '}${m.recipe_name||'Meal'}`,detail:`Daily plate · ${m.status==='eaten'?'confirmed eaten':'waiting for confirmation'}${m.calories_kcal!=null?' · '+Number(m.calories_kcal)+' kcal':''}`});
  for(const r of (c.meal_cook_reminders||[]).filter(x=>x.due_date===day))items.push({type:'care',status:r.due_date<today?'overdue':r.due_date===today?'due':'scheduled',sortTime:null,text:`🍳 Cook: ${r.recipe_name}`,detail:'Home meal stock ran out · replenish ready plates'});
- const ratingConfig=c.daily_rating_config||{};
- const ratingTime=/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(String(ratingConfig.reminder_time||''))?ratingConfig.reminder_time:'22:00';
- const ratingLabels=ratingConfig.category_labels||{};
- const ratingRecord=(c.daily_rating_history||[]).find(item=>item.rating_date===day);
- let ratingStatus=ratingRecord?.status==='complete'?'completed':day<today?'overdue':day===today?'due':'scheduled';
- let ratingDetail='Three independent ratings · Responsibility, Self-care and Happiness';
- if(ratingRecord?.status==='complete'){
-  const cats=ratingRecord.categories||{};
-  const pieces=[['responsibility','Responsibility'],['selfcare','Self-care'],['happiness','Happiness']].map(([key,fallback])=>{const score=cats[key]?.score;return score===null||score===undefined?null:`${ratingLabels[key]||fallback} ${Number(score).toFixed(1)}/10`}).filter(Boolean);
-  if(pieces.length)ratingDetail=pieces.join(' · ');
- }else if(ratingRecord?.status==='draft')ratingDetail+=' · Draft saved';
- items.push({type:'rating',status:ratingStatus,sortTime:ratingTime,text:`${ratingTime} Daily Rating`,detail:ratingDetail});
+
  // Items with explicit times come first, sorted from earliest to latest;
  // date-only logs follow them in a stable, predictable order.
  return items.map((item,index)=>({...item,_index:index})).sort((a,b)=>{
@@ -2242,178 +2229,11 @@ function renderCalendar(events){
  $('#calendar-grid').innerHTML=heads+cells;
  const selectedItems=calendarItemsForDay(selectedCalendarDate);const selected=new Date(selectedCalendarDate+'T12:00:00');
  $('#calendar-selected-label').textContent=longDateLabel(selectedCalendarDate);
- $('#calendar-day-detail').innerHTML=selectedItems.length?selectedItems.map(x=>`<div class="calendar-detail-row"><span class="calendar-detail-dot ${esc(x.type)} ${x.status?`status-${esc(x.status)}`:''}"></span><div><b>${esc(x.text)}</b><small>${esc(x.detail)}</small></div>${x.type==='rating'?'<button class="mini-btn" data-go="daily-rating">Open</button>':''}</div>`).join(''):empty('Nothing scheduled or recorded on this day.');
+ $('#calendar-day-detail').innerHTML=selectedItems.length?selectedItems.map(x=>`<div class="calendar-detail-row"><span class="calendar-detail-dot ${esc(x.type)} ${x.status?`status-${esc(x.status)}`:''}"></span><div><b>${esc(x.text)}</b><small>${esc(x.detail)}</small></div></div>`).join(''):empty('Nothing scheduled or recorded on this day.');
 }
 function shiftCalendarMonth(delta){calendarMonth=new Date(calendarMonth.getFullYear(),calendarMonth.getMonth()+delta,1);selectedCalendarDate=isoDate(calendarMonth);renderCalendar(cache.events||[])}
 $('#month-prev').onclick=()=>shiftCalendarMonth(-1);$('#month-next').onclick=()=>shiftCalendarMonth(1);$('#month-today').onclick=()=>{calendarMonth=new Date(today+'T12:00:00');selectedCalendarDate=today;renderCalendar(cache.events||[])};$('#calendar-day-today').onclick=()=>{calendarMonth=new Date(today+'T12:00:00');selectedCalendarDate=today;renderCalendar(cache.events||[])};$('#calendar-grid').addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.closest('[data-calendar-date]')){e.preventDefault();selectedCalendarDate=e.target.closest('[data-calendar-date]').dataset.calendarDate;renderCalendar(cache.events||[])}});
-function navigate(page){if(!titles[page]||!$('#'+CSS.escape(page)+'.page'))return;$$('.page').forEach(p=>p.classList.toggle('active',p.id===page));$$('#nav button').forEach(b=>{const active=b.dataset.page===page;b.classList.toggle('active',active);if(active)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});document.body.classList.toggle('inner-page',page!=='overview');$('#page-title').textContent=titles[page]||'XROB';if(page==='mikasa')loadMikasaStudio();if(page==='daily-rating')loadDailyRating();if(page==='settings'){loadAppSettings();loadMikasaPreferences();loadMikasaPhotos();loadMikasaUpdateStatus()}if(page==='app-info'){loadSystemDiagnostics();loadMikasaUpdateStatus()}}
-
-// Daily Rating · beta ---------------------------------------------------------
-let dailyRatingDate=today,dailyRatingState=null,dailyRatingLoading=false,dailyRatingSaving=false,dailyRatingDirty=false,dailyRatingLoadSequence=0,dailyRatingAbortController=null;
-const dailyRatingCriterionMeta={
- study:{label:'Study',category:'responsibility',help:'Rate your focus and effort from 1 to 10.'},
- prayer:{label:'Prayer',category:'responsibility',help:'Choose the option that best describes today.'},
- healthy_eating:{label:'Eat healthy',category:'responsibility',help:'A daily yes/no check for your healthy-food goal.'},
- brush_teeth:{label:'Brush teeth',category:'selfcare',help:'A daily yes/no check.'},
- prepare_food:{label:'Prepare food',category:'selfcare',help:'Positive bonus only. Not doing it never reduces your score.'},
- shower:{label:'Shower',category:'selfcare',help:'Automatically checked against your existing Routines.'},
- nails:{label:'Nail care',category:'selfcare',help:'Automatically checked against your existing Routines.'},
- treadmill:{label:'Treadmill',category:'selfcare',help:'Automatically checked against your existing Routines and treadmill log.'},
- outside_meal:{label:'Eat an outside meal',category:'happiness',help:'Automatically rewarded when an outside meal is confirmed as eaten.'},
- movies_matches:{label:'Watch a movie or match',category:'happiness',help:'Positive activity only. Skipping it never lowers your score.'},
- gaming:{label:'Play games',category:'happiness',help:'Positive activity only. Skipping it never lowers your score.'}
-};
-const dailyRatingCategoryNames={responsibility:'Responsibility',selfcare:'Self-care',happiness:'Happiness'};
-function dailyRatingCategoryName(key){return dailyRatingConfig().category_labels?.[key]||dailyRatingCategoryNames[key]||key}
-function dailyRatingConfig(){return dailyRatingState?.config||{enabled:true,reminder_time:'22:00',category_weights:{responsibility:5,selfcare:5,happiness:5},criteria:{}}}
-function dailyRatingCriterion(key){return dailyRatingConfig().criteria?.[key]||{label:dailyRatingCriterionMeta[key]?.label||key,enabled:true,weight:1}}
-function dailyRatingAnswers(){return {
- study_necessary:$('#rating-study-necessary').checked,
- study_rating:$('#rating-study-rating').value===''?null:Number($('#rating-study-rating').value),
- prayer:$('#rating-prayer').value||null,
- healthy_eating:$('#rating-healthy-eating').value||null,
- brush_teeth:$('#rating-brush-teeth').value||null,
- prepare_food:$('#rating-prepare-food').checked,
- movies_matches:$('#rating-movies-matches').checked,
- gaming:$('#rating-gaming').checked
-}}
-function dailyRatingAverage(items){const total=items.reduce((sum,item)=>sum+item.weight,0);return total?items.reduce((sum,item)=>sum+item.value*item.weight,0)/total:null}
-function dailyRatingPreview(){
- if(!dailyRatingState)return;
- const cfg=dailyRatingConfig(),criteria=cfg.criteria||{},answers=dailyRatingAnswers(),automatic=dailyRatingState.automatic||{routines:{},outside_meal:{done:false}};
- const active=key=>criteria[key]?.enabled!==false,weight=key=>Math.max(1,Math.min(10,Number(criteria[key]?.weight||1)));
- const avg=list=>{const total=list.reduce((sum,item)=>sum+item.weight,0);return total?list.reduce((sum,item)=>sum+item.value*item.weight,0)/total:null};
- const categoryScore=(key,list,{bonusEarned=0,bonusAvailable=0,enabledCount=0}={})=>{let base=avg(list);if(base===null){if(enabledCount===0)return null;base=5}if(bonusAvailable>0&&bonusEarned>0)base=Math.min(10,base+5*Math.min(bonusEarned,bonusAvailable)/bonusAvailable);const importance=Math.max(1,Math.min(10,Number(cfg.category_weights?.[key]||5)));return Math.max(0,Math.min(10,5+(base-5)*(importance/5)))};
- let categoryScores={responsibility:null,selfcare:null,happiness:null};
- if(dailyRatingState.status==='complete'&&!dailyRatingDirty&&dailyRatingState.categories){
-  const saved=dailyRatingState.categories;
-  for(const key of Object.keys(categoryScores))categoryScores[key]=saved[key]?.score==null?null:Number(saved[key].score);
-  $('#daily-rating-score-caption').textContent='Saved scores for this completed check-in. Edit an answer to preview recalculated scores.';
- }else{
-  const items={responsibility:[],selfcare:[],happiness:[]},missing=[];
-  if(active('study')){if(!answers.study_necessary){}else if(answers.study_rating===null)missing.push('Study rating');else items.responsibility.push({value:answers.study_rating,weight:weight('study')})}
-  if(active('prayer')){const scores={yes:10,little:5,no:0};if(!answers.prayer)missing.push('Prayer');else items.responsibility.push({value:scores[answers.prayer],weight:weight('prayer')})}
-  if(active('healthy_eating')){if(!answers.healthy_eating)missing.push('Healthy eating');else items.responsibility.push({value:answers.healthy_eating==='yes'?10:0,weight:weight('healthy_eating')})}
-  if(active('brush_teeth')){if(!answers.brush_teeth)missing.push('Brushing teeth');else items.selfcare.push({value:answers.brush_teeth==='yes'?10:0,weight:weight('brush_teeth')})}
-  for(const key of ['shower','nails','treadmill']){const auto=automatic.routines?.[key];if(active(key)&&auto?.found&&auto?.due)items.selfcare.push({value:Number(auto.score??0),weight:weight(key)})}
-  const careBonusAvailable=active('prepare_food')?weight('prepare_food'):0,careBonusEarned=active('prepare_food')&&answers.prepare_food?careBonusAvailable:0;
-  const happinessKeys=['outside_meal','movies_matches','gaming'].filter(active),happinessBonusAvailable=happinessKeys.reduce((sum,key)=>sum+weight(key),0);
-  const happinessBonusEarned=(active('outside_meal')&&automatic.outside_meal?.done?weight('outside_meal'):0)+(active('movies_matches')&&answers.movies_matches?weight('movies_matches'):0)+(active('gaming')&&answers.gaming?weight('gaming'):0);
-  categoryScores={
-   responsibility:categoryScore('responsibility',items.responsibility,{enabledCount:['study','prayer','healthy_eating'].filter(active).length}),
-   selfcare:categoryScore('selfcare',items.selfcare,{bonusEarned:careBonusEarned,bonusAvailable:careBonusAvailable,enabledCount:['brush_teeth','shower','nails','treadmill','prepare_food'].filter(active).length}),
-   happiness:categoryScore('happiness',items.happiness,{bonusEarned:happinessBonusEarned,bonusAvailable:happinessBonusAvailable,enabledCount:happinessKeys.length})
-  };
-  $('#daily-rating-score-caption').textContent=missing.length?`Still to fill in: ${missing.join(', ')}. Each category is scored separately.`:'Three separate /10 scores. Category importance and each item’s intensity affect only that category.';
- }
- for(const key of ['responsibility','selfcare','happiness'])$('#rating-'+key+'-score').textContent=categoryScores[key]===null?'—/10':categoryScores[key].toFixed(1)+'/10';
- $('#daily-rating-category-scores').innerHTML=['responsibility','selfcare','happiness'].map(key=>`<div class="daily-rating-category-score-pill"><span>${esc(dailyRatingCategoryName(key))}</span><b>${categoryScores[key]===null?'—':categoryScores[key].toFixed(1)+'/10'}</b></div>`).join('');
- $('#daily-rating-save-state').textContent=dailyRatingDate===today?(dailyRatingState.status==='complete'?'Today · saved':'Today · not saved yet'):`${formatDate(dailyRatingDate)} · ${dailyRatingState.status==='complete'?'saved':'draft'}`;
- for(const key of ['responsibility','selfcare','happiness'])$('#rating-category-title-'+key).textContent=({responsibility:'1',selfcare:'2',happiness:'3'}[key])+' · '+dailyRatingCategoryName(key);
- $('#rating-study-rating').disabled=!active('study')||!answers.study_necessary;
- $('#rating-study-necessary').disabled=!active('study');
- $('#rating-study-exemption').hidden=!active('study')||answers.study_necessary;
- $('#rating-study-question').hidden=!active('study');
- $('#rating-prayer').closest('.rating-question').hidden=!active('prayer');
- $('#rating-healthy-eating').closest('.rating-question').hidden=!active('healthy_eating');
- $('#rating-brush-teeth').closest('.rating-question').hidden=!active('brush_teeth');
- $('#rating-prepare-food').closest('.rating-check-row').hidden=!active('prepare_food');
- $('#daily-rating-outside-meal').hidden=!active('outside_meal');
- $('#rating-movies-matches').closest('.rating-check-row').hidden=!active('movies_matches');
- $('#rating-gaming').closest('.rating-check-row').hidden=!active('gaming');
- $('#daily-rating-auto-routines').querySelectorAll('[data-rating-routine]')?.forEach(row=>{const key=row.dataset.ratingRoutine;row.hidden=!active(key)});
- const isToday=dailyRatingDate>=today;$('#daily-rating-next').disabled=isToday;
-}
-function dailyRatingAutoStatus(key,auto){
- const labels={not_configured:'Not set up',not_due:'Not due today',completed:'Completed',missed:'Due · incomplete'};
- const label=auto?.status==='missed'&&auto.due_count>1?`${auto.done_count}/${auto.due_count} completed`:labels[auto?.status]||'Not available';
- const cls=auto?.status==='completed'?'good':auto?.status==='missed'?'bad':'';
- const name=dailyRatingCriterion(key).label;
- const matched=auto?.name&&auto.status!=='not_configured'?` · ${auto.name}`:'';
- const detail=auto?.status==='not_configured'?'Create a matching routine to track this automatically.':auto?.status==='not_due'?'This routine is not scheduled for today.':auto?.status==='completed'?'Your existing app record confirms completion.':auto?.status==='missed'?'It was due today and is not fully completed.':'Routine status unavailable.';
- return `<div class="rating-auto-row" data-rating-routine="${key}"><span class="rating-auto-dot ${cls}"></span><div><b>${esc(name)}</b><small>${esc(detail+matched)}</small></div><span class="tag">${esc(label)}</span></div>`;
-}
-function renderDailyRatingHistory(history){
- const host=$('#daily-rating-history');if(!history?.length){host.innerHTML=empty('No saved ratings yet. Your first check-in will appear here.');return}
- host.innerHTML=history.map(item=>{const cats=item.categories||{};const score=key=>cats[key]?.score===null||cats[key]?.score===undefined?'—':Number(cats[key].score).toFixed(1);return `<div class="daily-rating-history-row"><div><b>${esc(longDateLabel(item.rating_date))}</b><small>${item.status==='complete'?'Completed':'Draft'} · Responsibility ${score('responsibility')} · Self-care ${score('selfcare')} · Happiness ${score('happiness')}${item.updated_at?' · Updated '+esc(String(item.updated_at).replace('T',' ').slice(0,16)):''}</small></div><button class="mini-btn" type="button" data-rating-history-date="${esc(item.rating_date)}">Open</button></div>`}).join('');
-}
-function renderDailyRatingSettings(config){
- $('#rating-reminder-enabled').checked=Boolean(config.enabled);$('#rating-reminder-time').value=config.reminder_time||'22:00';
- for(const key of ['responsibility','selfcare','happiness']){$('#rating-weight-'+key).value=Number(config.category_weights?.[key]||1);$('#rating-label-'+key).value=config.category_labels?.[key]||dailyRatingCategoryNames[key]}
- const labels={responsibility:'Responsibility',selfcare:'Self-care',happiness:'Happiness'};
- const criteria=config.criteria||{};
- $('#daily-rating-criteria-settings').innerHTML=Object.entries(dailyRatingCriterionMeta).map(([key,meta])=>{const item=criteria[key]||{label:meta.label,enabled:true,weight:1};return `<label class="rating-criteria-setting"><input type="checkbox" data-rating-enabled="${key}" ${item.enabled?'checked':''} aria-label="Enable ${esc(item.label||meta.label)}"><input type="text" maxlength="60" data-rating-label="${key}" value="${esc(item.label||meta.label)}" aria-label="${esc(meta.label)} label"><input type="number" min="1" max="10" step="1" data-rating-weight="${key}" value="${Number(item.weight||1)}" aria-label="${esc(meta.label)} intensity"><small class="rating-criteria-name">${esc(labels[meta.category])} · ${esc(meta.help)}</small></label>`}).join('');
-}
-function renderDailyRating(data){
- dailyRatingState=data;dailyRatingDate=data.date||today;dailyRatingDirty=false;const a=data.answers||{};
- $('#daily-rating-date').value=dailyRatingDate;$('#rating-study-rating').value=a.study_rating??'';$('#rating-study-necessary').checked=a.study_necessary!==false;$('#rating-prayer').value=a.prayer||'';$('#rating-healthy-eating').value=a.healthy_eating||'';$('#rating-brush-teeth').value=a.brush_teeth||'';$('#rating-prepare-food').checked=Boolean(a.prepare_food);$('#rating-movies-matches').checked=Boolean(a.movies_matches);$('#rating-gaming').checked=Boolean(a.gaming);
- const config=data.config||dailyRatingConfig();
- for(const [key,meta] of Object.entries(dailyRatingCriterionMeta)){const label=$('#rating-'+key.replaceAll('_','-')+'-label');if(label)label.textContent=config.criteria?.[key]?.label||meta.label}
- $('#daily-rating-auto-routines').innerHTML=['shower','nails','treadmill'].map(key=>dailyRatingAutoStatus(key,data.automatic?.routines?.[key]||{})).join('');
- const meal=data.automatic?.outside_meal||{};const mealRow=$('#daily-rating-outside-meal');mealRow.querySelector('.rating-auto-dot').className='rating-auto-dot '+(meal.done?'good':'');mealRow.querySelector('small').textContent=meal.done?`Confirmed eaten in Meals${meal.name?' · '+meal.name:''}`:meal.found?`Planned but not confirmed as eaten${meal.name?' · '+meal.name:''}`:'No outside meal is marked as eaten in Meals today.';
- renderDailyRatingSettings(config);renderDailyRatingHistory(data.history||[]);dailyRatingPreview();
-}
-function setDailyRatingFormEnabled(enabled){
- const available=Boolean(enabled&&!dailyRatingSaving);
- $('#daily-rating-save').disabled=!available;
- $$('#daily-rating .daily-rating-grid input, #daily-rating .daily-rating-grid select').forEach(control=>control.disabled=!available);
- if(available)dailyRatingPreview();
- ['daily-rating-prev','daily-rating-next','daily-rating-today','daily-rating-date'].forEach(id=>{const control=$('#'+id);if(control)control.disabled=!available||(id==='daily-rating-next'&&dailyRatingDate>=today)});
-}
-async function loadDailyRating(day=dailyRatingDate||today){
- const requestedDay=String(day||today);
- if(!/^\d{4}-\d{2}-\d{2}$/.test(requestedDay)||requestedDay>today){toast('Choose today or a past date.');return}
- const requestId=++dailyRatingLoadSequence;
- if(dailyRatingAbortController)dailyRatingAbortController.abort();
- const controller=new AbortController();dailyRatingAbortController=controller;dailyRatingLoading=true;dailyRatingDate=requestedDay;dailyRatingDirty=false;
- let timedOut=false;const timeoutId=setTimeout(()=>{timedOut=true;controller.abort()},20000);
- $('#daily-rating-date').value=requestedDay;$('#daily-rating-save-state').textContent='Loading…';$('#daily-rating-load-error').hidden=true;setDailyRatingFormEnabled(false);
- try{
-  const raw=await api('daily-rating?day='+encodeURIComponent(requestedDay),{signal:controller.signal});
-  if(requestId!==dailyRatingLoadSequence)return;
-  if(!raw||typeof raw!=='object'||Array.isArray(raw)||(raw.date&&raw.date!==requestedDay))throw Error('The server returned data for a different day.');
-  // Older/newer add-on revisions may omit optional response fields. Fill those
-  // from their dedicated endpoint/cache instead of losing an otherwise valid save.
-  let config=raw.config&&typeof raw.config==='object'&&!Array.isArray(raw.config)?raw.config:null;
-  if(!config)config=await api('daily-rating/settings',{signal:controller.signal});
-  const answers=raw.answers&&typeof raw.answers==='object'&&!Array.isArray(raw.answers)?raw.answers:{};
-  const automatic=raw.automatic&&typeof raw.automatic==='object'&&!Array.isArray(raw.automatic)?raw.automatic:{routines:{},outside_meal:{found:false,done:false,status:'not_logged',name:''}};
-  const data={...raw,date:requestedDay,config,answers,automatic,history:Array.isArray(raw.history)?raw.history:(cache.daily_rating_history||[]),categories:raw.categories&&typeof raw.categories==='object'?raw.categories:{},status:raw.status||'draft'};
-  if(requestId!==dailyRatingLoadSequence)return;
-  renderDailyRating(data);
- }catch(error){
-  if(requestId!==dailyRatingLoadSequence||(error?.name==='AbortError'&&!timedOut))return;
-  $('#daily-rating-save-state').textContent='Could not load this check-in';$('#daily-rating-load-error').hidden=false;
-  console.error('Daily Rating load failed for',requestedDay,error);
- }finally{clearTimeout(timeoutId);if(requestId===dailyRatingLoadSequence){dailyRatingLoading=false;dailyRatingAbortController=null;setDailyRatingFormEnabled(Boolean(dailyRatingState&&dailyRatingState.date===requestedDay&&$('#daily-rating-load-error').hidden))}}
-}
-async function saveDailyRating(){
- if(dailyRatingLoading||dailyRatingSaving||!dailyRatingState||dailyRatingState.date!==dailyRatingDate){toast('Load this check-in before saving.');return}
- const button=$('#daily-rating-save'),savedDate=dailyRatingDate,answers=dailyRatingAnswers();dailyRatingSaving=true;button.textContent='Saving…';setDailyRatingFormEnabled(false);
- try{const result=await api('daily-rating',{method:'POST',body:JSON.stringify({data:{date:savedDate,answers}})});if(dailyRatingDate===savedDate)renderDailyRating(result);toast(result.status==='complete'?'Daily rating saved 💗':'Draft saved · finish the remaining questions');}
- catch(error){toast(error.message)}finally{dailyRatingSaving=false;button.textContent='Save daily rating';setDailyRatingFormEnabled(Boolean(dailyRatingState&&dailyRatingState.date===dailyRatingDate&&$('#daily-rating-load-error').hidden&&!dailyRatingLoading))}
-}
-async function saveDailyRatingSettings(event){
- event.preventDefault();const button=$('#daily-rating-settings-save'),status=$('#daily-rating-settings-status');button.disabled=true;status.textContent='Saving…';
- try{
-  const criteria={};for(const key of Object.keys(dailyRatingCriterionMeta)){const label=$(`[data-rating-label="${key}"]`),weight=$(`[data-rating-weight="${key}"]`),enabled=$(`[data-rating-enabled="${key}"]`);criteria[key]={label:label.value.trim(),weight:Number(weight.value),enabled:enabled.checked}}
-  const category_weights={responsibility:Number($('#rating-weight-responsibility').value),selfcare:Number($('#rating-weight-selfcare').value),happiness:Number($('#rating-weight-happiness').value)};
-  const category_labels={responsibility:$('#rating-label-responsibility').value.trim(),selfcare:$('#rating-label-selfcare').value.trim(),happiness:$('#rating-label-happiness').value.trim()};
-  const config=await api('daily-rating/settings',{method:'POST',body:JSON.stringify({data:{enabled:$('#rating-reminder-enabled').checked,reminder_time:$('#rating-reminder-time').value,category_weights,category_labels,criteria}})});
-  status.textContent='Settings saved';const wasOpen=!$('#daily-rating-settings-content').hidden;await loadDailyRating(dailyRatingDate);await refresh();$('#daily-rating-settings-content').hidden=!wasOpen;$('#daily-rating-settings-toggle').setAttribute('aria-expanded',String(wasOpen));$('#daily-rating-settings-toggle').textContent=wasOpen?'Hide settings':'Show settings';toast('Daily rating settings saved');
- }catch(error){status.textContent='Could not save settings';toast(error.message)}finally{button.disabled=false}
-}
-$('#daily-rating').addEventListener('input',event=>{if(event.target.closest('.daily-rating-grid')&&event.target.matches('select,input[type=checkbox]')){dailyRatingDirty=true;dailyRatingPreview()}});
-$('#daily-rating').addEventListener('change',event=>{if(event.target.closest('.daily-rating-grid')&&event.target.matches('select,input[type=checkbox]')){dailyRatingDirty=true;dailyRatingPreview()}});
-$('#daily-rating-save').addEventListener('click',saveDailyRating);
-$('#daily-rating-retry').addEventListener('click',()=>loadDailyRating(dailyRatingDate));
-$('#daily-rating-date').addEventListener('change',event=>{if(event.target.value&&event.target.value<=today)loadDailyRating(event.target.value);else{event.target.value=dailyRatingDate;toast('Choose today or a past date.')}});
-$('#daily-rating-prev').addEventListener('click',()=>{const d=new Date(dailyRatingDate+'T12:00:00');d.setDate(d.getDate()-1);loadDailyRating(isoDate(d))});
-$('#daily-rating-next').addEventListener('click',()=>{const d=new Date(dailyRatingDate+'T12:00:00');d.setDate(d.getDate()+1);const next=isoDate(d);if(next<=today)loadDailyRating(next)});
-$('#daily-rating-today').addEventListener('click',()=>loadDailyRating(today));
-$('#daily-rating-settings-toggle').addEventListener('click',()=>{const panel=$('#daily-rating-settings-content'),open=panel.hidden;panel.hidden=!open;$('#daily-rating-settings-toggle').setAttribute('aria-expanded',String(open));$('#daily-rating-settings-toggle').textContent=open?'Hide settings':'Show settings'});
-$('#daily-rating-settings-form').addEventListener('submit',saveDailyRatingSettings);
-$('#daily-rating-history').addEventListener('click',event=>{const button=event.target.closest('[data-rating-history-date]');if(button)loadDailyRating(button.dataset.ratingHistoryDate)});
+function navigate(page){if(!titles[page]||!$('#'+CSS.escape(page)+'.page'))return;$$('.page').forEach(p=>p.classList.toggle('active',p.id===page));$$('#nav button').forEach(b=>{const active=b.dataset.page===page;b.classList.toggle('active',active);if(active)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});document.body.classList.toggle('inner-page',page!=='overview');$('#page-title').textContent=titles[page]||'XROB';if(page==='mikasa')loadMikasaStudio();if(page==='settings'){loadAppSettings();loadMikasaPreferences();loadMikasaPhotos();loadMikasaUpdateStatus()}if(page==='app-info'){loadSystemDiagnostics();loadMikasaUpdateStatus()}}
 
 $('#nav').addEventListener('click',e=>{let b=e.target.closest('[data-page]');if(b)navigate(b.dataset.page)});
 document.addEventListener('click',e=>{let calendarDay=e.target.closest('[data-calendar-date]');if(calendarDay){selectedCalendarDate=calendarDay.dataset.calendarDate;renderCalendar(cache.events||[])}let go=e.target.closest('[data-go]');if(go){navigate(go.dataset.go);if(go.hasAttribute('data-mikasa-open-photos')){const gallery=$('#mikasa-photo-gallery'),toggle=$('#mikasa-photo-gallery-toggle');if(gallery)gallery.hidden=false;if(toggle){toggle.textContent=`Hide Mikasa's pictures (${gallery?.dataset.photoCount||0})`;toggle.setAttribute('aria-expanded','true')}$('#mikasa-photo-card')?.scrollIntoView({behavior:'smooth',block:'center'})}}let del=e.target.closest('[data-delete]');if(del){let [r,id]=del.dataset.delete.split(':');if(!confirm('Delete this record? This cannot be undone.'))return;api(r+'/'+id,{method:'DELETE'}).then(()=>{toast('Deleted');refresh()}).catch(err=>toast(err.message))}let deleteMeal=e.target.closest('[data-delete-recipe]');if(deleteMeal){deleteRecipeOption(Number(deleteMeal.dataset.deleteRecipe));return}let done=e.target.closest('[data-taskdone]');if(done)api('tasks/'+done.dataset.taskdone,{method:'PATCH',body:JSON.stringify({data:{status:'done'}})}).then(()=>{toast('Task completed');refresh()});let pay=e.target.closest('[data-pay]');if(pay)api('bills/'+pay.dataset.pay+'/pay',{method:'POST'}).then(()=>{toast('Bill marked paid');refresh()}).catch(err=>toast(err.message));let editBill=e.target.closest('[data-edit-bill]');if(editBill){const b=(cache.bills||[]).find(x=>x.id===Number(editBill.dataset.editBill));if(b)openModal('bill',b)}let editPayment=e.target.closest('[data-edit-payment]');if(editPayment){const b=(cache.bills||[]).find(x=>x.id===Number(editPayment.dataset.editPayment));if(b)openModal('bill_payment',b)}let comp=e.target.closest('[data-complete]');if(comp)api('routines/'+comp.dataset.complete+'/complete',{method:'POST'}).then(()=>{toast('Routine completed');refresh()}).catch(err=>toast(err.message));let tomorrow=e.target.closest('[data-tomorrow]');if(tomorrow)api('routines/'+tomorrow.dataset.tomorrow+'/tomorrow',{method:'POST'}).then(result=>{toast(`${result.name||'Routine'} moved to tomorrow`);refresh()}).catch(err=>toast(err.message));let edit=e.target.closest('[data-edit-routine]');if(edit){const r=(cache.routines||[]).find(x=>x.id===Number(edit.dataset.editRoutine));if(r)openModal('routine',r)}let editRecord=e.target.closest('[data-edit-routine-record]');if(editRecord){const r=(cache.routines||[]).find(x=>x.id===Number(editRecord.dataset.editRoutineRecord));if(r)openModal('routine_record',{...r,completed_at:r.last_done||today})}let modal=e.target.closest('[data-modal]');if(modal)openModal(modal.dataset.modal)});
@@ -2810,7 +2630,7 @@ $('#mikasa-activity-search')?.addEventListener('input',()=>{if(mikasaActivitySea
 $('#mikasa-activity-refresh')?.addEventListener('click',()=>loadMikasaActivity());
 $('#mikasa-activity-newer')?.addEventListener('click',()=>{mikasaActivityOffset=Math.max(0,mikasaActivityOffset-MIKASA_ACTIVITY_PAGE_SIZE);loadMikasaActivity()});
 $('#mikasa-activity-older')?.addEventListener('click',()=>{mikasaActivityOffset=Math.min(Math.max(0,mikasaActivityTotal-1),mikasaActivityOffset+MIKASA_ACTIVITY_PAGE_SIZE);loadMikasaActivity()});
-$('#mikasa-activity-clear')?.addEventListener('click',async()=>{if(!confirm('Clear all Mikasa activity logs? This will not delete conversation history or your saved app records.'))return;try{const result=await api('mikasa/activity/clear',{method:'POST',body:JSON.stringify({data:{confirm:'CLEAR'}})});mikasaActivityOffset=0;toast(`${result.deleted} activity records deleted`);await loadMikasaActivity()}catch(error){toast(error.message)}});
+$('#mikasa-activity-clear')?.addEventListener('click',async()=>{if(!confirm('Clear Mikasa activity, chat history and unresolved/ignored message records from exports? Learned replies and all your XROB records will be kept. This cannot be undone.'))return;try{const result=await api('mikasa/history/clear',{method:'POST',body:JSON.stringify({data:{confirm:'CLEAR'}})});mikasaActivityOffset=0;const d=result.deleted||{};toast(`Cleared ${d.activity||0} activity, ${d.conversations||0} chat and ${d.missed||0} missed records`);await Promise.allSettled([loadMikasaActivity(),loadMikasaChatHistory(),loadMikasaContextPreview()])}catch(error){toast(error.message)}});
 
 async function sendMikasaChat(message){
  const history=$('#mikasa-chat-history'),input=$('#mikasa-chat-input'),button=$('#mikasa-chat-send');if(!message.trim()||button.disabled)return;
@@ -2824,6 +2644,7 @@ async function sendMikasaChat(message){
 $('#mikasa-chat-form')?.addEventListener('submit',event=>{event.preventDefault();sendMikasaChat($('#mikasa-chat-input').value)});
 $('#mikasa-chat-input')?.addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();$('#mikasa-chat-form').requestSubmit()}});
 $$('[data-mikasa-prompt]').forEach(button=>button.addEventListener('click',()=>sendMikasaChat(button.dataset.mikasaPrompt)));
+$('#mikasa-context-refresh')?.addEventListener('click',loadMikasaContextPreview);
 async function loadMikasaContextPreview(){
  const host=$('#mikasa-context-sources'),weight=$('#mikasa-context-weight');if(!host)return;
  try{
@@ -2848,7 +2669,7 @@ async function loadMikasaChatHistory(){
 
 async function loadMikasaStudio(){
  if(mikasaStudioPromise)return mikasaStudioPromise;
- mikasaStudioPromise=(async()=>{await Promise.allSettled([loadMikasaChatHistory(),loadMikasaActivity()]);})().finally(()=>{mikasaStudioPromise=null});
+ mikasaStudioPromise=(async()=>{await Promise.allSettled([loadMikasaChatHistory(),loadMikasaActivity(),loadMikasaContextPreview()]);})().finally(()=>{mikasaStudioPromise=null});
  return mikasaStudioPromise;
 }
 
