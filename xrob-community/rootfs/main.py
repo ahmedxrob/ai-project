@@ -1,0 +1,1051 @@
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import json
+import logging
+import os
+import secrets
+import sqlite3
+import sys
+import uuid
+from contextlib import asynccontextmanager, contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import httpx
+from cryptography.fernet import Fernet, InvalidToken
+from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi.responses import FileResponse
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from pydantic import BaseModel, Field
+
+# Allow independent agent files to import the shared contract even when this
+# add-on launches the file as __main__.
+sys.modules.setdefault("main", sys.modules[__name__])
+
+# --- Configuration and secret storage ---
+@dataclass(frozen=True)
+class Settings:
+    admin_username: str = os.getenv("ADMIN_USERNAME", "admin")
+    admin_password: str = os.getenv("ADMIN_PASSWORD", "change-this-password")
+    encryption_key: str = os.getenv("ENCRYPTION_KEY", "")
+    timezone: str = os.getenv("APP_TIMEZONE", "Africa/Casablanca")
+    telegram_group_id: str = os.getenv("TELEGRAM_GROUP_ID", "")
+    api_football_key: str = os.getenv("API_FOOTBALL_KEY", "")
+    football_data_token: str = os.getenv("FOOTBALL_DATA_TOKEN", "")
+    database_path: str = os.getenv("DATABASE_PATH", "/data/community.db")
+    log_level: str = os.getenv("LOG_LEVEL", "INFO")
+
+
+settings = Settings()
+
+
+class SecretStoreError(RuntimeError):
+    pass
+
+
+def _fernet() -> Fernet:
+    key = settings.encryption_key.strip()
+    if not key or key == "PASTE_GENERATED_FERNET_KEY_HERE":
+        raise SecretStoreError(
+            "Encryption key is missing. Keep the add-on encryption_key option or the persistent /config/encryption.key file available before saving bot tokens."
+        )
+    try:
+        return Fernet(key.encode("ascii"))
+    except (ValueError, TypeError) as exc:
+        raise SecretStoreError("ENCRYPTION_KEY is invalid. Generate a new Fernet key.") from exc
+
+
+def encrypt_secret(value: str) -> str:
+    if not value or not value.strip():
+        raise SecretStoreError("A non-empty secret is required.")
+    return _fernet().encrypt(value.strip().encode("utf-8")).decode("ascii")
+
+
+def decrypt_secret(value: str) -> str:
+    try:
+        return _fernet().decrypt(value.encode("ascii")).decode("utf-8")
+    except InvalidToken as exc:
+        raise SecretStoreError("The saved secret cannot be decrypted. Check whether ENCRYPTION_KEY changed.") from exc
+
+# --- SQLite persistence ---
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _db_path() -> str:
+    path = Path(settings.database_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return str(path)
+
+
+@contextmanager
+def connection():
+    conn = sqlite3.connect(_db_path(), timeout=15)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA busy_timeout=15000")
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def init_db() -> None:
+    with connection() as conn:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS agents (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 0,
+                token_enc TEXT,
+                telegram_username TEXT,
+                config_json TEXT NOT NULL DEFAULT '{}',
+                poll_offset INTEGER NOT NULL DEFAULT 0,
+                last_scheduled_date TEXT,
+                last_seen_at TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                agent_id TEXT,
+                level TEXT NOT NULL DEFAULT 'info',
+                event_type TEXT NOT NULL,
+                message TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(agent_id) REFERENCES agents(id) ON DELETE SET NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_events_created ON events(created_at DESC);
+            """
+        )
+        defaults = [
+            (agent_class.default_id, agent_class.display_name, kind, agent_class.default_config(settings.timezone))
+            for kind, agent_class in available_agent_types().items()
+            if agent_class.default_id
+        ]
+        for agent_id, name, kind, config in defaults:
+            conn.execute(
+                """INSERT OR IGNORE INTO agents
+                   (id,name,kind,enabled,config_json,created_at,updated_at)
+                   VALUES (?,?,?,?,?,?,?)""",
+                (agent_id, name, kind, 0, json.dumps(config), utc_now(), utc_now()),
+            )
+        if settings.telegram_group_id:
+            conn.execute(
+                "INSERT OR IGNORE INTO app_settings(key,value,updated_at) VALUES(?,?,?)",
+                ("telegram_group_id", settings.telegram_group_id, utc_now()),
+            )
+        conn.execute(
+            "INSERT OR IGNORE INTO app_settings(key,value,updated_at) VALUES(?,?,?)",
+            ("timezone", settings.timezone, utc_now()),
+        )
+
+
+def row_to_agent(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "kind": row["kind"],
+        "enabled": bool(row["enabled"]),
+        "token_enc": row["token_enc"],
+        "telegram_username": row["telegram_username"],
+        "config": json.loads(row["config_json"] or "{}"),
+        "poll_offset": int(row["poll_offset"] or 0),
+        "last_scheduled_date": row["last_scheduled_date"],
+        "last_seen_at": row["last_seen_at"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def list_agents() -> list[dict[str, Any]]:
+    with connection() as conn:
+        rows = conn.execute("SELECT * FROM agents ORDER BY CASE kind WHEN 'community' THEN 0 WHEN 'weather' THEN 1 WHEN 'football' THEN 2 ELSE 3 END, name").fetchall()
+    return [row_to_agent(r) for r in rows]
+
+
+def get_agent(agent_id: str) -> dict[str, Any] | None:
+    with connection() as conn:
+        row = conn.execute("SELECT * FROM agents WHERE id=?", (agent_id,)).fetchone()
+    return row_to_agent(row) if row else None
+
+
+def add_agent(agent_id: str, name: str, kind: str, config: dict[str, Any]) -> None:
+    now = utc_now()
+    with connection() as conn:
+        conn.execute(
+            "INSERT INTO agents(id,name,kind,enabled,config_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
+            (agent_id, name, kind, 0, json.dumps(config), now, now),
+        )
+
+
+def update_agent(agent_id: str, **fields: Any) -> bool:
+    allowed = {"name", "enabled", "token_enc", "telegram_username", "config_json", "poll_offset", "last_scheduled_date", "last_seen_at"}
+    updates = {k: v for k, v in fields.items() if k in allowed}
+    if not updates:
+        return False
+    updates["updated_at"] = utc_now()
+    assignments = ",".join(f"{key}=?" for key in updates)
+    with connection() as conn:
+        cur = conn.execute(f"UPDATE agents SET {assignments} WHERE id=?", (*updates.values(), agent_id))
+    return cur.rowcount > 0
+
+
+def delete_agent(agent_id: str) -> bool:
+    with connection() as conn:
+        cur = conn.execute("DELETE FROM agents WHERE id=?", (agent_id,))
+    return cur.rowcount > 0
+
+
+def get_setting(key: str, default: str = "") -> str:
+    with connection() as conn:
+        row = conn.execute("SELECT value FROM app_settings WHERE key=?", (key,)).fetchone()
+    return str(row["value"]) if row else default
+
+
+def set_setting(key: str, value: str) -> None:
+    with connection() as conn:
+        conn.execute(
+            "INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            (key, value, utc_now()),
+        )
+
+
+def add_event(agent_id: str | None, event_type: str, message: str, level: str = "info") -> None:
+    with connection() as conn:
+        conn.execute(
+            "INSERT INTO events(agent_id,level,event_type,message,created_at) VALUES(?,?,?,?,?)",
+            (agent_id, level, event_type, message[:2000], utc_now()),
+        )
+
+
+def list_events(limit: int = 30) -> list[dict[str, Any]]:
+    with connection() as conn:
+        rows = conn.execute(
+            """SELECT e.*, a.name AS agent_name FROM events e
+               LEFT JOIN agents a ON a.id=e.agent_id
+               ORDER BY e.id DESC LIMIT ?""",
+            (max(1, min(limit, 100)),),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def update_offset(agent_id: str, offset: int) -> None:
+    update_agent(agent_id, poll_offset=offset)
+
+
+def mark_scheduled(agent_id: str, day: str) -> None:
+    update_agent(agent_id, last_scheduled_date=day)
+
+
+def mark_seen(agent_id: str) -> None:
+    update_agent(agent_id, last_seen_at=utc_now())
+
+# ``db`` keeps the familiar concise name used by the transport and scheduler.
+db = sys.modules[__name__]
+
+# --- Telegram transport and per-agent polling ---
+class TelegramHub:
+    """Runs one long-polling client per configured specialist bot token."""
+
+    def __init__(self) -> None:
+        self.tasks: dict[str, asyncio.Task] = {}
+        self.token_fingerprints: dict[str, str] = {}
+        self._monitor_task: asyncio.Task | None = None
+        self._started = False
+
+    async def start(self) -> None:
+        if self._started:
+            return
+        self._started = True
+        await self.sync()
+        self._monitor_task = asyncio.create_task(self._monitor(), name="telegram-hub-monitor")
+
+    async def stop(self) -> None:
+        self._started = False
+        if self._monitor_task:
+            self._monitor_task.cancel()
+            await asyncio.gather(self._monitor_task, return_exceptions=True)
+            self._monitor_task = None
+        tasks = list(self.tasks.values())
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self.tasks.clear()
+        self.token_fingerprints.clear()
+
+    async def _monitor(self) -> None:
+        while self._started:
+            await asyncio.sleep(20)
+            await self.sync()
+
+    async def sync(self) -> None:
+        desired: dict[str, tuple[str, dict[str, Any]]] = {}
+        for agent in db.list_agents():
+            if not agent["enabled"] or not agent["token_enc"]:
+                continue
+            try:
+                get_agent_class(agent["kind"])
+            except ValueError:
+                db.add_event(agent["id"], "telegram", f"Agent plugin '{agent['kind']}' is unavailable; bot polling is paused.", "warning")
+                continue
+            try:
+                token = decrypt_secret(agent["token_enc"])
+            except Exception as exc:
+                db.add_event(agent["id"], "telegram", f"Bot token could not be decrypted: {exc}", "error")
+                continue
+            desired[agent["id"]] = (token, agent)
+
+        for agent_id in list(self.tasks):
+            current = desired.get(agent_id)
+            if current and self.token_fingerprints.get(agent_id) == current[0]:
+                continue
+            task = self.tasks.pop(agent_id)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            self.token_fingerprints.pop(agent_id, None)
+
+        for agent_id, (token, agent) in desired.items():
+            task = self.tasks.get(agent_id)
+            if task and not task.done():
+                continue
+            self.token_fingerprints[agent_id] = token
+            self.tasks[agent_id] = asyncio.create_task(
+                self._poll_agent(agent_id, token, agent["name"]),
+                name=f"telegram-poll-{agent_id}",
+            )
+
+    async def validate_token(self, token: str) -> dict[str, Any]:
+        try:
+            async with httpx.AsyncClient(timeout=12) as client:
+                response = await client.get(f"https://api.telegram.org/bot{token}/getMe")
+                response.raise_for_status()
+                payload = response.json()
+        except httpx.HTTPError as exc:
+            # The token is part of the Bot API URL. Do not echo the exception URL.
+            raise ValueError(f"Telegram could not validate this token ({type(exc).__name__}).") from None
+        if not payload.get("ok"):
+            raise ValueError("Telegram rejected this bot token.")
+        result = payload.get("result") or {}
+        return {"id": result.get("id"), "username": result.get("username"), "first_name": result.get("first_name")}
+
+    async def send_message(self, agent_id: str, chat_id: str | int, text: str, reply_to: int | None = None) -> None:
+        agent = db.get_agent(agent_id)
+        if not agent or not agent["token_enc"]:
+            raise RuntimeError("This agent has no Telegram bot token configured.")
+        token = decrypt_secret(agent["token_enc"])
+        payload: dict[str, Any] = {"chat_id": chat_id, "text": text[:4096], "disable_web_page_preview": True}
+        if reply_to:
+            payload["reply_parameters"] = {"message_id": reply_to, "allow_sending_without_reply": True}
+        try:
+            async with httpx.AsyncClient(timeout=15) as client:
+                response = await client.post(f"https://api.telegram.org/bot{token}/sendMessage", json=payload)
+                response.raise_for_status()
+                result = response.json()
+        except httpx.HTTPError as exc:
+            # The token is part of the Bot API URL. Never persist the raw exception text.
+            raise RuntimeError(f"Telegram send request failed ({type(exc).__name__}).") from None
+        if not result.get("ok"):
+            raise RuntimeError(str(result.get("description", "Telegram sendMessage failed")))
+
+    async def _poll_agent(self, agent_id: str, token: str, agent_name: str) -> None:
+        offset = (db.get_agent(agent_id) or {}).get("poll_offset", 0)
+        db.add_event(agent_id, "telegram", f"Polling started for {agent_name}.")
+        timeout = httpx.Timeout(connect=10, read=40, write=15, pool=10)
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                await self._set_command_menu(client, token, agent_id)
+                while self._started:
+                    try:
+                        response = await client.post(
+                            f"https://api.telegram.org/bot{token}/getUpdates",
+                            json={"offset": offset, "timeout": 30, "allowed_updates": ["message"]},
+                        )
+                        response.raise_for_status()
+                        payload = response.json()
+                        if not payload.get("ok"):
+                            raise RuntimeError(str(payload.get("description", "getUpdates failed")))
+                        for update in payload.get("result", []):
+                            update_id = int(update.get("update_id", 0))
+                            offset = max(offset, update_id + 1)
+                            db.update_offset(agent_id, offset)
+                            try:
+                                await self._handle_update(agent_id, token, update)
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception as exc:
+                                log.exception("Error handling Telegram update for %s", agent_id)
+                                db.add_event(agent_id, "telegram", f"Update handler error: {exc}", "error")
+                    except asyncio.CancelledError:
+                        raise
+                    except (httpx.HTTPError, ValueError, RuntimeError) as exc:
+                        # Never include httpx's exception text here: its request URL contains the bot token.
+                        safe_error = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
+                        db.add_event(agent_id, "telegram", f"Polling error: {safe_error}; retrying.", "warning")
+                        await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            raise
+        finally:
+            db.add_event(agent_id, "telegram", f"Polling stopped for {agent_name}.", "warning")
+
+
+    async def _set_command_menu(self, client: httpx.AsyncClient, token: str, agent_id: str) -> None:
+        agent = db.get_agent(agent_id)
+        if not agent:
+            return
+        try:
+            response = await client.post(
+                f"https://api.telegram.org/bot{token}/setMyCommands",
+                json={"commands": get_agent_class(agent["kind"]).telegram_commands},
+            )
+            response.raise_for_status()
+            if not response.json().get("ok"):
+                db.add_event(agent_id, "telegram", "Telegram command menu could not be configured.", "warning")
+        except Exception as exc:
+            safe_error = type(exc).__name__
+            db.add_event(agent_id, "telegram", f"Could not configure Telegram command menu ({safe_error}).", "warning")
+
+    async def _handle_update(self, agent_id: str, token: str, update: dict[str, Any]) -> None:
+        message = update.get("message")
+        if not message or not isinstance(message, dict):
+            return
+        text = str(message.get("text") or "").strip()
+        if not text:
+            return
+        chat = message.get("chat") or {}
+        chat_id = chat.get("id")
+        if chat_id is None:
+            return
+        chat_type = str(chat.get("type", "private"))
+        message_id = message.get("message_id")
+        agent = db.get_agent(agent_id)
+        if not agent:
+            return
+        db.mark_seen(agent_id)
+
+        me = agent.get("telegram_username") or ""
+        command, argument, addressed = self._parse_message(text, me, agent["kind"])
+        if chat_type in {"group", "supergroup"} and not addressed:
+            return
+        if not command:
+            return
+
+        try:
+            response = await self._dispatch(agent, command, argument, chat_id)
+        except Exception as exc:
+            db.add_event(agent_id, "telegram", f"Command {command} failed: {exc}", "error")
+            response = f"I could not complete that request: {exc}"
+        if response:
+            try:
+                await self.send_message(agent_id, chat_id, response, int(message_id) if message_id else None)
+                db.add_event(agent_id, "telegram", f"Replied to {command} in {chat_type}.")
+            except Exception as exc:
+                db.add_event(agent_id, "telegram", f"Could not send reply: {exc}", "error")
+
+    @staticmethod
+    def _parse_message(text: str, username: str, agent_kind: str | None = None) -> tuple[str, str, bool]:
+        value = text.strip()
+        if not value:
+            return "", "", False
+        addressed = False
+        if value.startswith("/"):
+            first, _, rest = value.partition(" ")
+            raw = first[1:]
+            if "@" in raw:
+                command, target = raw.split("@", 1)
+                if username and target.casefold() != username.casefold():
+                    return "", "", False
+                addressed = True
+            else:
+                command = raw
+                addressed = False
+            return command.casefold(), rest.strip(), addressed
+        if username:
+            marker = "@" + username
+            index = value.casefold().find(marker.casefold())
+            if index >= 0:
+                addressed = True
+                value = (value[:index] + value[index + len(marker):]).strip(" ,:;\n")
+        if agent_kind:
+            try:
+                agent_class = get_agent_class(agent_kind)
+            except ValueError:
+                return "", "", addressed
+            lowered = value.casefold()
+            if any(word in lowered for word in agent_class.natural_language_triggers):
+                return agent_class.natural_language_command, value, addressed
+        return "", "", addressed
+
+    async def _dispatch(self, agent: dict[str, Any], command: str, argument: str, chat_id: int | str) -> str:
+        specialist = create_agent(agent["kind"], agent["config"])
+        return await specialist.handle_command(command, argument, chat_id)
+
+
+# --- Persistent daily scheduler ---
+class DailyScheduler:
+    """Small persistent daily scheduler; last-run dates live in SQLite."""
+
+    def __init__(self, hub: TelegramHub) -> None:
+        self.hub = hub
+        self.task: asyncio.Task | None = None
+        self.running = False
+        self._warned_missing_group: set[tuple[str, str]] = set()
+
+    async def start(self) -> None:
+        if self.task and not self.task.done():
+            return
+        self.running = True
+        self.task = asyncio.create_task(self._loop(), name="community-daily-scheduler")
+
+    async def stop(self) -> None:
+        self.running = False
+        if self.task:
+            self.task.cancel()
+            await asyncio.gather(self.task, return_exceptions=True)
+            self.task = None
+
+    async def _loop(self) -> None:
+        while self.running:
+            try:
+                await self.tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("Daily scheduler tick failed")
+                db.add_event(None, "scheduler", "Scheduler tick failed. Check application logs.", "error")
+            await asyncio.sleep(20)
+
+    async def tick(self) -> None:
+        for agent in db.list_agents():
+            if not agent["enabled"]:
+                continue
+            try:
+                agent_class = get_agent_class(agent["kind"])
+            except ValueError:
+                db.add_event(agent["id"], "scheduler", f"Agent plugin '{agent['kind']}' is unavailable; schedule skipped.", "warning")
+                continue
+            if not agent_class.scheduled:
+                continue
+            if not agent["token_enc"]:
+                continue
+            config = agent["config"]
+            timezone = str(config.get("timezone", db.get_setting("timezone", "Africa/Casablanca")))
+            try:
+                now = datetime.now(ZoneInfo(timezone))
+            except Exception:
+                now = datetime.now(ZoneInfo("Africa/Casablanca"))
+                db.add_event(agent["id"], "scheduler", f"Invalid timezone {timezone}; using Africa/Casablanca.", "warning")
+            schedule_time = str(config.get("daily_time", "07:00"))
+            try:
+                hour, minute = (int(x) for x in schedule_time.split(":", 1))
+                if not (0 <= hour <= 23 and 0 <= minute <= 59):
+                    raise ValueError
+            except ValueError:
+                db.add_event(agent["id"], "scheduler", f"Invalid daily time: {schedule_time}", "error")
+                continue
+            if (now.hour, now.minute) < (hour, minute):
+                continue
+            day = now.date().isoformat()
+            if agent.get("last_scheduled_date") == day:
+                continue
+            group_id = str(config.get("group_id") or db.get_setting("telegram_group_id", "")).strip()
+            if not group_id:
+                key = (agent["id"], day)
+                if key not in self._warned_missing_group:
+                    db.add_event(agent["id"], "scheduler", "Daily run is waiting for a Telegram group ID. Use /id in the group and save it in Settings.", "warning")
+                    self._warned_missing_group.add(key)
+                continue
+            # Mark before sending to prevent duplicate posts after a temporary network error.
+            db.mark_scheduled(agent["id"], day)
+            try:
+                report = await create_agent(agent["kind"], config).report()
+                await self.hub.send_message(agent["id"], group_id, report)
+                db.add_event(agent["id"], "scheduler", f"Daily {agent['name']} report posted to Telegram.")
+            except Exception as exc:
+                db.add_event(agent["id"], "scheduler", f"Daily run failed: {exc}. Use Run now to retry.", "error")
+                log.exception("Scheduled run failed for %s", agent["id"])
+
+# --- Independent specialist plugin registry ---
+log = logging.getLogger("xrob-community.agents")
+
+class AgentError(RuntimeError):
+    """An expected error from an agent's external service or business logic."""
+
+
+class BaseAgent:
+    kind = "base"
+    sort_order = 100
+    display_name = "Specialist"
+    description = "A specialist in your XROB Community."
+    icon = "✧"
+    default_id = ""
+    protected = False
+    scheduled = True
+    telegram_commands: list[dict[str, str]] = [
+        {"command": "help", "description": "Show commands and capabilities"},
+        {"command": "id", "description": "Show this chat ID"},
+    ]
+    natural_language_triggers: tuple[str, ...] = ()
+    natural_language_command = "help"
+    settings_fields: list[dict[str, Any]] = []
+    config_fields: set[str] = set()
+
+    def __init__(self, config: dict[str, Any]):
+        self.config = dict(config or {})
+
+    @classmethod
+    def default_config(cls, timezone: str) -> dict[str, Any]:
+        return {"timezone": timezone}
+
+    @classmethod
+    def validate_config(cls, incoming: dict[str, Any], existing: dict[str, Any]) -> dict[str, Any]:
+        """Shared config validation; each plugin declares only its own keys."""
+        if not isinstance(incoming, dict):
+            raise ValueError("Agent config must be an object")
+        result = dict(existing or {})
+        for key, value in incoming.items():
+            if key not in cls.config_fields:
+                continue
+            if key in {"favorite_teams", "favorite_leagues"}:
+                if not isinstance(value, list) or len(value) > 40 or any(not isinstance(x, str) or len(x) > 80 for x in value):
+                    raise ValueError(f"{key} must be a list of up to 40 short text values")
+                result[key] = [x.strip() for x in value if x.strip()]
+            elif key in {"latitude", "longitude"}:
+                try:
+                    number = float(value)
+                except (TypeError, ValueError):
+                    raise ValueError(f"{key} must be a number") from None
+                low, high = (-90, 90) if key == "latitude" else (-180, 180)
+                if not low <= number <= high:
+                    raise ValueError(f"{key} must be between {low} and {high}")
+                result[key] = number
+            elif key == "daily_time":
+                import re
+                if not isinstance(value, str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", value):
+                    raise ValueError("daily_time must use HH:MM (24-hour) format")
+                result[key] = value
+            elif key in {"rain_alert_percent", "max_recommendations"}:
+                try:
+                    number = int(value)
+                except (TypeError, ValueError):
+                    raise ValueError(f"{key} must be an integer") from None
+                result[key] = max(0, min(100 if key == "rain_alert_percent" else 10, number))
+                if key == "max_recommendations":
+                    result[key] = max(1, result[key])
+            elif key == "send_daily_summary":
+                if not isinstance(value, bool):
+                    raise ValueError("send_daily_summary must be true or false")
+                result[key] = value
+            elif isinstance(value, bool):
+                result[key] = value
+            elif isinstance(value, (int, float)):
+                result[key] = value
+            elif isinstance(value, str):
+                if len(value) > 100:
+                    raise ValueError(f"{key} must be short text")
+                if key == "timezone":
+                    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+                    try:
+                        ZoneInfo(value.strip())
+                    except (ZoneInfoNotFoundError, ValueError):
+                        raise ValueError("Unknown timezone. Use an IANA timezone such as Africa/Casablanca.") from None
+                result[key] = value.strip()
+            else:
+                result[key] = value
+        return result
+
+    async def report(self) -> str:
+        raise NotImplementedError
+
+    async def handle_command(self, command: str, argument: str, chat_id: int | str) -> str:
+        if command in {"start", "help"}:
+            return f"{self.icon} {self.display_name} is ready."
+        if command in {"id", "chatid"}:
+            return f"This chat ID is: {chat_id}"
+        if command in {"report", "status"}:
+            return await self.report()
+        return "I didn't recognize that command. Use /help to see what this specialist can do."
+
+
+_AGENT_TYPES: dict[str, type[BaseAgent]] = {}
+_DISCOVERED = False
+
+
+def discover_agents(force: bool = False, plugin_root: Path | None = None) -> dict[str, type[BaseAgent]]:
+    """Load one ``Agent`` class from every direct ``*.py`` file in agents/.
+
+    Filenames are for humans (``weatherpro.py``); each class's ``kind`` is the
+    stable database/API identifier (``weather``). These intentionally differ.
+    """
+    global _AGENT_TYPES, _DISCOVERED
+    if _DISCOVERED and not force and plugin_root is None:
+        return dict(_AGENT_TYPES)
+
+    discovered: dict[str, type[BaseAgent]] = {}
+    folder = plugin_root or (Path(__file__).resolve().parent / "agents")
+    for source in sorted(folder.glob("*.py")):
+        if source.name == "__init__.py" or source.stem.startswith("_"):
+            continue
+        module_name = f"xrob_community_agent_{source.stem}"
+        spec = importlib.util.spec_from_file_location(module_name, source)
+        if spec is None or spec.loader is None:
+            log.warning("Skipping agent plugin with invalid import spec: %s", source.name)
+            continue
+        module = importlib.util.module_from_spec(spec)
+        import sys
+        sys.modules[module_name] = module
+        try:
+            spec.loader.exec_module(module)
+        except Exception:
+            sys.modules.pop(module_name, None)
+            log.exception("Could not load agent plugin %s", source.name)
+            continue
+        agent_class = getattr(module, "Agent", None)
+        if not isinstance(agent_class, type) or not issubclass(agent_class, BaseAgent):
+            log.warning("Agent plugin %s has no Agent(BaseAgent) class", source.name)
+            continue
+        kind = str(getattr(agent_class, "kind", "")).strip()
+        if not kind or kind == "base":
+            log.warning("Agent plugin %s has an empty or reserved kind", source.name)
+            continue
+        if kind in discovered:
+            log.error("Duplicate agent kind '%s' in %s; keeping the first plugin", kind, source.name)
+            continue
+        discovered[kind] = agent_class
+
+    _AGENT_TYPES = dict(sorted(discovered.items(), key=lambda item: (item[1].sort_order, item[0])))
+    _DISCOVERED = plugin_root is None
+    return dict(_AGENT_TYPES)
+
+
+def available_agent_types() -> dict[str, type[BaseAgent]]:
+    return discover_agents()
+
+
+def get_agent_class(kind: str) -> type[BaseAgent]:
+    agent_class = available_agent_types().get(kind)
+    if agent_class is None:
+        raise ValueError(f"Unsupported agent type: {kind}")
+    return agent_class
+
+
+def create_agent(kind: str, config: dict[str, Any]) -> BaseAgent:
+    return get_agent_class(kind)(config)
+
+
+# --- FastAPI application and dashboard API ---
+logging.basicConfig(level=getattr(logging, settings.log_level.upper(), logging.INFO))
+log = logging.getLogger("xrob-community")
+
+BASE_DIR = Path(__file__).resolve().parent
+security = HTTPBasic(auto_error=True)
+hub = TelegramHub()
+scheduler = DailyScheduler(hub)
+
+
+class AgentCreate(BaseModel):
+    kind: str = Field(min_length=2, max_length=40)
+    name: str = Field(min_length=2, max_length=48)
+
+
+class AgentUpdate(BaseModel):
+    enabled: bool | None = None
+    config: dict[str, Any] | None = None
+    name: str | None = Field(default=None, min_length=2, max_length=48)
+
+
+class TokenUpdate(BaseModel):
+    token: str = Field(min_length=20, max_length=256)
+
+
+class SettingsUpdate(BaseModel):
+    telegram_group_id: str = Field(default="", max_length=80)
+    timezone: str = Field(default="Africa/Casablanca", min_length=3, max_length=64)
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    if settings.admin_password in {"change-this-password", "replace-with-a-long-unique-password", ""}:
+        raise RuntimeError("Set a unique ADMIN_PASSWORD in .env before starting XROB Community.")
+    db.init_db()
+    await hub.start()
+    await scheduler.start()
+    db.add_event(None, "system", "XROB Community started.")
+    try:
+        yield
+    finally:
+        await scheduler.stop()
+        await hub.stop()
+        db.add_event(None, "system", "XROB Community stopped.", "warning")
+
+
+app = FastAPI(
+    title="XROB Community",
+    version="0.3.0",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+    lifespan=lifespan,
+)
+
+
+def require_admin(credentials: HTTPBasicCredentials = Depends(security)) -> str:
+    username_ok = secrets.compare_digest(credentials.username.encode(), settings.admin_username.encode())
+    password_ok = secrets.compare_digest(credentials.password.encode(), settings.admin_password.encode())
+    if not (username_ok and password_ok):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect dashboard credentials",
+            headers={"WWW-Authenticate": "Basic"},
+        )
+    return credentials.username
+
+
+def _safe_agent(agent: dict[str, Any]) -> dict[str, Any]:
+    task = hub.tasks.get(agent["id"])
+    return {
+        "id": agent["id"],
+        "name": agent["name"],
+        "kind": agent["kind"],
+        "enabled": agent["enabled"],
+        "configured": bool(agent["token_enc"]),
+        "online": bool(task and not task.done()),
+        "telegram_username": agent["telegram_username"],
+        "config": agent["config"],
+        "last_scheduled_date": agent["last_scheduled_date"],
+        "last_seen_at": agent["last_seen_at"],
+    }
+
+
+def _default_config(kind: str) -> dict[str, Any]:
+    agent_class = get_agent_class(kind)
+    return agent_class.default_config(db.get_setting("timezone", settings.timezone))
+
+
+def _validate_config(kind: str, incoming: dict[str, Any], existing: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return get_agent_class(kind).validate_config(incoming, existing)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/healthz")
+async def healthz():
+    return {"ok": True, "service": "xrob-community", "version": "0.3.0"}
+
+
+@app.get("/")
+async def dashboard(_: str = Depends(require_admin)):
+    return FileResponse(BASE_DIR / "www" / "index.html")
+
+
+@app.get("/api/agent-types")
+async def agent_types(_: str = Depends(require_admin)):
+    return [
+        {
+            "kind": kind,
+            "name": cls.display_name,
+            "description": cls.description,
+            "icon": cls.icon,
+            "scheduled": cls.scheduled,
+            "protected": cls.protected,
+            "settings_fields": cls.settings_fields,
+        }
+        for kind, cls in available_agent_types().items()
+    ]
+
+
+@app.get("/api/overview")
+async def overview(_: str = Depends(require_admin)):
+    agents = [_safe_agent(agent) for agent in db.list_agents()]
+    enabled = sum(1 for x in agents if x["enabled"])
+    online = sum(1 for x in agents if x["online"])
+    group_id = db.get_setting("telegram_group_id", settings.telegram_group_id)
+    events = db.list_events(8)
+    return {
+        "agents_total": len(agents),
+        "agents_enabled": enabled,
+        "agents_online": online,
+        "group_configured": bool(group_id),
+        "group_chat_id": group_id,
+        "timezone": db.get_setting("timezone", settings.timezone),
+        "providers": {
+            "weather": {"name": "Open-Meteo", "configured": True},
+            "football": {"name": "API-Football" if settings.api_football_key else "football-data.org", "configured": bool(settings.api_football_key or settings.football_data_token)},
+        },
+        "agents": agents,
+        "events": events,
+    }
+
+
+@app.get("/api/agents")
+async def agents(_: str = Depends(require_admin)):
+    return [_safe_agent(agent) for agent in db.list_agents()]
+
+
+@app.post("/api/agents")
+async def create_agent_route(payload: AgentCreate, _: str = Depends(require_admin)):
+    try:
+        agent_class = get_agent_class(payload.kind)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    agent_id = f"{payload.kind}-{uuid.uuid4().hex[:8]}"
+    config = _default_config(payload.kind)
+    try:
+        db.add_agent(agent_id, payload.name.strip(), payload.kind, config)
+    except Exception as exc:
+        raise HTTPException(409, f"Could not create agent: {exc}") from exc
+    db.add_event(agent_id, "agent", f"Created {payload.name} from {payload.kind} template.")
+    return _safe_agent(db.get_agent(agent_id))
+
+
+@app.patch("/api/agents/{agent_id}")
+async def update_agent_route(agent_id: str, payload: AgentUpdate, _: str = Depends(require_admin)):
+    agent = db.get_agent(agent_id)
+    if not agent:
+        raise HTTPException(404, "Agent not found")
+    fields: dict[str, Any] = {}
+    if payload.enabled is not None:
+        fields["enabled"] = int(payload.enabled)
+    if payload.name is not None:
+        fields["name"] = payload.name.strip()
+    if payload.config is not None:
+        config = _validate_config(agent["kind"], payload.config, agent["config"])
+        fields["config_json"] = __import__("json").dumps(config)
+    db.update_agent(agent_id, **fields)
+    await hub.sync()
+    db.add_event(agent_id, "agent", "Agent settings updated.")
+    return _safe_agent(db.get_agent(agent_id))
+
+
+@app.post("/api/agents/{agent_id}/token")
+async def update_agent_token(agent_id: str, payload: TokenUpdate, _: str = Depends(require_admin)):
+    agent = db.get_agent(agent_id)
+    if not agent:
+        raise HTTPException(404, "Agent not found")
+    try:
+        bot_info = await hub.validate_token(payload.token.strip())
+        encrypted = encrypt_secret(payload.token.strip())
+    except SecretStoreError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        # Never echo the Bot API URL: it contains the submitted token.
+        raise HTTPException(400, f"Telegram token validation failed ({type(exc).__name__}).") from None
+    db.update_agent(agent_id, token_enc=encrypted, telegram_username=bot_info.get("username"))
+    await hub.sync()
+    db.add_event(agent_id, "telegram", f"Connected Telegram bot @{bot_info.get('username') or 'unknown'}.")
+    return {"ok": True, "telegram_username": bot_info.get("username"), "first_name": bot_info.get("first_name")}
+
+
+@app.delete("/api/agents/{agent_id}")
+async def remove_agent(agent_id: str, _: str = Depends(require_admin)):
+    agent = db.get_agent(agent_id)
+    if not agent:
+        raise HTTPException(404, "Agent not found")
+    try:
+        protected = get_agent_class(agent["kind"]).protected
+    except ValueError:
+        protected = False  # Allow removal of records whose plugin folder was intentionally removed.
+    if protected:
+        raise HTTPException(400, "This core agent is protected. Disable it instead of deleting it.")
+    deleted = db.delete_agent(agent_id)
+    await hub.sync()
+    db.add_event(None, "agent", f"Removed agent {agent['name']}.", "warning")
+    return {"ok": deleted}
+
+
+@app.post("/api/agents/{agent_id}/run")
+async def run_agent_now(agent_id: str, _: str = Depends(require_admin)):
+    agent = db.get_agent(agent_id)
+    if not agent:
+        raise HTTPException(404, "Agent not found")
+    try:
+        agent_class = get_agent_class(agent["kind"])
+    except ValueError as exc:
+        raise HTTPException(409, f"Agent plugin is not installed: {agent['kind']}") from exc
+    if not agent_class.scheduled:
+        return {"ok": True, "report": await create_agent(agent["kind"], agent["config"]).report(), "posted": False}
+    try:
+        report = await create_agent(agent["kind"], agent["config"]).report()
+    except Exception as exc:
+        db.add_event(agent_id, "agent", f"Manual run failed: {exc}", "error")
+        raise HTTPException(502, str(exc)) from exc
+    group_id = str(agent["config"].get("group_id") or db.get_setting("telegram_group_id", "")).strip()
+    posted = False
+    if group_id and agent["token_enc"]:
+        try:
+            await hub.send_message(agent_id, group_id, report)
+            posted = True
+        except Exception as exc:
+            safe_error = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
+            db.add_event(agent_id, "telegram", f"Manual report could not be posted: {safe_error}", "error")
+            raise HTTPException(502, f"Report created but Telegram posting failed ({type(exc).__name__}).") from None
+    db.add_event(agent_id, "agent", "Manual report generated" + (" and posted to the group." if posted else " (not posted: group ID not configured)."))
+    return {"ok": True, "report": report, "posted": posted}
+
+
+@app.get("/api/settings")
+async def read_settings(_: str = Depends(require_admin)):
+    return {
+        "telegram_group_id": db.get_setting("telegram_group_id", settings.telegram_group_id),
+        "timezone": db.get_setting("timezone", settings.timezone),
+        "football_provider_configured": bool(settings.api_football_key or settings.football_data_token),
+        "football_provider": "API-Football" if settings.api_football_key else "football-data.org",
+    }
+
+
+@app.put("/api/settings")
+async def write_settings(payload: SettingsUpdate, _: str = Depends(require_admin)):
+    # Validate the requested timezone before persisting it.
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    try:
+        ZoneInfo(payload.timezone)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise HTTPException(400, "Unknown timezone. Use an IANA timezone such as Africa/Casablanca.") from exc
+    previous_timezone = db.get_setting("timezone", settings.timezone)
+    db.set_setting("telegram_group_id", payload.telegram_group_id.strip())
+    db.set_setting("timezone", payload.timezone.strip())
+    # Keep agents on the global timezone unless an individual agent already has a custom override.
+    for agent in db.list_agents():
+        config = dict(agent["config"])
+        if config.get("timezone") == previous_timezone or not config.get("timezone"):
+            config["timezone"] = payload.timezone.strip()
+            db.update_agent(agent["id"], config_json=__import__("json").dumps(config))
+    db.add_event(None, "settings", "Community settings updated.")
+    return {"ok": True}
+
+
+@app.get("/api/events")
+async def events(limit: int = 30, _: str = Depends(require_admin)):
+    return db.list_events(limit)
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(
+        app,
+        host="0.0.0.0",
+        port=int(os.getenv("PORT", "8088")),
+        proxy_headers=True,
+        forwarded_allow_ips="*",
+    )
