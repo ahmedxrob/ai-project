@@ -30,6 +30,7 @@ class Agent(BaseAgent):
     natural_language_triggers = ("weather", "forecast", "temperature", "rain", "sunny", "wind")
     natural_language_command = "weather"
     telegram_commands = [
+        {"command": "start", "description": "Start Weather Pro"},
         {"command": "weather", "description": "Get today's weather and forecast"},
         {"command": "forecast", "description": "Get the two-day forecast"},
         {"command": "id", "description": "Show this chat ID"},
