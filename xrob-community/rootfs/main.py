@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel, Field
@@ -757,7 +757,7 @@ logging.basicConfig(level=getattr(logging, settings.log_level.upper(), logging.I
 log = logging.getLogger("xrob-community")
 
 BASE_DIR = Path(__file__).resolve().parent
-security = HTTPBasic(auto_error=True)
+security = HTTPBasic(auto_error=False)
 hub = TelegramHub()
 scheduler = DailyScheduler(hub)
 
@@ -785,7 +785,7 @@ class SettingsUpdate(BaseModel):
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     if settings.admin_password in {"change-this-password", "replace-with-a-long-unique-password", ""}:
-        raise RuntimeError("Set a unique ADMIN_PASSWORD in .env before starting XROB Community.")
+        raise RuntimeError("Set a strong admin_password in the Home Assistant app Configuration before starting XROB Community.")
     db.init_db()
     await hub.start()
     await scheduler.start()
@@ -800,7 +800,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="XROB Community",
-    version="0.3.0",
+    version="0.3.1",
     docs_url=None,
     redoc_url=None,
     openapi_url=None,
@@ -808,7 +808,26 @@ app = FastAPI(
 )
 
 
-def require_admin(credentials: HTTPBasicCredentials = Depends(security)) -> str:
+def _is_trusted_ingress_request(request: Request) -> bool:
+    """Trust Home Assistant's authenticated ingress proxy, never a client header alone."""
+    peer = request.client.host if request.client else ""
+    return peer == "172.30.32.2" and bool(request.headers.get("x-ingress-path"))
+
+
+def require_admin(
+    request: Request,
+    credentials: HTTPBasicCredentials | None = Depends(security),
+) -> str:
+    # Home Assistant Ingress already authenticates the user. The direct Web UI
+    # port remains protected by HTTP Basic so LAN access is not anonymous.
+    if _is_trusted_ingress_request(request):
+        return request.headers.get("x-remote-user-name", "home-assistant")
+    if credentials is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Dashboard credentials required",
+            headers={"WWW-Authenticate": "Basic"},
+        )
     username_ok = secrets.compare_digest(credentials.username.encode(), settings.admin_username.encode())
     password_ok = secrets.compare_digest(credentials.password.encode(), settings.admin_password.encode())
     if not (username_ok and password_ok):
@@ -850,12 +869,17 @@ def _validate_config(kind: str, incoming: dict[str, Any], existing: dict[str, An
 
 @app.get("/healthz")
 async def healthz():
-    return {"ok": True, "service": "xrob-community", "version": "0.3.0"}
+    return {"ok": True, "service": "xrob-community", "version": "0.3.1"}
 
 
 @app.get("/")
 async def dashboard(_: str = Depends(require_admin)):
     return FileResponse(BASE_DIR / "www" / "index.html")
+
+
+@app.get("/logo.png")
+async def dashboard_logo(_: str = Depends(require_admin)):
+    return FileResponse(BASE_DIR / "www" / "logo.png", media_type="image/png")
 
 
 @app.get("/api/agent-types")
@@ -1046,6 +1070,5 @@ if __name__ == "__main__":
         app,
         host="0.0.0.0",
         port=int(os.getenv("PORT", "8088")),
-        proxy_headers=True,
-        forwarded_allow_ips="*",
+        proxy_headers=False,
     )
