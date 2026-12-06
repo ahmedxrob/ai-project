@@ -71,9 +71,10 @@ class Agent(BaseAgent):
         {"command": "id", "description": "Show this chat ID"},
         {"command": "help", "description": "Show Football Pro commands"},
     ]
-    config_fields = {"timezone", "daily_time", "favorite_teams", "favorite_leagues", "max_recommendations", "group_id"}
+    config_fields = {"timezone", "daily_time", "send_daily_summary", "favorite_teams", "favorite_leagues", "max_recommendations", "group_id"}
     settings_fields = [
         {"key": "daily_time", "label": "Daily match picks time", "type": "time", "default": "09:00"},
+        {"key": "send_daily_summary", "label": "Send one daily match update", "type": "checkbox", "default": True},
         {"key": "favorite_teams", "label": "Favourite teams (one per line)", "type": "list", "placeholder": "e.g. Real Madrid, Barcelona, Arsenal, Liverpool"},
         {"key": "favorite_leagues", "label": "Favourite leagues / competitions (one per line)", "type": "list", "default": list(DEFAULT_COMPETITIONS), "placeholder": "Premier League\nLaLiga\nUEFA Champions League"},
         {"key": "max_recommendations", "label": "Maximum recommendations", "type": "number", "min": 1, "max": 10, "default": 7},
@@ -84,6 +85,7 @@ class Agent(BaseAgent):
         return {
             "timezone": timezone,
             "daily_time": "09:00",
+            "send_daily_summary": True,
             "favorite_teams": [],
             "favorite_leagues": list(DEFAULT_COMPETITIONS),
             "max_recommendations": 7,
@@ -91,11 +93,7 @@ class Agent(BaseAgent):
 
     async def handle_command(self, command: str, argument: str, chat_id: int | str) -> str:
         if command in {"start", "help"}:
-            return (
-                "⚽ FOOTBALL PRO\nI follow the Premier League, LaLiga and UEFA Champions League by default. "
-                "Use /matches for today's games or /week for the next seven days. "
-                "Add your favourite clubs and competitions in XROB Community to put them first."
-            )
+            return "Hi! Send /matches for today's games or /week for the next seven days. Add your favourite teams in Configure to see them first."
         if command in {"matches", "football", "fixtures", "report", "status"}:
             return await self.report()
         if command == "week":
@@ -110,10 +108,7 @@ class Agent(BaseAgent):
             raise AgentError(f"Football Pro has an invalid timezone: {timezone}") from exc
         matches = await self._fixtures_for_range(today, max(1, min(days, 7)))
         if not matches:
-            return (
-                "⚽ FOOTBALL PRO\nNo fixtures were found today in your selected competitions. "
-                "Use /week to look seven days ahead or add more favourite leagues."
-            )
+            return "No matches found in your selected leagues today. Try /week to look ahead."
 
         favorite_teams = [str(x).strip().casefold() for x in self.config.get("favorite_teams", []) if str(x).strip()]
         favorite_leagues = {label.casefold() for label in _competition_names(self.config.get("favorite_leagues", []))}
@@ -132,26 +127,18 @@ class Agent(BaseAgent):
         scored.sort(key=lambda item: (-item[0], item[1].get("date", ""), item[1].get("time", ""), item[1].get("home", "")))
         limit = max(1, min(int(self.config.get("max_recommendations", 7)), 10))
         selected = scored[:limit]
-        period = "TODAY" if days <= 1 else "NEXT 7 DAYS"
-        lines = [f"⚽ FOOTBALL PRO · {period} · {today.isoformat()}"]
+        period = "Today's matches" if days <= 1 else "Matches over the next 7 days"
+        lines = [f"⚽ {period} · {today.strftime('%-d %b')}"]
         if not favorite_teams:
-            lines.append("Tip: add your favourite clubs in Configure to rank their matches first.")
+            lines.append("Add your favourite teams in Configure to put them first.")
         for score, match in selected:
             date_label = "Today" if match.get("date") == today.isoformat() else match.get("date", "Date TBC")
-            time_label = f" · {match['time']} (listed time)" if match.get("time") else " · time TBC"
-            if match.get("score"):
-                status = f" · FT {match['score']}"
-            elif match.get("favourite_team"):
-                status = " · ⭐ Favourite team"
-            elif score >= 3:
-                status = " · ☆ Favourite competition"
-            else:
-                status = ""
-            lines.append(
-                f"\n{date_label} · {match['home']} vs {match['away']}\n"
-                f"{match['league']}{time_label}{status}"
-            )
-        lines.append("\nData: Open-Matchday · daily CSV refresh · not a live-score feed")
+            time_label = f" · {match['time']}" if match.get("time") else " · time to be confirmed"
+            status = f" · final score {match['score']}" if match.get("score") else ""
+            if match.get("favourite_team"):
+                status += " · your team"
+            lines.append(f"\n{date_label}: {match['home']} vs {match['away']}\n{match['league']}{time_label}{status}")
+        lines.append("\nSource: Open-Matchday · refreshed daily, not live scores.")
         return "\n".join(lines)
 
     async def _fixtures_for_range(self, start: date, days: int) -> list[dict[str, str]]:
