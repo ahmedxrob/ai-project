@@ -5,7 +5,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 import httpx
 
-from main import AgentError, BaseAgent
+from main import AgentError, BaseAgent, settings
 
 
 class Agent(BaseAgent):
@@ -47,7 +47,6 @@ class Agent(BaseAgent):
     async def report(self) -> str:
         timezone = str(self.config.get("timezone", "Africa/Casablanca"))
         today = datetime.now(ZoneInfo(timezone)).date().isoformat()
-        from main import settings
         matches = await self._api_football(today) if settings.api_football_key else await self._football_data(today)
         if not matches:
             return "⚽ FOOTBALL PRO\nNo matching fixtures were returned for today. I will check again at the next scheduled update."
@@ -115,7 +114,7 @@ class Agent(BaseAgent):
 
     async def _football_data(self, day: str) -> list[dict[str, str]]:
         if not settings.football_data_token:
-            raise AgentError("Football Pro needs an API key. Add API_FOOTBALL_KEY or FOOTBALL_DATA_TOKEN to .env, then restart the app.")
+            raise AgentError("Football Pro needs an API key. Add an API-Football key or football-data.org token in the Home Assistant app Configuration, then restart the app.")
         try:
             async with httpx.AsyncClient(timeout=15) as client:
                 response = await client.get(
