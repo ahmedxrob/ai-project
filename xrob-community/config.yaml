@@ -1,6 +1,6 @@
 name: XROB Community
 description: Multi-agent Telegram community with independent Weather Pro, Football Pro and specialist bots.
-version: 0.3.1
+version: 0.3.2
 slug: xrob_community
 init: false
 startup: services
@@ -28,8 +28,6 @@ options:
   encryption_key: ""
   timezone: Africa/Casablanca
   telegram_group_id: ""
-  api_football_key: ""
-  football_data_token: ""
   log_level: INFO
 schema:
   admin_username: str
@@ -37,6 +35,4 @@ schema:
   encryption_key: str
   timezone: str
   telegram_group_id: str
-  api_football_key: str
-  football_data_token: str
   log_level: list(TRACE|DEBUG|INFO|WARNING|ERROR)
