@@ -9,7 +9,7 @@ from main import AgentError, BaseAgent, create_agent, get_agent_class, hub, list
 class Agent(BaseAgent):
     sort_order = 0
     kind = "community"
-    plugin_version = "1.0.0"
+    plugin_version = "1.1.0"
     display_name = "XROB Community President"
     description = "The community's president: welcomes members, maintains the specialist roster and recognizes its King."
     icon = "👑"
@@ -36,6 +36,11 @@ class Agent(BaseAgent):
     config_fields = {"timezone", "group_id"}
     settings_fields: list[dict[str, Any]] = []
 
+    def king_greeting(self) -> str:
+        if not self.is_king():
+            return ""
+        return f"👑 Your Majesty, {self.king_name()}, the Community President is at your service. The council is ready."
+
     async def report(self) -> str:
         bots = list_agents()
         king = self.king_name()
@@ -60,7 +65,7 @@ class Agent(BaseAgent):
             lines.append(f"{icon} {label} · {state}")
         lines.append("\nMy duties: welcome new members, keep the bot roster healthy, route requests and keep the group lively and respectful.")
         if owner_ready:
-            lines.append(f"When {king} joins or speaks, I will make sure the group sees a respectful greeting and a reminder to welcome him.")
+            lines.append(f"When {king} speaks in the configured group, every connected specialist greets him in its own voice (Telegram group access must be enabled).")
         lines.append("Use /briefing, /ask, /welcome or /king. Use /whoami to configure the King's Telegram ID.")
         return "\n".join(lines)
 
