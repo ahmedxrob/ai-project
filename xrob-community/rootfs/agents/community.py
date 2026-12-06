@@ -25,14 +25,14 @@ class Agent(BaseAgent):
 
     async def report(self) -> str:
         from main import list_agents
-        bots = [f"• {item['name']} — {'enabled' if item['enabled'] else 'disabled'}" for item in list_agents()]
-        return "👥 XROB COMMUNITY\nYour specialist team:\n" + "\n".join(bots)
+        bots = [f"• {item['name']} — {'on' if item['enabled'] else 'off'}" for item in list_agents()]
+        return "👋 Here are your XROB bots:\n" + "\n".join(bots)
 
     async def handle_command(self, command: str, argument: str, chat_id: int | str) -> str:
         if command in {"start", "help"}:
-            return await self.report() + "\n\nUse /id to get this group's chat ID. Address a specialist with its Telegram @username."
+            return await self.report() + "\n\nUse /id to see this chat's ID. To ask a bot, use its command or @username."
         if command in {"agents", "bots", "report", "status"}:
             return await self.report()
         if command in {"id", "chatid"}:
-            return f"This chat ID is: {chat_id}"
-        return "Mention the specialist bot you need, or use /agents to see the community directory."
+            return f"This chat's ID is {chat_id}."
+        return "Try /agents to see your bots, or send a command to the specialist you need."
