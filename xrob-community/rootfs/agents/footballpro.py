@@ -1,18 +1,68 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
+import asyncio
+import time
+
 import httpx
 
-from main import AgentError, BaseAgent, settings
+from main import AgentError, BaseAgent
+
+
+# OpenFootball publishes public-domain JSON fixture data and requires no token.
+# Season files are regenerated daily; this is fixtures data, not a live-score API.
+OPENFOOTBALL_BASE = "https://raw.githubusercontent.com/openfootball/football.json/master"
+COMPETITIONS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "Premier League": ("en.1", ("premier league", "english premier league", "epl")),
+    "Championship": ("en.2", ("championship", "english championship")),
+    "League One": ("en.3", ("league one", "english league one")),
+    "League Two": ("en.4", ("league two", "english league two")),
+    "Bundesliga": ("de.1", ("bundesliga", "german bundesliga")),
+    "2. Bundesliga": ("de.2", ("2. bundesliga", "2 bundesliga")),
+    "3. Liga": ("de.3", ("3. liga", "3 liga")),
+    "LaLiga": ("es.1", ("laliga", "la liga", "primera division", "spanish primera")),
+    "Serie A": ("it.1", ("serie a", "italian serie a")),
+    "Serie B": ("it.2", ("serie b", "italian serie b")),
+    "Ligue 1": ("fr.1", ("ligue 1", "french ligue 1")),
+    "Ligue 2": ("fr.2", ("ligue 2", "french ligue 2")),
+    "Eredivisie": ("nl.1", ("eredivisie", "dutch eredivisie")),
+    "Primeira Liga": ("pt.1", ("primeira liga", "liga portugal", "portuguese league")),
+    "Scottish Premiership": ("sco.1", ("scottish premiership", "scottish premier league")),
+}
+DEFAULT_COMPETITIONS = ("Premier League", "LaLiga", "Bundesliga", "Serie A", "Ligue 1")
+_CACHE_SECONDS = 20 * 60
+_dataset_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def season_for(day: date) -> str:
+    """Return the common July-to-June football season folder."""
+    start = day.year if day.month >= 7 else day.year - 1
+    return f"{start}-{(start + 1) % 100:02d}"
+
+
+def _competition_names(preferences: list[Any]) -> list[str]:
+    values = [str(item).strip() for item in preferences if str(item).strip()]
+    if not values:
+        return list(DEFAULT_COMPETITIONS)
+    selected: list[str] = []
+    for raw in values:
+        lowered = raw.casefold()
+        for label, (_, aliases) in COMPETITIONS.items():
+            if lowered == label.casefold() or any(alias in lowered or lowered in alias for alias in aliases):
+                if label not in selected:
+                    selected.append(label)
+                break
+    # A typo or unsupported competition must not make the whole bot unusable.
+    return selected or list(DEFAULT_COMPETITIONS)
 
 
 class Agent(BaseAgent):
     sort_order = 20
     kind = "football"
     display_name = "Football Pro"
-    description = "Personalized football fixtures ranked by favourite clubs and competitions."
+    description = "Personalized fixtures from free, public-domain football data."
     icon = "⚽"
     default_id = "football-pro"
     protected = True
@@ -20,8 +70,9 @@ class Agent(BaseAgent):
     natural_language_triggers = ("football", "soccer", "matches", "match", "fixtures", "game", "games")
     natural_language_command = "matches"
     telegram_commands = [
-        {"command": "matches", "description": "Get today's recommended matches"},
-        {"command": "football", "description": "Show today's football picks"},
+        {"command": "start", "description": "Start Football Pro"},
+        {"command": "matches", "description": "Get today's football fixtures"},
+        {"command": "football", "description": "Show today's football fixtures"},
         {"command": "id", "description": "Show this chat ID"},
         {"command": "help", "description": "Show Football Pro commands"},
     ]
@@ -29,109 +80,146 @@ class Agent(BaseAgent):
     settings_fields = [
         {"key": "daily_time", "label": "Daily match picks time", "type": "time", "default": "09:00"},
         {"key": "favorite_teams", "label": "Favourite teams", "type": "list", "placeholder": "One team per line"},
-        {"key": "favorite_leagues", "label": "Favourite leagues / competitions", "type": "list", "placeholder": "One competition per line"},
+        {"key": "favorite_leagues", "label": "Favourite leagues / competitions", "type": "list", "placeholder": "Premier League, LaLiga, Bundesliga, Serie A, Ligue 1"},
         {"key": "max_recommendations", "label": "Maximum recommendations", "type": "number", "min": 1, "max": 10, "default": 5},
     ]
 
     @classmethod
     def default_config(cls, timezone: str) -> dict[str, Any]:
-        return {"timezone": timezone, "daily_time": "09:00", "favorite_teams": [], "favorite_leagues": ["Premier League", "LaLiga", "UEFA Champions League"], "max_recommendations": 5}
+        return {
+            "timezone": timezone,
+            "daily_time": "09:00",
+            "favorite_teams": [],
+            "favorite_leagues": list(DEFAULT_COMPETITIONS),
+            "max_recommendations": 5,
+        }
 
     async def handle_command(self, command: str, argument: str, chat_id: int | str) -> str:
         if command in {"start", "help"}:
-            return "⚽ Football Pro is ready. Use /matches or /football for today's match picks. Set favourite teams and leagues in the XROB Community app."
+            return (
+                "⚽ Football Pro is ready. Use /matches for today's fixtures. "
+                "Fixture data is free and does not need an API key. Set favourite teams and leagues in XROB Community."
+            )
         if command in {"matches", "football", "fixtures", "report", "status"}:
             return await self.report()
         return await super().handle_command(command, argument, chat_id)
 
     async def report(self) -> str:
         timezone = str(self.config.get("timezone", "Africa/Casablanca"))
-        today = datetime.now(ZoneInfo(timezone)).date().isoformat()
-        matches = await self._api_football(today) if settings.api_football_key else await self._football_data(today)
+        try:
+            today = datetime.now(ZoneInfo(timezone)).date()
+        except Exception as exc:
+            raise AgentError(f"Football Pro has an invalid timezone: {timezone}") from exc
+        matches = await self._fixtures_for_date(today)
         if not matches:
-            return "⚽ FOOTBALL PRO\nNo matching fixtures were returned for today. I will check again at the next scheduled update."
+            return (
+                "⚽ FOOTBALL PRO\nNo fixtures were found for today in the selected competitions. "
+                "The source is updated daily; check again later or expand your favourite leagues."
+            )
 
-        favorite_teams = [str(x).casefold() for x in self.config.get("favorite_teams", []) if str(x).strip()]
-        favorite_leagues = [str(x).casefold() for x in self.config.get("favorite_leagues", []) if str(x).strip()]
+        favorite_teams = [str(x).strip().casefold() for x in self.config.get("favorite_teams", []) if str(x).strip()]
+        favorite_leagues = [str(x).strip().casefold() for x in self.config.get("favorite_leagues", []) if str(x).strip()]
         scored: list[tuple[int, dict[str, str]]] = []
         for match in matches:
-            home = match.get("home", "")
-            away = match.get("away", "")
-            league = match.get("league", "")
+            teams = f"{match['home']} {match['away']}".casefold()
+            league = match["league"].casefold()
             score = 0
-            if any(team in f"{home} {away}".casefold() for team in favorite_teams):
+            if any(team in teams for team in favorite_teams):
                 score += 5
-            if any(item in league.casefold() for item in favorite_leagues):
+            if any(pref in league or league in pref for pref in favorite_leagues):
                 score += 2
             scored.append((score, match))
-        scored.sort(key=lambda item: (-item[0], item[1].get("kickoff", "")))
+        scored.sort(key=lambda item: (-item[0], item[1].get("time", ""), item[1].get("home", "")))
         limit = max(1, min(int(self.config.get("max_recommendations", 5)), 10))
         selected = scored[:limit]
 
-        lines = ["⚽ FOOTBALL PRO · TODAY'S PICKS"]
+        lines = [f"⚽ FOOTBALL PRO · {today.isoformat()}"]
         if not favorite_teams and not favorite_leagues:
-            lines.append("Set favourite teams or leagues in the XROB Community app to personalize these picks.")
+            lines.append("Set favourite teams or leagues in XROB Community to personalize these picks.")
         for score, match in selected:
-            kickoff = match.get("kickoff", "Time TBC")
-            if "T" in kickoff:
-                try:
-                    local = datetime.fromisoformat(kickoff.replace("Z", "+00:00")).astimezone(ZoneInfo(timezone))
-                    kickoff = local.strftime("%H:%M")
-                except ValueError:
-                    kickoff = kickoff[11:16]
-            marker = "⭐ Favourite match" if score >= 5 else ("☆ Preferred league" if score >= 2 else "Recommended")
-            lines.append(f"\n{match.get('home','Home')} vs {match.get('away','Away')}\n{match.get('league','Competition')} · {kickoff} · {marker}")
-        lines.append("\nFixture data: API-Football" if settings.api_football_key else "\nFixture data: football-data.org")
+            time_label = f" · {match['time']} (listed time)" if match.get("time") else " · time TBC"
+            if score >= 5:
+                marker = "⭐ Favourite team"
+            elif score >= 2:
+                marker = "☆ Preferred league"
+            else:
+                marker = "Recommended"
+            lines.append(
+                f"\n{match['home']} vs {match['away']}\n"
+                f"{match['league']}{time_label} · {marker}"
+            )
+        lines.append("\nFixture source: OpenFootball public-domain datasets · refreshed daily, not live scores")
         return "\n".join(lines)
 
-    async def _api_football(self, day: str) -> list[dict[str, str]]:
-        headers = {"x-apisports-key": settings.api_football_key}
-        try:
-            async with httpx.AsyncClient(timeout=15) as client:
-                response = await client.get(
-                    "https://v3.football.api-sports.io/fixtures",
-                    params={"date": day, "timezone": self.config.get("timezone", "Africa/Casablanca")},
-                    headers=headers,
-                )
-                response.raise_for_status()
-                payload = response.json()
-        except (httpx.HTTPError, ValueError) as exc:
-            raise AgentError(f"API-Football unavailable: {exc}") from exc
-        if payload.get("errors"):
-            raise AgentError(f"API-Football returned an error: {payload['errors']}")
-        result = []
-        for row in payload.get("response", []):
-            fixture = row.get("fixture", {})
-            teams = row.get("teams", {})
-            league = row.get("league", {})
-            result.append({
-                "home": str((teams.get("home") or {}).get("name", "Home")),
-                "away": str((teams.get("away") or {}).get("name", "Away")),
-                "league": str(league.get("name", "Competition")),
-                "kickoff": str(fixture.get("date", "")),
-            })
-        return result
+    async def _fixtures_for_date(self, day: date) -> list[dict[str, str]]:
+        season = season_for(day)
+        competitions = _competition_names(self.config.get("favorite_leagues", []))
+        now = time.monotonic()
 
-    async def _football_data(self, day: str) -> list[dict[str, str]]:
-        if not settings.football_data_token:
-            raise AgentError("Football Pro needs an API key. Add an API-Football key or football-data.org token in the Home Assistant app Configuration, then restart the app.")
+        async def fetch_one(client: httpx.AsyncClient, label: str, code: str) -> list[dict[str, str]]:
+            url = f"{OPENFOOTBALL_BASE}/{season}/{code}.json"
+            cached = _dataset_cache.get(url)
+            if cached and now - cached[0] < _CACHE_SECONDS:
+                payload = cached[1]
+            else:
+                try:
+                    response = await client.get(url)
+                    if response.status_code == 404:
+                        return []
+                    response.raise_for_status()
+                    payload = response.json()
+                except (httpx.HTTPError, ValueError) as exc:
+                    raise AgentError(f"Free football fixture source unavailable for {label}: {type(exc).__name__}") from None
+                if not isinstance(payload, dict) or not isinstance(payload.get("matches"), list):
+                    raise AgentError(f"Free football fixture source returned invalid data for {label}.")
+                _dataset_cache[url] = (now, payload)
+
+            normalized: list[dict[str, str]] = []
+            for item in payload["matches"]:
+                if str(item.get("date", "")) != day.isoformat():
+                    continue
+                home = str(item.get("team1") or "").strip()
+                away = str(item.get("team2") or "").strip()
+                if not home or not away:
+                    continue
+                normalized.append({
+                    "home": home,
+                    "away": away,
+                    "league": label,
+                    "time": str(item.get("time") or "").strip(),
+                })
+            return normalized
+
         try:
-            async with httpx.AsyncClient(timeout=15) as client:
-                response = await client.get(
-                    "https://api.football-data.org/v4/matches",
-                    params={"dateFrom": day, "dateTo": day},
-                    headers={"X-Auth-Token": settings.football_data_token},
-                )
-                response.raise_for_status()
-                payload = response.json()
-        except (httpx.HTTPError, ValueError) as exc:
-            raise AgentError(f"football-data.org unavailable: {exc}") from exc
-        result = []
-        for row in payload.get("matches", []):
-            result.append({
-                "home": str((row.get("homeTeam") or {}).get("name", "Home")),
-                "away": str((row.get("awayTeam") or {}).get("name", "Away")),
-                "league": str((row.get("competition") or {}).get("name", "Competition")),
-                "kickoff": str(row.get("utcDate", "")),
-            })
-        return result
+            async with httpx.AsyncClient(timeout=18, follow_redirects=True) as client:
+                batches = await asyncio.gather(*(
+                    fetch_one(client, label, COMPETITIONS[label][0]) for label in competitions
+                ), return_exceptions=True)
+        except Exception as exc:
+            raise AgentError(f"Could not read the free football fixture source: {type(exc).__name__}") from None
+
+        errors = [item for item in batches if isinstance(item, Exception)]
+        available = [item for item in batches if isinstance(item, list)]
+        if not available and errors:
+            first_error = errors[0]
+            raise AgentError(str(first_error)) from None
+        result = [match for batch in available for match in batch]
+        # De-duplicate if a competition alias maps to the same source code.
+        unique: dict[tuple[str, str, str, str], dict[str, str]] = {}
+        for match in result:
+            key = (match["league"], match["home"], match["away"], match["time"])
+            unique[key] = match
+        return list(unique.values())
+
+    @staticmethod
+    def parse_dataset(payload: dict[str, Any], league: str, day: date) -> list[dict[str, str]]:
+        """Pure normalizer for fixture parsing and regression tests."""
+        results: list[dict[str, str]] = []
+        for item in payload.get("matches", []):
+            if str(item.get("date", "")) != day.isoformat():
+                continue
+            home = str(item.get("team1") or "").strip()
+            away = str(item.get("team2") or "").strip()
+            if home and away:
+                results.append({"home": home, "away": away, "league": league, "time": str(item.get("time") or "").strip()})
+        return results
