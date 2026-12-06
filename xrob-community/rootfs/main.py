@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -462,6 +463,91 @@ class TelegramHub:
             # Never persist raw request URLs: they contain the bot token.
             raise RuntimeError(f"Telegram network request failed ({type(exc).__name__}).") from None
 
+    async def send_agent_reply(
+        self,
+        agent_id: str,
+        chat_id: str | int,
+        reply: "AgentReply",
+        reply_to: int | None = None,
+    ) -> None:
+        """Send text first, then optional validated ESPN club crests as Telegram albums."""
+        if reply.text.strip():
+            await self.send_message(agent_id, chat_id, reply.text, reply_to)
+        if not reply.photos:
+            return
+
+        agent = db.get_agent(agent_id)
+        if not agent or not agent["token_enc"]:
+            raise RuntimeError("This agent has no Telegram bot token configured.")
+        token = decrypt_secret(agent["token_enc"])
+
+        media: list[dict[str, str]] = []
+        for item in reply.photos:
+            url = str(item.get("url") or "").strip()
+            caption = str(item.get("caption") or "").strip()[:1024]
+            try:
+                parsed = urlsplit(url)
+            except ValueError:
+                continue
+            if (
+                parsed.scheme != "https"
+                or parsed.hostname != "a.espncdn.com"
+                or parsed.username
+                or parsed.password
+                or not parsed.path.startswith("/i/teamlogos/soccer/")
+                or not parsed.path.lower().endswith((".png", ".jpg", ".jpeg", ".webp"))
+            ):
+                continue
+            photo: dict[str, str] = {"type": "photo", "media": url}
+            if caption:
+                photo["caption"] = caption
+            media.append(photo)
+
+        if not media:
+            return
+
+        timeout = httpx.Timeout(connect=10, read=30, write=20, pool=10)
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                offset = 0
+                first_request = True
+                while offset < len(media):
+                    batch = media[offset:offset + 10]
+                    offset += len(batch)
+                    if len(batch) == 1:
+                        photo = batch[0]
+                        payload: dict[str, Any] = {
+                            "chat_id": chat_id,
+                            "photo": photo["media"],
+                        }
+                        if photo.get("caption"):
+                            payload["caption"] = photo["caption"]
+                        if reply_to and first_request:
+                            payload["reply_parameters"] = {
+                                "message_id": reply_to,
+                                "allow_sending_without_reply": True,
+                            }
+                        response = await client.post(
+                            f"https://api.telegram.org/bot{token}/sendPhoto", json=payload
+                        )
+                    else:
+                        payload = {"chat_id": chat_id, "media": batch}
+                        if reply_to and first_request:
+                            payload["reply_parameters"] = {
+                                "message_id": reply_to,
+                                "allow_sending_without_reply": True,
+                            }
+                        response = await client.post(
+                            f"https://api.telegram.org/bot{token}/sendMediaGroup", json=payload
+                        )
+                    self._telegram_payload(response, token)
+                    first_request = False
+        except (httpx.HTTPError, RuntimeError) as exc:
+            # The text report is already delivered; missing badges must not make
+            # the bot appear to have failed its whole command.
+            error = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
+            db.add_event(agent_id, "telegram", f"Match report sent; team logos could not be delivered: {error[:220]}", "warning")
+
     async def _poll_agent(self, agent_id: str, token: str, agent_name: str) -> None:
         offset = (db.get_agent(agent_id) or {}).get("poll_offset", 0)
         db.add_event(agent_id, "telegram", f"Polling started for {agent_name}.")
@@ -577,7 +663,11 @@ class TelegramHub:
             response = "Sorry, I couldn't do that just now. Please try again in a moment."
         if response:
             try:
-                await self.send_message(agent_id, chat_id, response, int(message_id) if message_id else None)
+                reply_to = int(message_id) if message_id else None
+                if isinstance(response, AgentReply):
+                    await self.send_agent_reply(agent_id, chat_id, response, reply_to)
+                else:
+                    await self.send_message(agent_id, chat_id, str(response), reply_to)
                 db.add_event(agent_id, "telegram", f"Replied to {command} in {chat_type}.")
             except Exception as exc:
                 db.add_event(agent_id, "telegram", f"Could not send reply: {exc}", "error")
@@ -616,7 +706,7 @@ class TelegramHub:
                 return agent_class.natural_language_command, value, addressed
         return "", "", addressed
 
-    async def _dispatch(self, agent: dict[str, Any], command: str, argument: str, chat_id: int | str) -> str:
+    async def _dispatch(self, agent: dict[str, Any], command: str, argument: str, chat_id: int | str) -> str | AgentReply:
         specialist = create_agent(agent["kind"], agent["config"])
         return await specialist.handle_command(command, argument, chat_id)
 
@@ -728,7 +818,11 @@ class DailyScheduler:
             # Telegram delivery error (Telegram may have accepted the message before
             # the network timed out). Claim the day before attempting delivery.
             try:
-                report = await create_agent(agent["kind"], config).report()
+                specialist = create_agent(agent["kind"], config)
+                if agent["kind"] == "football" and hasattr(specialist, "match_reply"):
+                    report = await specialist.match_reply()
+                else:
+                    report = await specialist.report()
             except Exception as exc:
                 self._retry_after[agent["id"]] = asyncio.get_running_loop().time() + 300
                 db.add_event(agent["id"], "scheduler", f"Could not prepare the daily report ({type(exc).__name__}). I’ll try again in about 5 minutes.", "error")
@@ -738,7 +832,10 @@ class DailyScheduler:
             db.mark_scheduled(agent["id"], day)
             self._retry_after.pop(agent["id"], None)
             try:
-                await self.hub.send_message(agent["id"], group_id, report)
+                if isinstance(report, AgentReply):
+                    await self.hub.send_agent_reply(agent["id"], group_id, report)
+                else:
+                    await self.hub.send_message(agent["id"], group_id, str(report))
             except Exception as exc:
                 db.add_event(agent["id"], "scheduler", f"Could not confirm delivery ({type(exc).__name__}). I won’t resend automatically to avoid duplicate messages.", "error")
                 log.exception("Scheduled Telegram delivery failed for %s", agent["id"])
@@ -750,6 +847,14 @@ log = logging.getLogger("xrob-community.agents")
 
 class AgentError(RuntimeError):
     """An expected error from an agent's external service or business logic."""
+
+
+@dataclass(frozen=True)
+class AgentReply:
+    """A normal text reply with optional Telegram photo attachments."""
+
+    text: str = ""
+    photos: tuple[dict[str, str], ...] = ()
 
 
 class BaseAgent:
