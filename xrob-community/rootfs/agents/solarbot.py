@@ -19,7 +19,7 @@ HA_CORE_STATES_URL = "http://supervisor/core/api/states"
 class Agent(BaseAgent):
     sort_order = 15
     kind = "solar"
-    plugin_version = "1.1.1"
+    plugin_version = "1.2.0"
     display_name = "XROB SolarBot"
     description = "Reads Home Assistant inverter and battery sensors and estimates today's solar generation from the weather forecast."
     icon = "☀️"
@@ -102,63 +102,46 @@ class Agent(BaseAgent):
         forecast = await self._get_solar_forecast(local_now)
         capacity_kw = self._number(self.config.get("pv_capacity_kw"), 0.0)
         performance_ratio = min(1.0, max(0.5, self._number(self.config.get("performance_ratio"), 0.80)))
-        lines = [f"☀️ Solar update for {str(self.config.get('city', 'Oujda')).strip()} · {local_now.strftime('%-d %b')}"]
+        city = str(self.config.get("city", "Oujda")).strip() or "your area"
+        lines = [f"☀️ {city} · Solar today"]
 
-        if forecast:
-            full_day_irradiation = self._irradiation_kwh_m2(forecast, local_now, include_past=True)
+        if forecast and capacity_kw > 0:
+            actual_energy = self._reading_energy_kwh(readings.get("pv_energy_today_entity"))
             remaining_irradiation = self._irradiation_kwh_m2(forecast, local_now, include_past=False)
-            if capacity_kw > 0:
-                actual_energy = self._reading_energy_kwh(readings.get("pv_energy_today_entity"))
-                forecast_remaining_kwh = remaining_irradiation * capacity_kw * performance_ratio
-                if actual_energy is not None:
-                    estimated_today = actual_energy + forecast_remaining_kwh
-                    lines.append(f"Estimated production today: about {estimated_today:.2f} kWh.")
-                    lines.append(f"Already produced: {actual_energy:.2f} kWh · Expected for the rest of the day: about {forecast_remaining_kwh:.2f} kWh.")
-                else:
-                    estimated_today = full_day_irradiation * capacity_kw * performance_ratio
-                    lines.append(f"Estimated production today: about {estimated_today:.2f} kWh.")
-                    lines.append("This is a weather-based estimate; no daily energy meter is connected yet.")
-                max_irradiance = max((self._number(x, 0.0) for x in forecast.get("irradiance", [])), default=0.0)
-                peak_kw = max_irradiance / 1000.0 * capacity_kw * performance_ratio
-                lines.append(f"Expected peak output: about {peak_kw:.2f} kW.")
+            remaining_kwh = remaining_irradiation * capacity_kw * performance_ratio
+            if actual_energy is not None:
+                lines.append(f"📈 Today: ~{actual_energy + remaining_kwh:.1f} kWh (now {actual_energy:.1f} kWh)")
             else:
-                lines.append("Add your total panel capacity in Configure to calculate production in kWh.")
-            daily = forecast.get("daily", {})
-            sunrise = (daily.get("sunrise") or [None])[0]
-            sunset = (daily.get("sunset") or [None])[0]
-            if sunrise and sunset:
-                lines.append(f"Sunrise {str(sunrise)[11:16]} · Sunset {str(sunset)[11:16]}")
-            if capacity_kw > 0:
-                hourly_estimates = self._hourly_power_estimates(forecast, local_now, capacity_kw, performance_ratio)
-                if hourly_estimates:
-                    lines.append("\nEstimated PV output by hour:")
-                    lines.extend(f"{period}: ~{power_w:,} W" for period, power_w in hourly_estimates)
-                else:
-                    lines.append("\nNo useful solar production is expected for the remaining daylight hours.")
+                full_day_irradiation = self._irradiation_kwh_m2(forecast, local_now, include_past=True)
+                lines.append(f"📈 Estimated today: ~{full_day_irradiation * capacity_kw * performance_ratio:.1f} kWh")
+            hourly_estimates = self._hourly_power_estimates(forecast, local_now, capacity_kw, performance_ratio)
+            if hourly_estimates:
+                peak_w = max(power for _, power in hourly_estimates)
+                lines.append(f"⚡ Forecast peak: ~{peak_w:,} W")
+        elif not forecast:
+            lines.append("⚠️ Solar forecast is unavailable right now.")
         else:
-            lines.append("The solar forecast is temporarily unavailable. Please try again later.")
+            lines.append("⚙️ Add your panel capacity in Configure for production estimates.")
 
-        labels = {
-            "pv_power_entity": "PV output",
-            "pv_energy_today_entity": "PV energy today",
-            "battery_soc_entity": "Battery charge",
-            "battery_power_entity": "Battery power",
-            "load_power_entity": "Home load",
-        }
-        available = [(labels[key], self._format_reading(value)) for key, value in readings.items() if value]
-        if available:
-            lines.append("\nYour Home Assistant readings:")
-            for label, value in available:
-                lines.append(f"• {label}: {value}")
-        elif any(str(self.config.get(key, "")).strip() for key in labels):
-            lines.append("\nI couldn't read the configured Home Assistant sensors. Check their entity IDs and availability.")
+        # Keep only the most useful live readings in the main summary.
+        live_items = (
+            ("pv_power_entity", "☀️ PV now"),
+            ("battery_soc_entity", "🔋 Battery"),
+            ("load_power_entity", "🏠 Home load"),
+        )
+        energy_reading = readings.get("pv_energy_today_entity")
+        if energy_reading and not (forecast and capacity_kw > 0):
+            lines.append(f"📈 Energy today: {self._format_reading(energy_reading)}")
+        for key, label in live_items:
+            reading = readings.get(key)
+            if reading:
+                lines.append(f"{label}: {self._format_reading(reading)}")
 
-        if sensor_warnings:
-            lines.append("\nSensor notes: " + "; ".join(sensor_warnings[:2]))
-        if capacity_kw <= 0:
-            lines.append("Add your panel capacity before relying on a production estimate.")
-        if capacity_kw > 0 and forecast:
-            lines.append("Hourly watts are weather-based estimates, not live inverter readings.")
+        configured_sensor_keys = ("pv_power_entity", "pv_energy_today_entity", "battery_soc_entity", "load_power_entity")
+        if not any(readings.get(key) for key, _ in live_items) and any(str(self.config.get(key, "")).strip() for key in configured_sensor_keys):
+            lines.append("⚠️ Live sensor readings are unavailable.")
+        if sensor_warnings and not any(readings.get(key) for key, _ in live_items):
+            lines.append("ℹ️ Check the configured Home Assistant sensor IDs.")
         return "\n".join(lines)
 
     async def hourly_report(self) -> str:
