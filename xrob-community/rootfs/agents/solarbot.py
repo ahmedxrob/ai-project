@@ -19,7 +19,7 @@ HA_CORE_STATES_URL = "http://supervisor/core/api/states"
 class Agent(BaseAgent):
     sort_order = 15
     kind = "solar"
-    plugin_version = "1.2.0"
+    plugin_version = "1.2.1"
     display_name = "XROB SolarBot"
     description = "Reads Home Assistant inverter and battery sensors and estimates today's solar generation from the weather forecast."
     icon = "☀️"
@@ -104,6 +104,10 @@ class Agent(BaseAgent):
         performance_ratio = min(1.0, max(0.5, self._number(self.config.get("performance_ratio"), 0.80)))
         city = str(self.config.get("city", "Oujda")).strip() or "your area"
         lines = [f"☀️ {city} · Solar today"]
+        hourly_estimates = (
+            self._hourly_power_estimates(forecast, local_now, capacity_kw, performance_ratio)
+            if forecast and capacity_kw > 0 else []
+        )
 
         if forecast and capacity_kw > 0:
             actual_energy = self._reading_energy_kwh(readings.get("pv_energy_today_entity"))
@@ -114,10 +118,9 @@ class Agent(BaseAgent):
             else:
                 full_day_irradiation = self._irradiation_kwh_m2(forecast, local_now, include_past=True)
                 lines.append(f"📈 Estimated today: ~{full_day_irradiation * capacity_kw * performance_ratio:.1f} kWh")
-            hourly_estimates = self._hourly_power_estimates(forecast, local_now, capacity_kw, performance_ratio)
             if hourly_estimates:
-                peak_w = max(power for _, power in hourly_estimates)
-                lines.append(f"⚡ Forecast peak: ~{peak_w:,} W")
+                peak_period, peak_w = max(hourly_estimates, key=lambda item: item[1])
+                lines.append(f"⚡ Peak: ~{peak_w:,} W · {peak_period}")
         elif not forecast:
             lines.append("⚠️ Solar forecast is unavailable right now.")
         else:
@@ -142,6 +145,13 @@ class Agent(BaseAgent):
             lines.append("⚠️ Live sensor readings are unavailable.")
         if sensor_warnings and not any(readings.get(key) for key, _ in live_items):
             lines.append("ℹ️ Check the configured Home Assistant sensor IDs.")
+
+        # Keep the familiar hourly watts at the bottom of the main report.
+        # The list is intentionally compact and only includes useful daylight hours.
+        if forecast and capacity_kw > 0:
+            if hourly_estimates:
+                lines.append("\n🕒 Estimated PV by hour")
+                lines.extend(f"{period}: ~{power_w:,} W" for period, power_w in hourly_estimates)
         return "\n".join(lines)
 
     async def hourly_report(self) -> str:
