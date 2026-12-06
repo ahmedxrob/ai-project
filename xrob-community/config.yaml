@@ -1,6 +1,6 @@
 name: XROB Community
-description: "Telegram specialist community with independent bot updates and validated plugin discovery."
-version: 0.4.7
+description: "XROB Community control centre with a King role, member greetings, club-crest Football Pro and expandable specialist bots."
+version: 1.0.0
 slug: xrob_community
 init: false
 startup: services
