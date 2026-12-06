@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Any
+import math
 import httpx
 
 from main import AgentError, BaseAgent
@@ -40,6 +41,7 @@ class Agent(BaseAgent):
     settings_fields = [
         {"key": "city", "label": "City", "type": "text", "default": "Oujda"},
         {"key": "daily_time", "label": "Daily report time", "type": "time", "default": "07:00"},
+        {"key": "send_daily_summary", "label": "Send me one daily weather update", "type": "checkbox", "default": False, "help": "Off by default. Turn this on only if you want an automatic Telegram forecast."},
         {"key": "latitude", "label": "Latitude", "type": "number", "step": "any", "default": 34.6814},
         {"key": "longitude", "label": "Longitude", "type": "number", "step": "any", "default": -1.9086},
         {"key": "rain_alert_percent", "label": "Rain alert threshold (%)", "type": "number", "min": 0, "max": 100, "default": 60},
@@ -47,27 +49,32 @@ class Agent(BaseAgent):
 
     @classmethod
     def default_config(cls, timezone: str) -> dict[str, Any]:
-        return {"city": "Oujda", "latitude": 34.6814, "longitude": -1.9086, "timezone": timezone, "daily_time": "07:00", "rain_alert_percent": 60, "send_daily_summary": True}
+        return {"city": "Oujda", "latitude": 34.6814, "longitude": -1.9086, "timezone": timezone, "daily_time": "07:00", "rain_alert_percent": 60, "send_daily_summary": False}
 
     async def handle_command(self, command: str, argument: str, chat_id: int | str) -> str:
         if command in {"start", "help"}:
-            return "🌦️ Weather Pro is ready. Use /weather or /forecast for the latest forecast."
+            return "Hi! I can check the weather for you. Send /weather for today or /forecast for today and tomorrow."
         if command in {"weather", "forecast", "report", "status"}:
             return await self.report()
         return await super().handle_command(command, argument, chat_id)
 
     async def report(self) -> str:
-        city = str(self.config.get("city", "Oujda"))
+        city = str(self.config.get("city", "Oujda")).strip() or "your area"
         timezone = str(self.config.get("timezone", "Africa/Casablanca"))
-        lat = float(self.config.get("latitude", 34.6814))
-        lon = float(self.config.get("longitude", -1.9086))
+        try:
+            lat = float(self.config.get("latitude", 34.6814))
+            lon = float(self.config.get("longitude", -1.9086))
+        except (TypeError, ValueError):
+            raise AgentError("The weather location settings need valid coordinates. Please check Configure.") from None
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            raise AgentError("The weather location settings are outside the valid coordinate range.")
         params = {
             "latitude": lat,
             "longitude": lon,
             "timezone": timezone,
             "forecast_days": 2,
-            "current": "temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m,wind_gusts_10m",
-            "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,uv_index_max,sunrise,sunset",
+            "current": "temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m",
+            "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset",
         }
         try:
             async with httpx.AsyncClient(timeout=15) as client:
@@ -75,52 +82,73 @@ class Agent(BaseAgent):
                 response.raise_for_status()
                 data = response.json()
         except (httpx.HTTPError, ValueError) as exc:
-            raise AgentError(f"Weather provider unavailable: {exc}") from exc
+            import logging
+            logging.getLogger("xrob-community.weather").warning("Weather request failed: %s", type(exc).__name__)
+            raise AgentError("I can't reach the weather service right now. Please try again in a moment.") from None
 
-        current = data.get("current", {})
-        daily = data.get("daily", {})
-        dates = daily.get("time", [])
+        if not isinstance(data, dict):
+            raise AgentError("The weather service returned an unexpected response. Please try again later.")
+        current = data.get("current") if isinstance(data.get("current"), dict) else {}
+        daily = data.get("daily") if isinstance(data.get("daily"), dict) else {}
+        dates = daily.get("time") if isinstance(daily.get("time"), list) else []
         if not dates:
-            raise AgentError("Weather provider returned no daily forecast.")
+            raise AgentError("The weather service didn't return a forecast for this location.")
 
-        code = int(current.get("weather_code", -1))
-        now_temp = current.get("temperature_2m")
-        feels = current.get("apparent_temperature")
+        code = self._code(current.get("weather_code"))
+        temperature = self._n(current.get("temperature_2m"))
+        feels = self._n(current.get("apparent_temperature"))
+        condition = WEATHER_CODES.get(code, "conditions unavailable")
+        lines = [f"🌤️ {city} right now: {condition}, {temperature}°C (feels like {feels}°C)."]
         wind = current.get("wind_speed_10m")
-        gust = current.get("wind_gusts_10m")
         humidity = current.get("relative_humidity_2m")
-        lines = [f"🌦️ WEATHER PRO · {city.upper()}", f"Now: {WEATHER_CODES.get(code, 'Conditions unavailable')} · {self._n(now_temp)}°C (feels {self._n(feels)}°C)"]
-        lines.append(f"Wind {self._n(wind)} km/h · Gusts {self._n(gust)} km/h · Humidity {self._n(humidity)}%")
+        details = []
+        if wind is not None:
+            details.append(f"wind {self._n(wind)} km/h")
+        if humidity is not None:
+            details.append(f"humidity {self._n(humidity)}%")
+        if details:
+            lines.append(" · ".join(details).capitalize() + ".")
+
         for i, day in enumerate(dates[:2]):
-            dcode = self._at(daily, "weather_code", i)
-            high = self._at(daily, "temperature_2m_max", i)
-            low = self._at(daily, "temperature_2m_min", i)
+            dcode = self._code(self._at(daily, "weather_code", i))
+            high = self._n(self._at(daily, "temperature_2m_max", i))
+            low = self._n(self._at(daily, "temperature_2m_min", i))
             rain = self._at(daily, "precipitation_probability_max", i)
-            mm = self._at(daily, "precipitation_sum", i)
-            uv = self._at(daily, "uv_index_max", i)
             label = "Today" if i == 0 else "Tomorrow"
-            lines.append(f"{label} ({day}): {WEATHER_CODES.get(int(dcode), 'Unknown')} · {self._n(low)}–{self._n(high)}°C · rain {self._n(rain)}% ({self._n(mm)} mm) · UV {self._n(uv)}")
+            forecast_line = f"{label}: {WEATHER_CODES.get(dcode, 'conditions unavailable')}, {low}–{high}°C"
+            if rain is not None:
+                forecast_line += f", {self._n(rain)}% chance of rain"
+            lines.append(forecast_line + ".")
+
         today_rain = self._at(daily, "precipitation_probability_max", 0)
         threshold = int(self.config.get("rain_alert_percent", 60))
         if isinstance(today_rain, (int, float)) and today_rain >= threshold:
-            lines.append("☔ Take an umbrella: rain probability is above your alert threshold.")
+            lines.append("☔ Take an umbrella — rain is likely today.")
+
         sunrise = self._at(daily, "sunrise", 0)
         sunset = self._at(daily, "sunset", 0)
         if sunrise and sunset:
-            lines.append(f"Sunrise {str(sunrise)[11:16]} · Sunset {str(sunset)[11:16]}")
-        lines.append("Source: Open-Meteo")
+            lines.append(f"Sunrise {str(sunrise)[11:16]} · sunset {str(sunset)[11:16]}.")
         return "\n".join(lines)
+
+    @staticmethod
+    def _code(value: Any) -> int:
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return -1
 
     @staticmethod
     def _at(data: dict[str, Any], key: str, index: int) -> Any:
         values = data.get(key, [])
-        return values[index] if index < len(values) else None
+        return values[index] if isinstance(values, list) and 0 <= index < len(values) else None
 
     @staticmethod
     def _n(value: Any) -> str:
         if value is None:
             return "—"
         try:
-            return f"{float(value):.0f}"
+            number = float(value)
+            return f"{number:.0f}" if math.isfinite(number) else "—"
         except (TypeError, ValueError):
-            return str(value)
+            return "—"
