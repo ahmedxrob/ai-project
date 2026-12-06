@@ -1,9 +1,8 @@
 ARG BUILD_FROM=ghcr.io/home-assistant/base-python:3.14-alpine3.24
-ARG BUILD_VERSION=0.3.5
-ARG BUILD_ARCH=amd64
 FROM ${BUILD_FROM}
 ARG BUILD_VERSION
 ARG BUILD_ARCH
+ENV APP_VERSION="${BUILD_VERSION}"
 LABEL io.hass.version="${BUILD_VERSION}" \
       io.hass.type="app" \
       io.hass.arch="${BUILD_ARCH}"
@@ -17,7 +16,7 @@ COPY rootfs/run.sh /app/run.sh
 
 RUN apk add --no-cache tzdata \
     && pip install --no-cache-dir -r /app/requirements.txt \
-    && python -m py_compile /app/main.py /app/agents/weatherpro.py /app/agents/footballpro.py /app/agents/community.py \
+    && python -m py_compile /app/main.py /app/agents/weatherpro.py /app/agents/footballpro.py /app/agents/community.py /app/agents/solarbot.py \
     && chmod a+x /app/run.sh
 
 CMD ["/app/run.sh"]
