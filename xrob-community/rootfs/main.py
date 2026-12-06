@@ -35,8 +35,6 @@ class Settings:
     encryption_key: str = os.getenv("ENCRYPTION_KEY", "")
     timezone: str = os.getenv("APP_TIMEZONE", "Africa/Casablanca")
     telegram_group_id: str = os.getenv("TELEGRAM_GROUP_ID", "")
-    api_football_key: str = os.getenv("API_FOOTBALL_KEY", "")
-    football_data_token: str = os.getenv("FOOTBALL_DATA_TOKEN", "")
     database_path: str = os.getenv("DATABASE_PATH", "/data/community.db")
     log_level: str = os.getenv("LOG_LEVEL", "INFO")
 
@@ -271,6 +269,8 @@ class TelegramHub:
         self.token_fingerprints: dict[str, str] = {}
         self._monitor_task: asyncio.Task | None = None
         self._started = False
+        self.poll_errors: dict[str, str] = {}
+        self.last_poll_success: dict[str, str] = {}
 
     async def start(self) -> None:
         if self._started:
@@ -292,11 +292,18 @@ class TelegramHub:
             await asyncio.gather(*tasks, return_exceptions=True)
         self.tasks.clear()
         self.token_fingerprints.clear()
+        self.poll_errors.clear()
 
     async def _monitor(self) -> None:
         while self._started:
-            await asyncio.sleep(20)
-            await self.sync()
+            await asyncio.sleep(15)
+            try:
+                await self.sync()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("Telegram bot monitor failed")
+                db.add_event(None, "telegram", "Bot monitor hit an internal error; it will retry.", "error")
 
     async def sync(self) -> None:
         desired: dict[str, tuple[str, dict[str, Any]]] = {}
@@ -323,28 +330,56 @@ class TelegramHub:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             self.token_fingerprints.pop(agent_id, None)
+            self.poll_errors.pop(agent_id, None)
 
         for agent_id, (token, agent) in desired.items():
             task = self.tasks.get(agent_id)
             if task and not task.done():
                 continue
             self.token_fingerprints[agent_id] = token
+            self.poll_errors.pop(agent_id, None)
             self.tasks[agent_id] = asyncio.create_task(
                 self._poll_agent(agent_id, token, agent["name"]),
                 name=f"telegram-poll-{agent_id}",
             )
 
+    @staticmethod
+    def _telegram_payload(response: httpx.Response, token: str = "") -> dict[str, Any]:
+        """Decode Bot API results before checking HTTP status so Telegram's useful error survives."""
+        try:
+            payload = response.json()
+        except ValueError:
+            raise RuntimeError(f"Telegram returned HTTP {response.status_code} with a non-JSON response.") from None
+        if not isinstance(payload, dict):
+            raise RuntimeError(f"Telegram returned an invalid response (HTTP {response.status_code}).")
+        if not response.is_success or not payload.get("ok"):
+            code = payload.get("error_code") or response.status_code
+            description = str(payload.get("description") or "Request rejected")
+            if token:
+                description = description.replace(token, "[hidden token]")
+            description = description[:350]
+            lowered = description.casefold()
+            if "chat not found" in lowered:
+                description += " Check the group ID and make sure this bot is a member of that group."
+            elif "not enough rights" in lowered or "not a member" in lowered or "forbidden" in lowered:
+                description += " Add the bot to the group and allow it to send messages and photos."
+            elif "webhook" in lowered and "getupdates" in lowered:
+                description += " Telegram polling cannot run while a webhook is active; restart the bot in XROB Community after clearing the webhook."
+            elif int(code or 0) == 409 and "getupdates" in lowered:
+                description += " This token is being polled by another app or another XROB Community instance; use it in only one place."
+            raise RuntimeError(f"Telegram API error {code}: {description}")
+        return payload
+
     async def validate_token(self, token: str) -> dict[str, Any]:
         try:
             async with httpx.AsyncClient(timeout=12) as client:
                 response = await client.get(f"https://api.telegram.org/bot{token}/getMe")
-                response.raise_for_status()
-                payload = response.json()
+                payload = self._telegram_payload(response, token)
         except httpx.HTTPError as exc:
             # The token is part of the Bot API URL. Do not echo the exception URL.
             raise ValueError(f"Telegram could not validate this token ({type(exc).__name__}).") from None
-        if not payload.get("ok"):
-            raise ValueError("Telegram rejected this bot token.")
+        except RuntimeError as exc:
+            raise ValueError(str(exc)) from None
         result = payload.get("result") or {}
         return {"id": result.get("id"), "username": result.get("username"), "first_name": result.get("first_name")}
 
@@ -359,13 +394,29 @@ class TelegramHub:
         try:
             async with httpx.AsyncClient(timeout=15) as client:
                 response = await client.post(f"https://api.telegram.org/bot{token}/sendMessage", json=payload)
-                response.raise_for_status()
-                result = response.json()
+                self._telegram_payload(response, token)
         except httpx.HTTPError as exc:
-            # The token is part of the Bot API URL. Never persist the raw exception text.
-            raise RuntimeError(f"Telegram send request failed ({type(exc).__name__}).") from None
-        if not result.get("ok"):
-            raise RuntimeError(str(result.get("description", "Telegram sendMessage failed")))
+            # Never persist raw request URLs: they contain the bot token.
+            raise RuntimeError(f"Telegram network request failed ({type(exc).__name__}).") from None
+
+    async def send_photo(self, agent_id: str, chat_id: str | int, photo_path: Path, caption: str) -> None:
+        agent = db.get_agent(agent_id)
+        if not agent or not agent["token_enc"]:
+            raise RuntimeError("This agent has no Telegram bot token configured.")
+        if not photo_path.is_file():
+            raise RuntimeError("The bundled test image is missing from the app installation.")
+        token = decrypt_secret(agent["token_enc"])
+        try:
+            photo = photo_path.read_bytes()
+            async with httpx.AsyncClient(timeout=25) as client:
+                response = await client.post(
+                    f"https://api.telegram.org/bot{token}/sendPhoto",
+                    data={"chat_id": str(chat_id), "caption": caption[:1024]},
+                    files={"photo": (photo_path.name, photo, "image/png")},
+                )
+                self._telegram_payload(response, token)
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"Telegram photo upload failed ({type(exc).__name__}).") from None
 
     async def _poll_agent(self, agent_id: str, token: str, agent_name: str) -> None:
         offset = (db.get_agent(agent_id) or {}).get("poll_offset", 0)
@@ -373,6 +424,16 @@ class TelegramHub:
         timeout = httpx.Timeout(connect=10, read=40, write=15, pool=10)
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
+                try:
+                    webhook_response = await client.post(
+                        f"https://api.telegram.org/bot{token}/deleteWebhook",
+                        json={"drop_pending_updates": False},
+                    )
+                    self._telegram_payload(webhook_response, token)
+                except Exception as exc:
+                    safe_error = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
+                    self.poll_errors[agent_id] = f"Could not prepare Telegram long polling: {safe_error}"[:400]
+                    db.add_event(agent_id, "telegram", f"Could not clear an existing webhook: {safe_error}", "warning")
                 await self._set_command_menu(client, token, agent_id)
                 while self._started:
                     try:
@@ -380,10 +441,9 @@ class TelegramHub:
                             f"https://api.telegram.org/bot{token}/getUpdates",
                             json={"offset": offset, "timeout": 30, "allowed_updates": ["message"]},
                         )
-                        response.raise_for_status()
-                        payload = response.json()
-                        if not payload.get("ok"):
-                            raise RuntimeError(str(payload.get("description", "getUpdates failed")))
+                        payload = self._telegram_payload(response, token)
+                        self.poll_errors.pop(agent_id, None)
+                        self.last_poll_success[agent_id] = utc_now()
                         for update in payload.get("result", []):
                             update_id = int(update.get("update_id", 0))
                             offset = max(offset, update_id + 1)
@@ -400,8 +460,9 @@ class TelegramHub:
                     except (httpx.HTTPError, ValueError, RuntimeError) as exc:
                         # Never include httpx's exception text here: its request URL contains the bot token.
                         safe_error = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
+                        self.poll_errors[agent_id] = safe_error[:400]
                         db.add_event(agent_id, "telegram", f"Polling error: {safe_error}; retrying.", "warning")
-                        await asyncio.sleep(5)
+                        await asyncio.sleep(12 if "409" in safe_error else 5)
         except asyncio.CancelledError:
             raise
         finally:
@@ -417,12 +478,10 @@ class TelegramHub:
                 f"https://api.telegram.org/bot{token}/setMyCommands",
                 json={"commands": get_agent_class(agent["kind"]).telegram_commands},
             )
-            response.raise_for_status()
-            if not response.json().get("ok"):
-                db.add_event(agent_id, "telegram", "Telegram command menu could not be configured.", "warning")
+            self._telegram_payload(response, token)
         except Exception as exc:
-            safe_error = type(exc).__name__
-            db.add_event(agent_id, "telegram", f"Could not configure Telegram command menu ({safe_error}).", "warning")
+            safe_error = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
+            db.add_event(agent_id, "telegram", f"Could not configure Telegram command menu: {safe_error}", "warning")
 
     async def _handle_update(self, agent_id: str, token: str, update: dict[str, Any]) -> None:
         message = update.get("message")
@@ -509,6 +568,7 @@ class DailyScheduler:
         self.task: asyncio.Task | None = None
         self.running = False
         self._warned_missing_group: set[tuple[str, str]] = set()
+        self._retry_after: dict[str, float] = {}
 
     async def start(self) -> None:
         if self.task and not self.task.done():
@@ -567,6 +627,8 @@ class DailyScheduler:
             day = now.date().isoformat()
             if agent.get("last_scheduled_date") == day:
                 continue
+            if asyncio.get_running_loop().time() < self._retry_after.get(agent["id"], 0):
+                continue
             group_id = str(config.get("group_id") or db.get_setting("telegram_group_id", "")).strip()
             if not group_id:
                 key = (agent["id"], day)
@@ -574,14 +636,17 @@ class DailyScheduler:
                     db.add_event(agent["id"], "scheduler", "Daily run is waiting for a Telegram group ID. Use /id in the group and save it in Settings.", "warning")
                     self._warned_missing_group.add(key)
                 continue
-            # Mark before sending to prevent duplicate posts after a temporary network error.
-            db.mark_scheduled(agent["id"], day)
             try:
                 report = await create_agent(agent["kind"], config).report()
                 await self.hub.send_message(agent["id"], group_id, report)
+                # Mark only after Telegram confirms success. On failure, retry after a
+                # cooldown instead of silently skipping the whole day or flooding logs.
+                db.mark_scheduled(agent["id"], day)
+                self._retry_after.pop(agent["id"], None)
                 db.add_event(agent["id"], "scheduler", f"Daily {agent['name']} report posted to Telegram.")
             except Exception as exc:
-                db.add_event(agent["id"], "scheduler", f"Daily run failed: {exc}. Use Run now to retry.", "error")
+                self._retry_after[agent["id"]] = asyncio.get_running_loop().time() + 300
+                db.add_event(agent["id"], "scheduler", f"Daily run failed: {exc}. It will retry automatically in about 5 minutes.", "error")
                 log.exception("Scheduled run failed for %s", agent["id"])
 
 # --- Independent specialist plugin registry ---
@@ -800,7 +865,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="XROB Community",
-    version="0.3.1",
+    version="0.3.2",
     docs_url=None,
     redoc_url=None,
     openapi_url=None,
@@ -847,7 +912,9 @@ def _safe_agent(agent: dict[str, Any]) -> dict[str, Any]:
         "kind": agent["kind"],
         "enabled": agent["enabled"],
         "configured": bool(agent["token_enc"]),
-        "online": bool(task and not task.done()),
+        "online": bool(task and not task.done()) and not bool(hub.poll_errors.get(agent["id"])),
+        "poll_error": hub.poll_errors.get(agent["id"], ""),
+        "last_poll_success": hub.last_poll_success.get(agent["id"], ""),
         "telegram_username": agent["telegram_username"],
         "config": agent["config"],
         "last_scheduled_date": agent["last_scheduled_date"],
@@ -869,7 +936,7 @@ def _validate_config(kind: str, incoming: dict[str, Any], existing: dict[str, An
 
 @app.get("/healthz")
 async def healthz():
-    return {"ok": True, "service": "xrob-community", "version": "0.3.1"}
+    return {"ok": True, "service": "xrob-community", "version": "0.3.2"}
 
 
 @app.get("/")
@@ -914,7 +981,7 @@ async def overview(_: str = Depends(require_admin)):
         "timezone": db.get_setting("timezone", settings.timezone),
         "providers": {
             "weather": {"name": "Open-Meteo", "configured": True},
-            "football": {"name": "API-Football" if settings.api_football_key else "football-data.org", "configured": bool(settings.api_football_key or settings.football_data_token)},
+            "football": {"name": "OpenFootball public-domain fixtures", "configured": True},
         },
         "agents": agents,
         "events": events,
@@ -961,16 +1028,72 @@ async def update_agent_route(agent_id: str, payload: AgentUpdate, _: str = Depen
     return _safe_agent(db.get_agent(agent_id))
 
 
+@app.post("/api/agents/{agent_id}/start")
+async def start_agent_route(agent_id: str, _: str = Depends(require_admin)):
+    agent = db.get_agent(agent_id)
+    if not agent:
+        raise HTTPException(404, "Agent not found")
+    if not agent["token_enc"]:
+        raise HTTPException(409, "Connect this agent's Telegram bot token first, then press Start bot.")
+    db.update_agent(agent_id, enabled=1)
+    await hub.sync()
+    db.add_event(agent_id, "agent", "Bot started; Telegram polling is enabled.")
+    return _safe_agent(db.get_agent(agent_id))
+
+
+@app.post("/api/agents/{agent_id}/stop")
+async def stop_agent_route(agent_id: str, _: str = Depends(require_admin)):
+    agent = db.get_agent(agent_id)
+    if not agent:
+        raise HTTPException(404, "Agent not found")
+    db.update_agent(agent_id, enabled=0)
+    await hub.sync()
+    db.add_event(agent_id, "agent", "Bot stopped; Telegram polling is disabled.", "warning")
+    return _safe_agent(db.get_agent(agent_id))
+
+
+@app.post("/api/agents/{agent_id}/test-image")
+async def test_agent_image(agent_id: str, _: str = Depends(require_admin)):
+    agent = db.get_agent(agent_id)
+    if not agent:
+        raise HTTPException(404, "Agent not found")
+    if not agent["token_enc"]:
+        raise HTTPException(409, "Connect this agent's Telegram bot token before sending a test image.")
+    group_id = str(agent["config"].get("group_id") or db.get_setting("telegram_group_id", settings.telegram_group_id)).strip()
+    if not group_id:
+        raise HTTPException(409, "Set the Telegram group chat ID in Settings first. The bot must also be a member of that group.")
+    caption = f"✅ {agent['name']} · XROB Community test\nThis bot successfully sent a photo to this Telegram group."
+    try:
+        await hub.send_photo(agent_id, group_id, BASE_DIR / "www" / "test-card.png", caption)
+    except Exception as exc:
+        db.add_event(agent_id, "telegram", f"Test image could not be sent: {exc}", "error")
+        raise HTTPException(502, str(exc)) from None
+    db.add_event(agent_id, "telegram", f"Test image sent successfully to group {group_id}.")
+    return {"ok": True, "sent": True, "chat_id": group_id}
+
+
 @app.post("/api/agents/{agent_id}/token")
 async def update_agent_token(agent_id: str, payload: TokenUpdate, _: str = Depends(require_admin)):
     agent = db.get_agent(agent_id)
     if not agent:
         raise HTTPException(404, "Agent not found")
+    submitted_token = payload.token.strip()
+    for existing in db.list_agents():
+        if existing["id"] == agent_id or not existing.get("token_enc"):
+            continue
+        try:
+            if decrypt_secret(existing["token_enc"]) == submitted_token:
+                raise HTTPException(409, "Each specialist must use its own unique Telegram bot token. Create a separate bot with @BotFather.")
+        except SecretStoreError:
+            # A damaged legacy token should not prevent reconnecting another bot.
+            continue
     try:
-        bot_info = await hub.validate_token(payload.token.strip())
-        encrypted = encrypt_secret(payload.token.strip())
+        bot_info = await hub.validate_token(submitted_token)
+        encrypted = encrypt_secret(submitted_token)
     except SecretStoreError as exc:
         raise HTTPException(400, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
     except Exception as exc:
         # Never echo the Bot API URL: it contains the submitted token.
         raise HTTPException(400, f"Telegram token validation failed ({type(exc).__name__}).") from None
@@ -1006,8 +1129,6 @@ async def run_agent_now(agent_id: str, _: str = Depends(require_admin)):
         agent_class = get_agent_class(agent["kind"])
     except ValueError as exc:
         raise HTTPException(409, f"Agent plugin is not installed: {agent['kind']}") from exc
-    if not agent_class.scheduled:
-        return {"ok": True, "report": await create_agent(agent["kind"], agent["config"]).report(), "posted": False}
     try:
         report = await create_agent(agent["kind"], agent["config"]).report()
     except Exception as exc:
@@ -1015,6 +1136,7 @@ async def run_agent_now(agent_id: str, _: str = Depends(require_admin)):
         raise HTTPException(502, str(exc)) from exc
     group_id = str(agent["config"].get("group_id") or db.get_setting("telegram_group_id", "")).strip()
     posted = False
+    not_posted_reason = ""
     if group_id and agent["token_enc"]:
         try:
             await hub.send_message(agent_id, group_id, report)
@@ -1022,9 +1144,13 @@ async def run_agent_now(agent_id: str, _: str = Depends(require_admin)):
         except Exception as exc:
             safe_error = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
             db.add_event(agent_id, "telegram", f"Manual report could not be posted: {safe_error}", "error")
-            raise HTTPException(502, f"Report created but Telegram posting failed ({type(exc).__name__}).") from None
-    db.add_event(agent_id, "agent", "Manual report generated" + (" and posted to the group." if posted else " (not posted: group ID not configured)."))
-    return {"ok": True, "report": report, "posted": posted}
+            raise HTTPException(502, f"Report was generated, but Telegram rejected delivery: {safe_error}") from None
+    elif not agent["token_enc"]:
+        not_posted_reason = "Connect this agent's Telegram bot token to publish the report."
+    elif not group_id:
+        not_posted_reason = "Set the Telegram group chat ID in Settings to publish the report."
+    db.add_event(agent_id, "agent", "Manual report generated" + (" and posted to the group." if posted else f" (not posted: {not_posted_reason})."))
+    return {"ok": True, "report": report, "posted": posted, "not_posted_reason": not_posted_reason}
 
 
 @app.get("/api/settings")
@@ -1032,8 +1158,8 @@ async def read_settings(_: str = Depends(require_admin)):
     return {
         "telegram_group_id": db.get_setting("telegram_group_id", settings.telegram_group_id),
         "timezone": db.get_setting("timezone", settings.timezone),
-        "football_provider_configured": bool(settings.api_football_key or settings.football_data_token),
-        "football_provider": "API-Football" if settings.api_football_key else "football-data.org",
+        "football_provider_configured": True,
+        "football_provider": "OpenFootball public-domain fixtures",
     }
 
 
