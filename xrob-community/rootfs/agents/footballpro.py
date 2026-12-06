@@ -42,7 +42,10 @@ _CACHE_SECONDS = 20 * 60
 _dataset_cache: dict[str, tuple[float, str]] = {}
 # ESPN's public soccer team catalog returns team names and their current crest URLs.
 # Cache each competition catalog for a week: one request can serve every match in it.
-ESPN_TEAM_API = "https://site.web.api.espn.com/apis/site/v2/sports/soccer/{league}/teams"
+ESPN_TEAM_APIS = (
+    "https://site.web.api.espn.com/apis/site/v2/sports/soccer/{league}/teams",
+    "https://site.api.espn.com/apis/site/v2/sports/soccer/{league}/teams",
+)
 ESPN_COMPETITIONS = {
     "Premier League": "eng.1",
     "LaLiga": "esp.1",
@@ -100,10 +103,11 @@ def _competition_names(preferences: list[Any]) -> list[str]:
 class Agent(BaseAgent):
     sort_order = 20
     kind = "football"
-    plugin_version = "1.3.0"
+    plugin_version = "1.3.1"
     display_name = "Football Pro"
     description = "Personalized Premier League, LaLiga and Champions League fixtures using free daily data."
     icon = "⚽"
+    photo_hosts = ("a.espncdn.com",)
     default_id = "football-pro"
     protected = True
     scheduled = True
@@ -235,7 +239,6 @@ class Agent(BaseAgent):
             parsed.scheme == "https"
             and parsed.hostname == "a.espncdn.com"
             and parsed.path.startswith("/i/teamlogos/soccer/")
-            and parsed.path.lower().endswith((".png", ".jpg", ".jpeg", ".webp"))
             and not parsed.username
             and not parsed.password
         ):
@@ -258,59 +261,59 @@ class Agent(BaseAgent):
             ttl = _TEAM_CATALOG_TTL if cached[1] else _TEAM_CATALOG_MISS_TTL
             if age < ttl:
                 return cached[1]
-        try:
-            async with semaphore:
-                response = await client.get(
-                    ESPN_TEAM_API.format(league=league_id),
-                    params={"limit": 500},
-                )
-                response.raise_for_status()
-                payload = response.json()
-            if not isinstance(payload, dict):
-                raise ValueError("Unexpected ESPN team catalog")
-            entries: list[tuple[str, str]] = []
-            for sport in payload.get("sports") or []:
-                if not isinstance(sport, dict):
+        payload: dict[str, Any] | None = None
+        async with semaphore:
+            for endpoint in ESPN_TEAM_APIS:
+                try:
+                    response = await client.get(endpoint.format(league=league_id), params={"limit": 500})
+                    response.raise_for_status()
+                    candidate = response.json()
+                    if isinstance(candidate, dict) and (candidate.get("sports") or candidate.get("teams")):
+                        payload = candidate
+                        break
+                except (httpx.HTTPError, ValueError):
                     continue
-                for league in sport.get("leagues") or []:
-                    if not isinstance(league, dict):
-                        continue
-                    for entry in league.get("teams") or []:
-                        if not isinstance(entry, dict):
-                            continue
-                        team = entry.get("team") if isinstance(entry.get("team"), dict) else entry
-                        name = str(team.get("displayName") or team.get("name") or team.get("shortDisplayName") or "").strip()
-                        if not name:
-                            continue
-                        logo_items = team.get("logos") or []
-                        urls = []
-                        if isinstance(logo_items, list):
-                            # Prefer the default image when ESPN marks one.
-                            def logo_priority(item: dict[str, Any]) -> int:
-                                rel = item.get("rel") or []
-                                is_default = "default" in rel if isinstance(rel, (list, tuple, str)) else False
-                                return 0 if is_default else 1
-
-                            sorted_items = sorted(
-                                (item for item in logo_items if isinstance(item, dict)),
-                                key=logo_priority,
-                            )
-                            urls.extend(item.get("href") for item in sorted_items)
-                        urls.append(team.get("logo"))
-                        badge = next((safe for raw in urls if (safe := self._safe_espn_badge(raw))), None)
-                        if badge:
-                            entries.append((name, badge))
-            # De-duplicate normalized team names without discarding the first official entry.
-            unique: dict[str, tuple[str, str]] = {}
-            for name, badge in entries:
-                unique.setdefault(self._normalize_team(name), (name, badge))
-            result = tuple(unique.values())
-            _TEAM_CATALOG_CACHE[league_id] = (now, result)
-            return result
-        except (httpx.HTTPError, ValueError):
-            # A badge is an enhancement, never a reason to fail fixture lookup.
+        if not isinstance(payload, dict):
             _TEAM_CATALOG_CACHE[league_id] = (now, ())
             return ()
+
+        entries: list[tuple[str, str]] = []
+        team_entries: list[Any] = []
+        for sport in payload.get("sports") or []:
+            if not isinstance(sport, dict):
+                continue
+            for league in sport.get("leagues") or []:
+                if isinstance(league, dict):
+                    team_entries.extend(league.get("teams") or [])
+        team_entries.extend(payload.get("teams") or [])
+        for entry in team_entries:
+            if not isinstance(entry, dict):
+                continue
+            team = entry.get("team") if isinstance(entry.get("team"), dict) else entry
+            name = str(team.get("displayName") or team.get("name") or team.get("shortDisplayName") or "").strip()
+            if not name:
+                continue
+            logo_items = team.get("logos") or []
+            urls: list[Any] = []
+            if isinstance(logo_items, list):
+                def logo_priority(item: dict[str, Any]) -> int:
+                    rel = item.get("rel") or []
+                    is_default = "default" in rel if isinstance(rel, (list, tuple, str)) else False
+                    return 0 if is_default else 1
+                sorted_items = sorted(
+                    (item for item in logo_items if isinstance(item, dict)), key=logo_priority
+                )
+                urls.extend(item.get("href") for item in sorted_items)
+            urls.extend((team.get("logo"), team.get("crest")))
+            badge = next((safe for raw in urls if (safe := self._safe_espn_badge(raw))), None)
+            if badge:
+                entries.append((name, badge))
+        unique: dict[str, tuple[str, str]] = {}
+        for name, badge in entries:
+            unique.setdefault(self._normalize_team(name), (name, badge))
+        result = tuple(unique.values())
+        _TEAM_CATALOG_CACHE[league_id] = (now, result)
+        return result
 
     def _find_team_badge(self, catalog: tuple[tuple[str, str], ...], team_name: str) -> str | None:
         best: tuple[float, str] | None = None
@@ -328,7 +331,7 @@ class Agent(BaseAgent):
             async with httpx.AsyncClient(
                 timeout=12,
                 follow_redirects=False,
-                headers={"Accept": "application/json", "User-Agent": "XROB-Community/0.4.6"},
+                headers={"Accept": "application/json", "User-Agent": "XROB-Community/0.4.7"},
             ) as client:
                 catalogs = await asyncio.gather(*(
                     self._league_badges(client, competition, semaphore) for competition in competitions
@@ -341,21 +344,24 @@ class Agent(BaseAgent):
             catalog = catalog_by_competition.get(str(match.get("league") or ""), ())
             home_badge = self._find_team_badge(catalog, match["home"])
             away_badge = self._find_team_badge(catalog, match["away"])
-            if not home_badge or not away_badge:
+            if not home_badge and not away_badge:
                 continue
             match_date = match.get("date", "")
             day_label = "Today" if match_date == today.isoformat() else match_date
             time_label = match.get("time") or "Time TBC"
-            final_score = f"\n🏁 {match['score']}" if match.get("score") else ""
-            favourite = "\n⭐ Your team" if match.get("favourite_team") else ""
-            photos.append({
-                "url": home_badge,
-                "caption": f"⚽ {match['home']} vs {match['away']}\n🏆 {match['league']}\n🗓️ {day_label} · 🕒 {time_label}{final_score}{favourite}",
-            })
-            photos.append({
-                "url": away_badge,
-                "caption": f"🆚 {match['away']}\n⚽ {match['home']} vs {match['away']}",
-            })
+            final_score = f" · 🏁 {match['score']}" if match.get("score") else ""
+            favourite = " · ⭐ Favourite" if match.get("favourite_team") else ""
+            matchup = f"{match['home']} vs {match['away']}"
+            for side, team_name, badge in (("🏠 Home", match["home"], home_badge), ("✈️ Away", match["away"], away_badge)):
+                if not badge:
+                    continue
+                photos.append({
+                    "url": badge,
+                    "caption": (
+                        f"⚽ {matchup}\n🏆 {match['league']}\n"
+                        f"{side}: {team_name}\n🗓️ {day_label} · 🕒 {time_label}{final_score}{favourite}"
+                    ),
+                })
         return tuple(photos)
 
     def _format_report(self, today: date, matches: list[dict[str, str]], days: int, team_query: str | None = None) -> str:
