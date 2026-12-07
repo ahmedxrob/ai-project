@@ -166,10 +166,29 @@ def init_db() -> None:
             );
             CREATE TABLE IF NOT EXISTS club_match_reactions (
                 fixture_key TEXT PRIMARY KEY,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                winner_sent INTEGER NOT NULL DEFAULT 0,
+                loser_sent INTEGER NOT NULL DEFAULT 0,
+                complete INTEGER NOT NULL DEFAULT 0,
+                lease_until TEXT
             );
             """
         )
+        # Migrate v1.0.6's one-column result-deduplication table without
+        # replaying older results that were already claimed by that release.
+        result_columns = {row["name"] for row in conn.execute("PRAGMA table_info(club_match_reactions)").fetchall()}
+        had_completion_state = "complete" in result_columns
+        for column_name, column_type in (
+            ("winner_sent", "INTEGER NOT NULL DEFAULT 0"),
+            ("loser_sent", "INTEGER NOT NULL DEFAULT 0"),
+            ("complete", "INTEGER NOT NULL DEFAULT 0"),
+            ("lease_until", "TEXT"),
+        ):
+            if column_name not in result_columns:
+                conn.execute(f"ALTER TABLE club_match_reactions ADD COLUMN {column_name} {column_type}")
+        if not had_completion_state:
+            conn.execute("UPDATE club_match_reactions SET complete=1")
+
         defaults = [
             (agent_class.default_id, agent_class.display_name, kind, agent_class.default_config(settings.timezone))
             for kind, agent_class in available_agent_types().items()
@@ -479,9 +498,69 @@ def claim_group_trigger(chat_id: str | int, message_id: int | None, trigger_type
 
 
 def claim_club_result(fixture_key: str) -> bool:
+    """Acquire a short lease for a result reaction, including retryable partial sends."""
+    key = str(fixture_key or "")[:500]
+    if not key:
+        return False
+    now = datetime.now(timezone.utc)
+    now_text = now.isoformat(timespec="seconds")
+    lease_text = (now + timedelta(minutes=3)).isoformat(timespec="seconds")
     with connection() as conn:
-        cur = conn.execute("INSERT OR IGNORE INTO club_match_reactions(fixture_key,created_at) VALUES(?,?)", (fixture_key[:500], utc_now()))
+        conn.execute(
+            "INSERT OR IGNORE INTO club_match_reactions(fixture_key,created_at) VALUES(?,?)",
+            (key, now_text),
+        )
+        cur = conn.execute(
+            """UPDATE club_match_reactions SET lease_until=?
+               WHERE fixture_key=? AND complete=0
+                 AND (lease_until IS NULL OR lease_until < ?)""",
+            (lease_text, key, now_text),
+        )
         return cur.rowcount > 0
+
+
+def club_result_delivery_state(fixture_key: str) -> dict[str, bool]:
+    with connection() as conn:
+        row = conn.execute(
+            "SELECT winner_sent,loser_sent,complete FROM club_match_reactions WHERE fixture_key=?",
+            (str(fixture_key or "")[:500],),
+        ).fetchone()
+    if not row:
+        return {"winner_sent": False, "loser_sent": False, "complete": False}
+    return {
+        "winner_sent": bool(row["winner_sent"]),
+        "loser_sent": bool(row["loser_sent"]),
+        "complete": bool(row["complete"]),
+    }
+
+
+def mark_club_result_stage_sent(fixture_key: str, stage: str) -> None:
+    columns = {"winner": "winner_sent", "loser": "loser_sent"}
+    column = columns.get(str(stage))
+    if not column:
+        raise ValueError("Unknown club-result delivery stage")
+    with connection() as conn:
+        conn.execute(
+            f"UPDATE club_match_reactions SET {column}=1 WHERE fixture_key=?",
+            (str(fixture_key or "")[:500],),
+        )
+
+
+def finish_club_result(fixture_key: str) -> None:
+    with connection() as conn:
+        conn.execute(
+            "UPDATE club_match_reactions SET complete=1,lease_until=NULL WHERE fixture_key=?",
+            (str(fixture_key or "")[:500],),
+        )
+
+
+def release_club_result_lease(fixture_key: str) -> None:
+    """Allow the next monitor pass to resume only the undelivered result post(s)."""
+    with connection() as conn:
+        conn.execute(
+            "UPDATE club_match_reactions SET lease_until=NULL WHERE fixture_key=? AND complete=0",
+            (str(fixture_key or "")[:500],),
+        )
 
 def recent_group_context(chat_id: str | int, limit: int = 12) -> list[dict[str, Any]]:
     """Return recent retained messages so specialist plugins can share group context."""
@@ -936,6 +1015,180 @@ class TelegramHub:
                 db.add_event(item["id"], "community", f"King greeting delivery failed ({type(exc).__name__}).", "warning")
         db.add_event(None, "community", f"King greeting fan-out completed; {len(failures)} delivery failure(s).", "warning" if failures else "info")
 
+    async def _manual_debate_fixture(self) -> dict[str, str] | None:
+        """Find a dated fixture from Football Pro's configured competition feed.
+
+        The public CSV feed contains scheduled fixtures and published results, not
+        authoritative live match status. The debate therefore labels its context
+        as a fixture/result reference and never claims that a match is live.
+        """
+        try:
+            FootballAgent = get_agent_class("football")
+            football = next((
+                item for item in db.list_agents()
+                if item.get("kind") == "football"
+            ), None)
+            config = (football or {}).get("config") or {}
+            timezone_name = str(
+                config.get("timezone")
+                or db.get_setting("timezone", settings.timezone)
+                or settings.timezone
+            )
+            today = datetime.now(ZoneInfo(timezone_name)).date()
+            worker = FootballAgent(config or FootballAgent.default_config(timezone_name))
+            matches = await worker._fixtures_for_range(today, 8)
+            candidates: list[tuple[tuple[int, int, int], dict[str, str]]] = []
+            for raw in matches:
+                if not isinstance(raw, dict):
+                    continue
+                try:
+                    match_day = datetime.fromisoformat(str(raw.get("date") or "")).date()
+                except (TypeError, ValueError):
+                    continue
+                if match_day < today or match_day > today + timedelta(days=7):
+                    continue
+                home = str(raw.get("home") or "").strip()
+                away = str(raw.get("away") or "").strip()
+                if not home or not away:
+                    continue
+                names = f"{home} {away}".casefold()
+                rivalry_fixture = any(
+                    name in names for name in ("barcelona", "barça", "barca", "real madrid")
+                )
+                day_distance = (match_day - today).days
+                rank = (day_distance, 0 if rivalry_fixture else 1, 0 if str(raw.get("score") or "").strip() else 1)
+                candidates.append((rank, {
+                    "date": match_day.isoformat(),
+                    "is_today": "1" if match_day == today else "0",
+                    "home": home,
+                    "away": away,
+                    "league": str(raw.get("league") or "Football")[:80],
+                    "score": str(raw.get("score") or "").strip()[:20],
+                }))
+            if not candidates:
+                return None
+            candidates.sort(key=lambda item: item[0])
+            return candidates[0][1]
+        except Exception as exc:
+            db.add_event(
+                None, "club-rivalry",
+                f"Manual debate could not load fixture context ({type(exc).__name__}); starting a general debate instead.",
+                "warning",
+            )
+            return None
+
+    async def start_manual_debate(
+        self, request_agent_id: str, chat_id: str | int, message_id: int | None,
+    ) -> None:
+        """Run one owner-triggered, six-post debate through the two fan bot identities."""
+        if not claim_group_trigger(chat_id, message_id, "manual-barca-madrid-debate"):
+            return
+
+        configured = {
+            item.get("kind"): item
+            for item in db.list_agents()
+            if item.get("enabled") and item.get("token_enc")
+        }
+        barca = configured.get("barca_fan")
+        madrid = configured.get("madrid_fan")
+        if not barca or not madrid:
+            missing = []
+            if not barca:
+                missing.append("Barça Fan")
+            if not madrid:
+                missing.append("Real Madrid Fan")
+            note = (
+                "⚠️ I can't start the debate yet. Connect a Telegram token and enable both fan bots: "
+                + " and ".join(missing)
+                + ". Their bots must also be members of this group and allowed to send messages."
+            )
+            try:
+                await self.send_message(request_agent_id, chat_id, note, message_id, allow_peer_reaction=False)
+            except Exception as exc:
+                db.add_event(request_agent_id, "club-rivalry", f"Could not report missing fan setup ({type(exc).__name__}).", "warning")
+            db.add_event(None, "club-rivalry", "Manual debate was not started because both enabled fan bot tokens are required.", "warning")
+            return
+
+        fixture = await self._manual_debate_fixture()
+        seed = int(message_id or 1)
+        themes = (
+            "possession versus decisive moments",
+            "style, results and what makes a complete performance",
+            "tactical control, pressing and quick transitions",
+            "big-game mentality and adapting when plan A fails",
+            "individual brilliance versus a well-balanced team",
+        )
+        theme = themes[seed % len(themes)]
+        if fixture:
+            match_day = datetime.fromisoformat(fixture["date"]).date()
+            date_label = match_day.strftime("%a %d %b")
+            fixture_label = f"{fixture['home']} vs {fixture['away']} · {fixture['league']} · {date_label}"
+            if fixture.get("score"):
+                fixture_note = f"Fixture/result reference: {fixture_label} · published score {fixture['score']}"
+            elif fixture.get("is_today") == "1":
+                fixture_note = f"Today's listed fixture: {fixture_label}"
+            else:
+                fixture_note = f"Next listed fixture: {fixture_label}"
+            fixture_note += "\nThis feed is a fixture/result list, not a live-score service."
+        else:
+            fixture_note = "No verified fixture was returned for the next seven days, so this is a general Barça vs Madrid debate."
+
+        header = (
+            "🔥 EL CLÁSICO FAN DEBATE — LIVE IN THE GROUP\n"
+            f"⚽ {fixture_note}\n"
+            f"🎙️ Topic: {theme}\n"
+            "🔵🔴 Barça Fan and ⚪ Real Madrid Fan will take three turns each. Keep it about football."
+        )
+        header_message_id: int | None = None
+        try:
+            header_message_id = await self.send_message(
+                request_agent_id, chat_id, header, message_id, allow_peer_reaction=False,
+            )
+        except Exception as exc:
+            db.add_event(request_agent_id, "club-rivalry", f"Debate header delivery failed ({type(exc).__name__}); continuing with the fan posts.", "warning")
+
+        try:
+            barca_agent = create_agent("barca_fan", barca.get("config") or {})
+            madrid_agent = create_agent("madrid_fan", madrid.get("config") or {})
+        except Exception as exc:
+            db.add_event(None, "club-rivalry", f"Could not prepare both debate agents ({type(exc).__name__}).", "error")
+            return
+
+        delivered = 0
+        failed = 0
+        previous_line = ""
+        for turn in range(3):
+            for target, specialist, round_number in (
+                (barca, barca_agent, turn),
+                (madrid, madrid_agent, turn),
+            ):
+                try:
+                    line = specialist.debate_statement(round_number, theme, seed, previous_line)
+                    if not isinstance(line, str) or not line.strip():
+                        raise RuntimeError("Fan agent returned an empty debate line")
+                    await self.send_message(
+                        target["id"], chat_id, line.strip()[:900],
+                        header_message_id or message_id,
+                        allow_peer_reaction=False,
+                    )
+                    delivered += 1
+                    previous_line = line
+                except Exception as exc:
+                    failed += 1
+                    db.add_event(
+                        target.get("id"), "club-rivalry",
+                        f"Manual debate post failed ({type(exc).__name__}); the other fan turns will continue.",
+                        "warning",
+                    )
+                await asyncio.sleep(0.2)
+
+        db.add_event(
+            None, "club-rivalry",
+            f"Manual Barça vs Real debate completed: {delivered}/6 fan posts delivered, {failed} failed."
+            + (f" Fixture: {fixture['home']} vs {fixture['away']} on {fixture['date']}." if fixture else " General rivalry topic used."),
+            "warning" if failed else "info",
+        )
+
     async def react_to_verified_club_results(self, chat_id: str | int) -> None:
         """Publish one automatic, playful reaction to verified completed Barça/Real results."""
         try:
@@ -996,10 +1249,29 @@ class TelegramHub:
             else:
                 winner, loser = "barca_fan", "madrid_fan"
                 lines = ("🔵🔴 A draw? We'll take the footballing argument — there was plenty of Barça quality out there.", "⚪ A point each, but Madrid fans know how to turn the next chapter. No victory parade for you today.")
-            await self.send_message(winner, chat_id, f"🏁 Verified full-time: {home} {score} {away}\n{lines[0]}", allow_peer_reaction=False)
-            await asyncio.sleep(1)
-            await self.send_message(loser, chat_id, lines[1], allow_peer_reaction=False)
-            db.add_event(None, "club-rivalry", f"Automatic fan reactions sent for {home} {score} {away}.")
+
+            delivery = db.club_result_delivery_state(key)
+            try:
+                if not delivery["winner_sent"]:
+                    await self.send_message(
+                        winner, chat_id,
+                        f"🏁 Verified full-time: {home} {score} {away}\n{lines[0]}",
+                        allow_peer_reaction=False,
+                    )
+                    db.mark_club_result_stage_sent(key, "winner")
+                await asyncio.sleep(1)
+                if not delivery["loser_sent"]:
+                    await self.send_message(loser, chat_id, lines[1], allow_peer_reaction=False)
+                    db.mark_club_result_stage_sent(key, "loser")
+                db.finish_club_result(key)
+                db.add_event(None, "club-rivalry", f"Automatic fan reactions sent for {home} {score} {away}.")
+            except Exception as exc:
+                db.release_club_result_lease(key)
+                db.add_event(
+                    None, "club-rivalry",
+                    f"Automatic reaction for {home} {score} {away} was incomplete ({type(exc).__name__}); the next monitor pass will resume missing posts.",
+                    "warning",
+                )
 
     async def route_owner_message(self, chat_id: str | int, message_id: int | None, text: str, sender: dict[str, Any]) -> None:
         """Route an owner's natural-language request to matching specialists once."""
@@ -1119,6 +1391,25 @@ class TelegramHub:
             is_group and configured_group and str(chat_id).strip() == configured_group
             and owner_id and sender_id and secrets.compare_digest(owner_id, sender_id)
         )
+        # /debate is coordinated centrally so Telegram's independent pollers
+        # cannot start multiple debates, and only the configured King can start it.
+        if command == "debate":
+            if king_speaking:
+                await self.start_manual_debate(
+                    agent_id, chat_id, int(message_id) if message_id is not None else None,
+                )
+            elif claim_group_trigger(chat_id, message_id, "manual-barca-madrid-debate-denied"):
+                reason = (
+                    "🔐 Only the configured King can start the fan debate in the linked community group."
+                    if is_group and configured_group and str(chat_id).strip() == configured_group
+                    else "ℹ️ Start /debate in the linked XROB Community group, using the configured King account."
+                )
+                try:
+                    await self.send_message(agent_id, chat_id, reason, int(message_id) if message_id is not None else None, allow_peer_reaction=False)
+                except Exception as exc:
+                    db.add_event(agent_id, "club-rivalry", f"Could not send /debate access guidance ({type(exc).__name__}).", "warning")
+            return
+
         if king_speaking:
             self.group_access[agent_id] = "observed"
             # One poller is enough: it fans greetings out through every enabled
