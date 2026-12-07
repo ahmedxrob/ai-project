@@ -154,7 +154,7 @@ def _safe_league_logo_url(value: Any) -> str:
 class Agent(BaseAgent):
     sort_order = 20
     kind = "football"
-    plugin_version = "1.8.0"
+    plugin_version = "2.0.0"
     display_name = "Football Pro"
     description = "Football fixtures in one matchday card with club crests, league badges and prominent kickoff times."
     icon = "⚽"
@@ -175,12 +175,15 @@ class Agent(BaseAgent):
     config_fields = {"timezone", "daily_time", "send_daily_summary", "favorite_teams", "favorite_leagues", "max_recommendations", "group_id", "club_badges_enabled"}
     settings_fields = [
         {"key": "daily_time", "label": "Daily match picks time", "type": "time", "default": "09:00"},
-        {"key": "send_daily_summary", "label": "Send one daily match update", "type": "checkbox", "default": True},
+        {"key": "send_daily_summary", "label": "Send one daily match update", "type": "checkbox", "default": False},
         {"key": "favorite_teams", "label": "Favourite teams (one per line)", "type": "list", "placeholder": "e.g. Real Madrid, Barcelona, Arsenal, Liverpool"},
         {"key": "favorite_leagues", "label": "Favourite leagues / competitions (one per line)", "type": "list", "default": list(DEFAULT_COMPETITIONS), "placeholder": "Premier League\nLaLiga\nUEFA Champions League"},
         {"key": "max_recommendations", "label": "Maximum recommendations", "type": "number", "min": 1, "max": 10, "default": 7},
         {"key": "club_badges_enabled", "label": "Show club crests on the match card", "type": "checkbox", "default": True, "help": "When enabled, Telegram receives one combined match card with both teams and their crests together. It does not send a text report followed by separate logo images."},
     ]
+
+    def king_greeting(self) -> str:
+        return "👑 At your service, Your Majesty. Shall we check today's fixtures, a team's latest result or the week ahead?" if self.is_king() else ""
 
     def __init__(self, config: dict[str, Any]):
         super().__init__(config)
@@ -192,7 +195,7 @@ class Agent(BaseAgent):
         return {
             "timezone": timezone,
             "daily_time": "09:00",
-            "send_daily_summary": True,
+            "send_daily_summary": False,
             "favorite_teams": [],
             "favorite_leagues": list(DEFAULT_COMPETITIONS),
             "max_recommendations": 7,
@@ -201,7 +204,7 @@ class Agent(BaseAgent):
 
     async def handle_command(self, command: str, argument: str, chat_id: int | str) -> str:
         if command in {"start", "help"}:
-            return "⚽ Hey! I can check today's matches, the week ahead or your favourite teams. Try /matches, /week or /teams."
+            return "⚽ Football Pro here. Want today's fixtures, a look at the week ahead or your favourite teams? Try /matches, /week or /teams."
         if command in {"matches", "football", "fixtures", "report", "status"}:
             return await self.report()
         if command == "week":
@@ -530,11 +533,6 @@ class Agent(BaseAgent):
                 else:
                     league_images[key] = image_bytes
         return self._render_match_card(badge_images, league_images)
-
-    def king_greeting(self) -> str:
-        if not self.is_king():
-            return ""
-        return f"👑 Your Majesty, {self.king_name()}. Football Pro is ready with your fixtures and matchday updates."
 
     def telegram_report_caption(self) -> str:
         count = len(self._last_selected)
