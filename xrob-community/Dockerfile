@@ -8,15 +8,14 @@ LABEL io.hass.version="${BUILD_VERSION}" \
       io.hass.arch="${BUILD_ARCH}"
 WORKDIR /app
 
-COPY rootfs/main.py /app/main.py
-COPY rootfs/agents/ /app/agents/
+COPY rootfs/init.py /app/init.py
 COPY rootfs/www/ /app/www/
 COPY rootfs/requirements.txt /app/requirements.txt
 COPY rootfs/run.sh /app/run.sh
 
 RUN apk add --no-cache tzdata font-dejavu \
     && pip install --no-cache-dir -r /app/requirements.txt \
-    && python -m py_compile /app/main.py /app/agents/weatherpro.py /app/agents/footballpro.py /app/agents/community.py /app/agents/solarbot.py \
+    && python -m py_compile /app/init.py \
     && chmod a+x /app/run.sh
 
 CMD ["/app/run.sh"]
