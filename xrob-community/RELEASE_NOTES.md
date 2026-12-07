@@ -1,3 +1,16 @@
+# XROB Community v1.7.1 — stale-profile recovery and secret-safe logs
+
+## Fixes
+
+- Prevents `/api/overview` and `/api/agents` from failing when old or unsupported agent rows remain in SQLite.
+- Hides retired specialist rows from active agent listings and detail lookups; unsupported residual plugin rows are shown as inactive instead of raising.
+- Re-runs an idempotent retirement cleanup before Telegram polling starts, including case/whitespace-normalized legacy values and response cooldown state. General archive, diagnostics, bot tokens, other settings and keys remain preserved.
+- Suppresses HTTPX and HTTPCore request URL INFO logs and redacts Telegram Bot API token URLs from log records.
+
+**Security action required for anyone who shared earlier logs:** revoke and regenerate any Telegram bot tokens visible in those logs, then update the tokens stored in XROB Community. v1.7.1 prevents future request-URL logging from exposing them; it cannot invalidate already exposed credentials.
+
+---
+
 # XROB Community v1.7.0 — leaner agent team and smarter automatic routing
 
 ## Agent roster and collaboration
