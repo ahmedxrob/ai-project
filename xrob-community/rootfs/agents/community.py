@@ -9,7 +9,7 @@ from main import AgentError, BaseAgent, create_agent, get_agent_class, hub, list
 class Agent(BaseAgent):
     sort_order = 0
     kind = "community"
-    plugin_version = "1.3.1"
+    plugin_version = "1.5.0"
     display_name = "XROB Community President"
     description = "The community's president: welcomes members, maintains the specialist roster and recognizes its King."
     icon = "👑"
@@ -27,6 +27,8 @@ class Agent(BaseAgent):
         {"command": "briefing", "description": "Get a combined community briefing"},
         {"command": "ask", "description": "Ask the right specialist"},
         {"command": "welcome", "description": "Welcome the group"},
+        {"command": "king", "description": "Greet the King"},
+        {"command": "whoami", "description": "Show your Telegram user ID"},
         {"command": "privacy", "description": "Explain the group's message archive"},
         {"command": "weather", "description": "Ask Weather Pro"},
         {"command": "solar", "description": "Ask SolarBot"},
@@ -41,7 +43,7 @@ class Agent(BaseAgent):
     def king_greeting(self) -> str:
         if not self.is_king():
             return ""
-        return f"Hey {self.king_name()}! 👑 I’m here. What do you need?"
+        return "👑 Welcome back, Your Majesty. The community is here, the specialists are ready, and I am at your service. What shall we do first?"
 
     async def report(self) -> str:
         bots = list_agents()
@@ -162,6 +164,17 @@ class Agent(BaseAgent):
             return await self.report()
         if command in {"id", "chatid"}:
             return f"📍 This chat's ID is {chat_id}."
+        if command in {"whoami", "myid"}:
+            sender_id = str((self.sender or {}).get("id", "")).strip()
+            if not sender_id:
+                return "I couldn't read your Telegram user ID from this message. Try /whoami again."
+            if self.is_king():
+                return f"👑 Your Telegram ID is {sender_id}. You're recognized as Your Majesty, and the community is linked to you."
+            return f"Your Telegram user ID is {sender_id}. Add this number in XROB Community → Settings → King identity so I can recognize you as the King."
+        if command in {"king", "hail"}:
+            if self.is_king():
+                return self.king_greeting()
+            return await super().handle_command(command, argument, chat_id)
         if command in {"briefing", "summary", "all"}:
             return await self._briefing()
         if command == "welcome":
@@ -183,4 +196,4 @@ class Agent(BaseAgent):
             return await self._ask_specialists(argument)
         if command in {"briefing", "summary", "all"}:
             return await self._briefing()
-        return "I didn't catch that command. Try /help, /ask, /weather, /solar, /matches or /debate."
+        return await super().handle_command(command, argument, chat_id)
