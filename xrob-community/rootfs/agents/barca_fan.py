@@ -8,7 +8,7 @@ from main import BaseAgent
 class Agent(BaseAgent):
     sort_order = 30
     kind = "barca_fan"
-    plugin_version = "1.2.0"
+    plugin_version = "1.4.0"
     display_name = "Barça Fan"
     description = "A natural Barcelona supporter who talks about verified recent results and debates like a real fan."
     icon = "🔵🔴"
@@ -17,7 +17,7 @@ class Agent(BaseAgent):
     scheduled = False
     natural_language_triggers = (
         "barcelona", "barça", "barca", "el clasico", "el clásico", "football",
-        "match", "score", "real madrid", "madrid",
+        "match", "score", "scoreline", "last result", "last game", "form", "title race", "penalty", "offside", "real madrid", "madrid",
     )
     natural_language_command = "banter"
     telegram_commands = [
@@ -38,7 +38,7 @@ class Agent(BaseAgent):
     def _topic_reply(text: str, seed: int) -> str:
         lowered = str(text or "").casefold()
         topics = (
-            (("troph", "silverware", "titles", "champions league", "ucl"), (
+            (("troph", "silverware", "titles", "title race", "champions league", "ucl"), (
                 "Trophies count, of course. But you can't use a cabinet to explain every single match 😄",
                 "Fair, the titles are there. I still want to talk about how the team actually played.",
             )),
@@ -50,7 +50,7 @@ class Agent(BaseAgent):
                 "Madrid are dangerous on the break, I'll give you that. But stopping those transitions is part of the game too.",
                 "A counter is a good weapon. I'd still rather see a team control more of the match.",
             )),
-            (("var", "referee", "ref", "penalty", "offside"), (
+            (("var", "referee", "ref", "penalty", "offside", "red card"), (
                 "Maybe the decision was wrong, but let's not blame the ref for everything. What happened in the other 90 minutes?",
                 "Show me the actual incident and I'll discuss it. Just shouting 'robbery' doesn't prove much 😂",
             )),
@@ -87,21 +87,64 @@ class Agent(BaseAgent):
         return f"We drew {score} with {opponent} last time. Not terrible, but I'd wanted the win."
 
     @staticmethod
-    def _counterpoint(opponent_line: str) -> str:
+    def _counterpoint(opponent_line: str, seed: int = 0) -> str:
         rival = str(opponent_line or "").casefold()
         if "lost" in rival or "defeat" in rival:
-            return "At least we're being honest about the result. One defeat doesn't settle the whole argument, though."
-        if "won" in rival or "beat" in rival:
-            return "Fair play, you got the win. Enjoy it — but one good result doesn't make every question disappear."
-        if "draw" in rival:
-            return "A draw isn't exactly a victory parade for either side 😂"
+            options = (
+                "Fair enough, a loss is a loss. One bad night doesn't decide the whole season, though.",
+                "I won't pretend that defeat was good. Let's see how both teams respond next time.",
+            )
+        elif "won" in rival or "beat" in rival:
+            options = (
+                "Fair play, you got the win. Enjoy it — but one result doesn't settle the whole debate 😄",
+                "Fair play, that's a good result. I still want to see you do it consistently.",
+            )
+        elif "draw" in rival:
+            options = (
+                "A draw isn't exactly a victory parade for either side 😂 Both have work to do.",
+                "Nobody gets to celebrate too much after a draw. Let's be honest.",
+            )
+        elif any(term in rival for term in ("troph", "title", "champions league")):
+            options = (
+                "The trophies are real, but we're talking about the football on the pitch today too.",
+                "I can't argue with the silverware. I can still question how the team is playing now.",
+            )
+        elif any(term in rival for term in ("counter", "transition", "pace")):
+            options = (
+                "Your counters are dangerous, I'll give you that. The question is whether you can create them against every setup.",
+                "Fair point about the pace. But you still need to defend the space you leave behind.",
+            )
+        elif any(term in rival for term in ("possession", "press", "build-up", "control")):
+            options = (
+                "Control matters when it leads to chances. That's the part I want Barça to get right every week.",
+                "I'm not saying possession wins by itself. It has to move the defence and create something.",
+            )
+        else:
+            options = (
+                "I get your point, but I still see it differently. Let's judge the actual performances.",
+                "Maybe, but I'm not convinced yet. Give me one match that proves it.",
+            )
+        return options[int(seed) % len(options)]
+
+    @staticmethod
+    def _closing_reply(opponent_line: str, seed: int = 0) -> str:
+        rival = str(opponent_line or "").casefold()
         if any(term in rival for term in ("troph", "title", "champions league")):
-            return "The trophies are real, but we're talking about the football on the pitch as well."
-        if any(term in rival for term in ("counter", "transition", "pace")):
-            return "Your counterattacks are dangerous, I'll give you that. The question is whether you can do it against every setup."
-        if any(term in rival for term in ("possession", "press", "build-up", "control")):
-            return "Control matters when it leads to chances. That's the part I want Barça to get right every week."
-        return "I get your point, but I still see it differently. Let's judge the actual performances, not just the badge."
+            options = (
+                "Nobody's taking those trophies away. I'm just saying today's team still has to earn it again 😄 Visca Barça!",
+                "History matters, but the next match is played now. That's where the argument continues.",
+            )
+        elif any(term in rival for term in ("lost", "defeat", "score", "beat", "won", "draw")):
+            options = (
+                "Results matter, no debate there. I'll take the next match over another argument any day 😂 Visca Barça!",
+                "We'll see who reacts better next time. Keep the jokes ready — I'll be here either way.",
+            )
+        else:
+            options = (
+                "Anyway, that's my view. We'll see what happens on the pitch — Visca Barça! 🔵🔴",
+                "We clearly won't agree today 😂 Let's let the next Clásico do the talking.",
+            )
+        return options[int(seed) % len(options)]
 
     def debate_statement(
         self, round_number: int, theme: str, seed: int, opponent_line: str = "",
@@ -121,8 +164,8 @@ class Agent(BaseAgent):
                 return f"{form} Anyway, {theme}. I'm backing Barça, but we have to prove it on the pitch."
             return f"Look, {theme}. I'm backing Barça, but I know we have to prove it on the pitch."
         if stage == 1:
-            return self._counterpoint(opponent_line)
-        return "We'll see what happens in the next match. You can keep the jokes ready — I'll be here either way 😂 Visca Barça!"
+            return self._counterpoint(opponent_line, seed)
+        return self._closing_reply(opponent_line, seed)
 
     async def report(self) -> str:
         return "I'm Barça Fan. I'll talk football, react to verified results and keep the rivalry playful. Try /banter or ask the President to start /debate."
