@@ -31,9 +31,9 @@ WEATHER_CODES = {
 class Agent(BaseAgent):
     sort_order = 10
     kind = "weather"
-    plugin_version = "1.1.1"
+    plugin_version = "1.2.0"
     display_name = "Weather Pro"
-    description = "Daily local forecasts, rain alerts, wind, UV and sunrise/sunset."
+    description = "Friendly local weather updates, simple rain advice and easy-to-read forecasts."
     icon = "🌦️"
     default_id = "weather-pro"
     protected = True
@@ -53,7 +53,7 @@ class Agent(BaseAgent):
     def king_greeting(self) -> str:
         if not self.is_king():
             return ""
-        return f"👑 Greetings, Your Majesty {self.king_name()}. Weather Pro is at your service and keeping an eye on the skies."
+        return f"👑 Your Majesty, {self.king_name()}. Weather Pro is keeping an eye on the weather for you."
 
     settings_fields = [
         {"key": "city", "label": "City", "type": "text", "default": "Oujda"},
@@ -70,16 +70,20 @@ class Agent(BaseAgent):
 
     async def handle_command(self, command: str, argument: str, chat_id: int | str) -> str:
         if command in {"start", "help"}:
-            return "🌦️ Hey! I can help you plan around the weather. Try /weather, /forecast, /rain or /uv."
-        if command in {"weather", "forecast", "report", "status", "tomorrow"}:
-            return await self.report()
+            return "🌦️ Hey! I’ll keep it simple: /weather for today, /forecast for the next few days, /rain for showers, or /uv for sun protection."
+        if command in {"weather", "report", "status"}:
+            return await self.report(mode="today")
+        if command == "forecast":
+            return await self.report(mode="forecast")
+        if command == "tomorrow":
+            return await self.report(mode="tomorrow")
         if command == "rain":
             return await self.report(mode="rain")
         if command == "uv":
             return await self.report(mode="uv")
         return await super().handle_command(command, argument, chat_id)
 
-    async def report(self, mode: str = "full") -> str:
+    async def report(self, mode: str = "today") -> str:
         city = str(self.config.get("city", "Oujda")).strip() or "your area"
         timezone = str(self.config.get("timezone", "Africa/Casablanca"))
         try:
@@ -95,7 +99,7 @@ class Agent(BaseAgent):
             "timezone": timezone,
             "forecast_days": 3,
             "current": "temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m",
-            "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max",
+            "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,uv_index_max",
         }
         try:
             async with httpx.AsyncClient(timeout=15) as client:
@@ -116,18 +120,27 @@ class Agent(BaseAgent):
             raise AgentError("The weather service didn't return a forecast for this location.")
 
         if mode == "rain":
-            lines = [f"☔ Rain outlook for {city}"]
-            any_rain = False
-            for i, day in enumerate(dates[:3]):
-                chance = self._at(daily, "precipitation_probability_max", i)
-                label = ("Today", "Tomorrow", "The day after")[i]
-                if isinstance(chance, (int, float)):
-                    any_rain = any_rain or chance >= int(self.config.get("rain_alert_percent", 60))
-                    lines.append(f"{label}: {self._n(chance)}% chance of rain.")
-                else:
-                    lines.append(f"{label}: rain forecast unavailable.")
-            lines.append("Take an umbrella just in case." if any_rain else "No strong rain signal in the forecast.")
-            return "\n".join(lines)
+            parts = []
+            threshold = max(0, min(100, int(self.config.get("rain_alert_percent", 60))))
+            rainy_days = []
+            labels = ("Today", "Tomorrow", "The day after")
+            for index, raw_date in enumerate(dates[:3]):
+                chance = self._at(daily, "precipitation_probability_max", index)
+                if chance is None:
+                    continue
+                chance_value = max(0, min(100, int(float(chance))))
+                label = labels[index] if index < len(labels) else str(raw_date)
+                parts.append(f"{label}: {chance_value}%")
+                if chance_value >= threshold:
+                    rainy_days.append(label.lower())
+            if not parts:
+                return f"☔ I couldn't get the rain forecast for {city} just now. Try again in a little while."
+            if rainy_days:
+                advice = "I'd take an umbrella " + ("and expect some rain " if len(rainy_days) > 1 else "") + ", ".join(rainy_days) + "."
+            else:
+                advice = "No heavy rain is showing in the forecast, so an umbrella probably isn't needed."
+            return f"☔ Rain chance in {city}\n" + " · ".join(parts) + f".\n{advice}"
+
         if mode == "uv":
             uv = self._at(daily, "uv_index_max", 0)
             if uv is None:
@@ -136,51 +149,81 @@ class Agent(BaseAgent):
                 uv_value = float(uv)
             except (TypeError, ValueError):
                 return f"🌤️ Today's UV forecast for {city} is unavailable."
-            advice = "Low" if uv_value < 3 else "Moderate" if uv_value < 6 else "High" if uv_value < 8 else "Very high" if uv_value < 11 else "Extreme"
-            tip = "Normal outdoor care is enough." if uv_value < 3 else "Shade, sunglasses and sunscreen are a good idea." if uv_value < 8 else "Try to limit midday sun and use strong sun protection."
-            return f"🕶️ {city} UV index today: {uv_value:.1f} ({advice}).\n{tip}"
+            level = "low" if uv_value < 3 else "moderate" if uv_value < 6 else "high" if uv_value < 8 else "very high" if uv_value < 11 else "extreme"
+            if uv_value < 3:
+                tip = "You should be fine outdoors with normal sun care."
+            elif uv_value < 8:
+                tip = "Sunglasses, shade and sunscreen are a good idea around midday."
+            else:
+                tip = "Try to avoid the strongest midday sun and use strong sun protection."
+            return f"🕶️ The UV level in {city} will be {level} today ({uv_value:.0f}/11).\n{tip}"
 
-        code = self._code(current.get("weather_code"))
+        current_code = self._code(current.get("weather_code"))
         temperature = self._n(current.get("temperature_2m"))
         feels = self._n(current.get("apparent_temperature"))
-        condition = WEATHER_CODES.get(code, "conditions unavailable")
-        icon = WEATHER_ICONS.get(code, "🌤️")
-        lines = [f"{icon} {city} right now: {condition.lower()}, {temperature}°C (feels like {feels}°C)."]
+        condition = self._friendly_condition(current_code)
+        icon = WEATHER_ICONS.get(current_code, "🌤️")
+        lines = [f"{icon} Weather in {city}"]
+        if mode != "tomorrow":
+            lines.append(f"Right now: {condition}, {temperature}°C (feels like {feels}°C).")
         wind = current.get("wind_speed_10m")
         humidity = current.get("relative_humidity_2m")
-        details = []
-        if wind is not None:
-            details.append(f"wind {self._n(wind)} km/h")
-        if humidity is not None:
-            details.append(f"humidity {self._n(humidity)}%")
-        if details:
-            lines.append(" · ".join(details).capitalize() + ".")
+        if mode != "tomorrow" and wind is not None:
+            wind_value = self._n(wind)
+            try:
+                wind_speed = float(wind)
+            except (TypeError, ValueError):
+                wind_speed = 0
+            wind_word = "calm" if wind_speed < 8 else "a light breeze" if wind_speed < 20 else "breezy" if wind_speed < 35 else "strong"
+            lines.append(f"Wind: {wind_word}, around {wind_value} km/h.")
+        if mode != "tomorrow" and humidity is not None:
+            lines.append(f"Humidity: {self._n(humidity)}%.")
 
-        for i, day in enumerate(dates[:2]):
-            dcode = self._code(self._at(daily, "weather_code", i))
-            high = self._n(self._at(daily, "temperature_2m_max", i))
-            low = self._n(self._at(daily, "temperature_2m_min", i))
-            rain = self._at(daily, "precipitation_probability_max", i)
-            label = ("Today", "Tomorrow", "The day after")[i]
-            forecast_line = f"{WEATHER_ICONS.get(dcode, '🌤️')} {label}: {WEATHER_CODES.get(dcode, 'conditions unavailable').lower()}, {low}–{high}°C"
+        count = 3 if mode == "forecast" else 1 if mode == "tomorrow" else 2
+        start_index = 1 if mode == "tomorrow" else 0
+        day_labels = ("Today", "Tomorrow", "The day after")
+        for index in range(start_index, min(len(dates), start_index + count)):
+            date_label = day_labels[index] if index < len(day_labels) else str(dates[index])
+            code = self._code(self._at(daily, "weather_code", index))
+            high = self._n(self._at(daily, "temperature_2m_max", index))
+            low = self._n(self._at(daily, "temperature_2m_min", index))
+            rain = self._at(daily, "precipitation_probability_max", index)
+            summary = f"{date_label}: {self._friendly_condition(code).lower()}, {low}°–{high}°C"
             if rain is not None:
-                forecast_line += f", {self._n(rain)}% chance of rain"
-            lines.append(forecast_line + ".")
+                summary += f" · {self._n(rain)}% chance of rain"
+            lines.append(summary + ".")
 
         today_rain = self._at(daily, "precipitation_probability_max", 0)
-        threshold = int(self.config.get("rain_alert_percent", 60))
-        if isinstance(today_rain, (int, float)) and today_rain >= threshold:
-            lines.append("☔ Take an umbrella — rain is likely today.")
-
-        sunrise = self._at(daily, "sunrise", 0)
-        sunset = self._at(daily, "sunset", 0)
-        if sunrise and sunset:
-            lines.append(f"🌅 Sunrise {str(sunrise)[11:16]} · sunset {str(sunset)[11:16]}.")
-        uv = self._at(daily, "uv_index_max", 0)
-        if uv is not None:
-            lines.append(f"🕶️ Peak UV today: {self._n(uv)}.")
-        lines.append("Hope that helps you plan your day!")
+        threshold = max(0, min(100, int(self.config.get("rain_alert_percent", 60))))
+        if mode != "tomorrow" and today_rain is not None:
+            try:
+                if float(today_rain) >= threshold:
+                    lines.append("☔ I'd take an umbrella today — rain is quite likely.")
+            except (TypeError, ValueError):
+                pass
+        elif mode == "tomorrow":
+            tomorrow_rain = self._at(daily, "precipitation_probability_max", 1)
+            if tomorrow_rain is not None:
+                try:
+                    if float(tomorrow_rain) >= threshold:
+                        lines.append("☔ Tomorrow looks wet, so take an umbrella.")
+                except (TypeError, ValueError):
+                    pass
+        lines.append("That's the weather — hope it helps you plan your day!")
         return "\n".join(lines)
+
+    @staticmethod
+    def _friendly_condition(code: int) -> str:
+        friendly = {
+            0: "Clear skies", 1: "Mostly sunny", 2: "Partly cloudy", 3: "Cloudy",
+            45: "Foggy", 48: "Foggy", 51: "Light drizzle", 53: "Drizzle", 55: "Heavy drizzle",
+            56: "Freezing drizzle", 57: "Icy drizzle", 61: "Light rain", 63: "Rain", 65: "Heavy rain",
+            66: "Freezing rain", 67: "Heavy freezing rain", 71: "Light snow", 73: "Snow", 75: "Heavy snow",
+            77: "Snow grains", 80: "Light showers", 81: "Heavy showers", 82: "Very heavy showers",
+            85: "Snow showers", 86: "Heavy snow showers", 95: "Thunderstorms", 96: "Thunderstorms with hail",
+            99: "Severe thunderstorms with hail",
+        }
+        return friendly.get(code, "Weather conditions unavailable")
 
     @staticmethod
     def _code(value: Any) -> int:
