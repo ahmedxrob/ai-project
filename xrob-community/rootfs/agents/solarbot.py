@@ -19,7 +19,7 @@ HA_CORE_STATES_URL = "http://supervisor/core/api/states"
 class Agent(BaseAgent):
     sort_order = 15
     kind = "solar"
-    plugin_version = "1.4.0"
+    plugin_version = "1.6.0"
     display_name = "XROB SolarBot"
     description = "Reads Home Assistant inverter and battery sensors and estimates today's solar generation from the weather forecast."
     icon = "☀️"
@@ -46,7 +46,7 @@ class Agent(BaseAgent):
     def king_greeting(self) -> str:
         if not self.is_king():
             return ""
-        return f"👑 Your Majesty, {self.king_name()}. SolarBot is here and keeping an eye on your panels and battery."
+        return "👑 At your service, Your Majesty. Want to check live PV output, battery level or today's solar estimate?"
 
     settings_fields = [
         {"key": "city", "label": "Location name", "type": "text", "default": "Oujda"},
@@ -57,7 +57,7 @@ class Agent(BaseAgent):
         {"key": "panel_azimuth", "label": "Panel direction (Open-Meteo azimuth: S=0, E=-90, W=90, N=±180)", "type": "number", "min": -180, "max": 180, "default": 0, "help": "Use the documented Open-Meteo convention. For example, South-facing panels = 0°, East = -90°, West = +90°, North = ±180°."},
         {"key": "performance_ratio", "label": "System performance ratio (0.50–1.00)", "type": "number", "min": 0.5, "max": 1, "step": "0.01", "default": 0.80, "help": "0.80 is a reasonable starting assumption for inverter, heat, wiring and system losses; adjust if you know your system's value."},
         {"key": "daily_time", "label": "Daily solar update time", "type": "time", "default": "07:00"},
-        {"key": "send_daily_summary", "label": "Send one daily solar update", "type": "checkbox", "default": True},
+        {"key": "send_daily_summary", "label": "Send one daily solar update", "type": "checkbox", "default": False, "help": "Off by default. Turn this on only if you want a scheduled solar message in your group."},
         {"key": "pv_power_entity", "label": "Home Assistant PV power entity (optional)", "type": "text", "placeholder": "sensor.inverter_pv_power", "help": "Choose a live PV output power sensor (W or kW)."},
         {"key": "pv_energy_today_entity", "label": "Home Assistant PV energy today entity (optional)", "type": "text", "placeholder": "sensor.inverter_pv_energy_today", "help": "Choose a daily-reset energy sensor (Wh or kWh), not a lifetime total."},
         {"key": "battery_soc_entity", "label": "Home Assistant battery state-of-charge entity (optional)", "type": "text", "placeholder": "sensor.battery_soc", "help": "A battery percentage sensor."},
@@ -77,7 +77,7 @@ class Agent(BaseAgent):
             "panel_azimuth": 0,
             "performance_ratio": 0.80,
             "daily_time": "07:00",
-            "send_daily_summary": True,
+            "send_daily_summary": False,
             "pv_power_entity": "",
             "pv_energy_today_entity": "",
             "battery_soc_entity": "",
@@ -87,7 +87,7 @@ class Agent(BaseAgent):
 
     async def handle_command(self, command: str, argument: str, chat_id: int | str) -> str:
         if command in {"start", "help"}:
-            return "☀️ Hey! I keep an eye on your panels and battery. Try /solar for the overview, /hourly for PV estimates or /battery for live readings."
+            return "☀️ SolarBot here. I can check your inverter readings, battery and expected PV production. Try /solar, /hourly or /battery."
         if command == "hourly":
             return await self.hourly_report()
         if command == "battery":
