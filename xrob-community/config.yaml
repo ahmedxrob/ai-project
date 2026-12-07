@@ -1,6 +1,6 @@
 name: XROB Community
-description: "Autonomous Telegram community with collaborative specialists, optional local AI conversations and source-backed web research."
-version: "1.6.2"
+description: "Free local-first Telegram community with autonomous specialists, optional free local AI and source-backed web research."
+version: "1.7.0"
 slug: xrob_community
 init: false
 startup: services
