@@ -1,6 +1,6 @@
 name: XROB Community
 description: "Local-first Telegram specialists with anti-spam routing and result-aware Barça vs Real fan debates."
-version: "1.0.9"
+version: "1.1.1"
 slug: xrob_community
 init: false
 startup: services
