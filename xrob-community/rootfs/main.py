@@ -14,7 +14,10 @@ import os
 import secrets
 import sqlite3
 import sys
+import time
 import uuid
+import xml.etree.ElementTree as ET
+from email.utils import parsedate_to_datetime
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -49,6 +52,87 @@ class Settings:
 
 
 settings = Settings()
+
+# Public, read-only football news context. It is fetched only when a fan asks
+# for banter or a manual debate starts; it never creates automatic group posts.
+FOOTBALL_NEWS_FEED_URL = "https://feeds.bbci.co.uk/sport/football/rss.xml"
+_FOOTBALL_NEWS_CACHE: dict[str, Any] = {"expires_at": 0.0, "items": []}
+_FOOTBALL_NEWS_LOCK = asyncio.Lock()
+
+
+async def fetch_football_headlines(max_items: int = 20) -> list[dict[str, str]]:
+    """Fetch recent dated football headlines with a short shared cache.
+
+    If the network is down or the feed changes shape, return an empty list so
+    debate remains available without inventing news or delaying Telegram.
+    """
+    now = time.monotonic()
+    cached = _FOOTBALL_NEWS_CACHE
+    if now < float(cached.get("expires_at", 0.0)):
+        return list(cached.get("items") or [])[:max(1, min(max_items, 20))]
+
+    async with _FOOTBALL_NEWS_LOCK:
+        now = time.monotonic()
+        if now < float(_FOOTBALL_NEWS_CACHE.get("expires_at", 0.0)):
+            return list(_FOOTBALL_NEWS_CACHE.get("items") or [])[:max(1, min(max_items, 20))]
+        items: list[dict[str, str]] = []
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=4.0), follow_redirects=True) as client:
+                response = await client.get(
+                    FOOTBALL_NEWS_FEED_URL,
+                    headers={"User-Agent": f"XROB-Community/{APP_VERSION} (football conversation context)"},
+                )
+                response.raise_for_status()
+            root = ET.fromstring(response.content)
+            current = datetime.now(timezone.utc)
+            for node in root.findall(".//item"):
+                title = " ".join((node.findtext("title") or "").split())
+                link = (node.findtext("link") or "").strip()
+                published_raw = (node.findtext("pubDate") or "").strip()
+                if not title or len(title) > 260:
+                    continue
+                try:
+                    published = parsedate_to_datetime(published_raw)
+                    if published.tzinfo is None:
+                        published = published.replace(tzinfo=timezone.utc)
+                    published = published.astimezone(timezone.utc)
+                    age = current - published
+                    if age < timedelta(hours=-6) or age > timedelta(days=4):
+                        continue
+                    published_text = published.isoformat(timespec="minutes")
+                except (TypeError, ValueError, OverflowError):
+                    # Undated entries are excluded: freshness must be verifiable.
+                    continue
+                if link:
+                    parsed_link = urlsplit(link)
+                    if parsed_link.scheme != "https" or parsed_link.hostname not in {"bbc.co.uk", "www.bbc.co.uk", "bbc.com", "www.bbc.com"}:
+                        link = ""
+                items.append({"title": title, "link": link, "published_at": published_text, "source": "BBC Sport"})
+                if len(items) >= 20:
+                    break
+            _FOOTBALL_NEWS_CACHE.update({"expires_at": time.monotonic() + 900, "items": items})
+        except Exception as exc:
+            log.warning("Football news feed unavailable (%s); continuing without web context", type(exc).__name__)
+            # Cache failure briefly too, preventing a request storm during an outage.
+            _FOOTBALL_NEWS_CACHE.update({"expires_at": time.monotonic() + 180, "items": []})
+        return list(_FOOTBALL_NEWS_CACHE.get("items") or [])[:max(1, min(max_items, 20))]
+
+
+def relevant_clasico_headlines(items: list[dict[str, str]], limit: int = 4) -> list[dict[str, str]]:
+    """Keep only headlines that genuinely concern the Spanish clubs/competitions."""
+    terms = (
+        "barcelona", "barça", "barca", "real madrid", "la liga", "laliga",
+        "el clasico", "el clásico", "vinicius", "mbappe", "bellingham", "yamal",
+        "raphinha", "pedri", "lewandowski", "courtois", "champions league",
+    )
+    selected: list[dict[str, str]] = []
+    for item in items:
+        title = str(item.get("title") or "").casefold()
+        if title and any(term in title for term in terms):
+            selected.append(item)
+        if len(selected) >= max(1, min(limit, 4)):
+            break
+    return selected
 
 
 class SecretStoreError(RuntimeError):
@@ -171,6 +255,14 @@ def init_db() -> None:
                 last_sent_at TEXT NOT NULL,
                 PRIMARY KEY(chat_id, agent_id, response_type)
             );
+            CREATE TABLE IF NOT EXISTS agent_reply_memory (
+                agent_kind TEXT NOT NULL,
+                reply_hash TEXT NOT NULL,
+                reply_text TEXT NOT NULL,
+                last_used_at TEXT NOT NULL,
+                PRIMARY KEY(agent_kind, reply_hash)
+            );
+            CREATE INDEX IF NOT EXISTS idx_agent_reply_memory_used ON agent_reply_memory(agent_kind, last_used_at DESC);
             CREATE TABLE IF NOT EXISTS club_match_reactions (
                 fixture_key TEXT PRIMARY KEY,
                 created_at TEXT NOT NULL,
@@ -285,6 +377,8 @@ def init_db() -> None:
         )
         cooldown_cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat(timespec="seconds")
         conn.execute("DELETE FROM response_cooldowns WHERE last_sent_at < ?", (cooldown_cutoff,))
+        conn.execute("DELETE FROM agent_reply_memory WHERE last_used_at < ?", ((datetime.now(timezone.utc) - timedelta(days=90)).isoformat(timespec="seconds"),))
+        conn.execute("DELETE FROM agent_reply_memory WHERE rowid NOT IN (SELECT rowid FROM agent_reply_memory ORDER BY last_used_at DESC LIMIT 1200)")
         conn.execute("DELETE FROM handled_group_triggers WHERE created_at < ?", (cooldown_cutoff,))
         conn.execute("DELETE FROM handled_group_triggers WHERE rowid NOT IN (SELECT rowid FROM handled_group_triggers ORDER BY created_at DESC LIMIT 50000)")
         event_cutoff = (datetime.now(timezone.utc) - timedelta(days=90)).isoformat(timespec="seconds")
@@ -589,6 +683,42 @@ def claim_response_cooldown(
         )
         return cur.rowcount > 0
 
+
+def remember_agent_reply(agent_id: str, reply_text: str) -> None:
+    """Retain recent bot wording for variety, independently of the user archive."""
+    value = " ".join(str(reply_text or "").split()).strip()
+    if not value or len(value) > 4096:
+        return
+    agent = get_agent(agent_id)
+    kind = str((agent or {}).get("kind") or "").strip()
+    if not kind:
+        return
+    normalized = re.sub(r"[^\w]+", " ", value.casefold(), flags=re.UNICODE).strip()
+    if not normalized:
+        return
+    digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+    with connection() as conn:
+        conn.execute(
+            """INSERT INTO agent_reply_memory(agent_kind,reply_hash,reply_text,last_used_at)
+               VALUES(?,?,?,?)
+               ON CONFLICT(agent_kind,reply_hash) DO UPDATE SET
+                 reply_text=excluded.reply_text,last_used_at=excluded.last_used_at""",
+            (kind, digest, value[:1000], utc_now()),
+        )
+        conn.execute(
+            "DELETE FROM agent_reply_memory WHERE agent_kind=? AND rowid NOT IN "
+            "(SELECT rowid FROM agent_reply_memory WHERE agent_kind=? ORDER BY last_used_at DESC LIMIT 160)",
+            (kind, kind),
+        )
+
+
+def recent_agent_reply_texts(agent_kind: str, limit: int = 80) -> list[str]:
+    with connection() as conn:
+        rows = conn.execute(
+            "SELECT reply_text FROM agent_reply_memory WHERE agent_kind=? ORDER BY last_used_at DESC LIMIT ?",
+            (str(agent_kind), max(1, min(int(limit), 200))),
+        ).fetchall()
+    return [str(row["reply_text"] or "") for row in rows]
 
 
 def claim_club_result(fixture_key: str) -> bool:
@@ -958,6 +1088,12 @@ class TelegramHub:
         except httpx.HTTPError as exc:
             # Never persist raw request URLs: they contain the bot token.
             raise RuntimeError(f"Telegram network request failed ({type(exc).__name__}).") from None
+        # Keep a small per-agent wording memory even when the optional group
+        # archive is disabled; agents use it to avoid repeating stock phrases.
+        try:
+            db.remember_agent_reply(agent_id, text)
+        except Exception as exc:
+            db.add_event(agent_id, "conversation", f"Reply-variation memory could not be updated ({type(exc).__name__}).", "warning")
         if allow_peer_reaction and last_message_id is not None and str(chat_id) == str(db.get_setting("telegram_group_id", settings.telegram_group_id) or ""):
             await self.react_to_peer_message(agent_id, chat_id, last_message_id, text)
         return last_message_id
@@ -1223,6 +1359,11 @@ class TelegramHub:
                 f"Manual debate could not load recent result context ({type(exc).__name__}); starting without current-form claims.",
                 "warning",
             )
+        try:
+            result["news_headlines"] = relevant_clasico_headlines(await fetch_football_headlines())
+        except Exception as exc:
+            result["news_headlines"] = []
+            db.add_event(None, "club-rivalry", f"Football news context unavailable ({type(exc).__name__}); debate will use match data only.", "warning")
         return result
 
     async def _manual_debate_fixture(self) -> dict[str, str] | None:
@@ -1262,6 +1403,19 @@ class TelegramHub:
             db.add_event(None, "club-rivalry", "Manual debate was not started because both enabled fan bot tokens are required.", "warning")
             return
 
+        if not claim_response_cooldown(chat_id, "community", "manual-debate-start", 300):
+            if claim_response_cooldown(chat_id, "community", "manual-debate-cooldown-notice", 120):
+                try:
+                    await self.send_message(
+                        request_agent_id, chat_id,
+                        "😄 We just had a debate. Give the fans a few minutes to cool off, then call them back with /debate.",
+                        message_id, allow_peer_reaction=False,
+                    )
+                except Exception as exc:
+                    db.add_event(request_agent_id, "club-rivalry", f"Could not send debate cooldown notice ({type(exc).__name__}).", "warning")
+            db.add_event(None, "club-rivalry", "A repeated /debate request was suppressed by the five-minute group cooldown.", "info")
+            return
+
         context = await self._manual_debate_context()
         barca_result = context.get("barcelona")
         madrid_result = context.get("real_madrid")
@@ -1286,6 +1440,21 @@ class TelegramHub:
         if fixture:
             fixture_day = datetime.fromisoformat(fixture["date"]).strftime("%d %b")
             header_lines.append(f"Next listed Clásico: {fixture['home']} vs {fixture['away']} · {fixture_day}")
+        news_headlines = context.get("news_headlines") or []
+        if news_headlines:
+            news_item = news_headlines[0]
+            headline = " ".join(str(news_item.get("title") or "").split()[:20])
+            published_raw = str(news_item.get("published_at") or "")
+            published_label = ""
+            try:
+                published_label = datetime.fromisoformat(published_raw).strftime("%d %b")
+            except ValueError:
+                pass
+            if headline:
+                date_note = f" · {published_label}" if published_label else ""
+                header_lines.append(f"📰 BBC Sport{date_note}: {headline}")
+                if news_item.get("link"):
+                    header_lines.append(f"Source: {news_item['link']}")
         header_lines.append("Two fans, three turns each. Short replies, real football banter.")
         header = "\n".join(header_lines)
         header_message_id: int | None = None
@@ -1312,8 +1481,16 @@ class TelegramHub:
                 (madrid, madrid_agent, madrid_result),
             ):
                 try:
+                    opponent_result = madrid_result if target.get("kind") == "barca_fan" else barca_result
+                    news_for_turn = ""
+                    if turn == 2 and news_headlines:
+                        headline_index = 0 if target.get("kind") == "barca_fan" else 1
+                        if headline_index < len(news_headlines):
+                            news_for_turn = str(news_headlines[headline_index].get("title") or "")
                     line = specialist.debate_statement(
-                        turn, topic, int(message_id or 1), previous_line, match_context=team_result,
+                        turn, topic, int(message_id or 1), previous_line,
+                        match_context=team_result, opponent_context=opponent_result,
+                        news_headline=news_for_turn,
                     )
                     if not isinstance(line, str) or not line.strip():
                         raise RuntimeError("Fan agent returned an empty debate line")
@@ -1456,14 +1633,20 @@ class TelegramHub:
                 return
             if not claim_response_cooldown(chat_id, "community", "owner-greeting", 45):
                 return
-            first_name = str((sender or {}).get("first_name") or db.get_setting("owner_display_name", "there")).strip().split(" ", 1)[0]
+            first_name = str((sender or {}).get("first_name") or "").strip().split(" ", 1)[0]
+            name_prefix = f"{first_name}, " if first_name else ""
             greetings = (
-                f"Hey {first_name}! 👑 What's up?",
-                f"Hey {first_name} 😄 Good to see you. What's happening?",
-                f"Yo {first_name}! 👑 What are we getting into today?",
-                f"Hi {first_name}! I'm here. What's up?",
+                f"👑 Welcome back, {name_prefix}Your Majesty. Good to see you — what shall we tackle?",
+                f"At your service, {name_prefix}My King 👑 What's first on the agenda?",
+                f"Your Majesty {first_name}! The community is here. What do you need today?" if first_name else "Your Majesty! The community is here. What do you need today?",
+                f"👑 My King {first_name}, I'm here. Shall we get something done or just have a chat?" if first_name else "👑 My King, I'm here. Shall we get something done or just have a chat?",
+                f"Welcome back, {name_prefix}Your Majesty 😄 The specialists are ready when you are.",
             )
-            greeting = greetings[int(message_id or 0) % len(greetings)]
+            try:
+                greeter_agent = create_agent("community", community.get("config") if community else {})
+                greeting = greeter_agent.choose_fresh_reply(greetings, int(message_id or 0))
+            except Exception:
+                greeting = greetings[int(message_id or 0) % len(greetings)]
             try:
                 await self.send_message(greeter["id"], chat_id, greeting, message_id, allow_peer_reaction=False)
                 db.add_event(greeter["id"], "recognition", "Replied once to a standalone King greeting.")
@@ -1653,6 +1836,11 @@ class TelegramHub:
                     f"Saved Telegram group destination {confirmed_chat_id} from an addressed /{command} command.",
                 )
 
+        # /banter is a deliberate one-shot prompt. Keep a short shared cooldown
+        # across every poller so repeated taps cannot produce the same fan line.
+        if command == "banter" and not claim_response_cooldown(chat_id, agent_id, "manual-banter", 45):
+            return
+
         specialist: BaseAgent | None = None
         try:
             response, specialist = await self._dispatch(agent, command, argument, chat_id, message.get("from") or {})
@@ -1688,7 +1876,7 @@ class TelegramHub:
         if not available:
             return None
         by_kind = {item.get("kind"): item for item in available}
-        if command in {"start", "help", "id", "chatid", "whoami", "myid", "king", "hail"}:
+        if command in {"start", "help", "id", "chatid", "whoami", "myid", "king", "hail", "welcome", "privacy"}:
             return (by_kind.get("community") or sorted(available, key=lambda row: row.get("id", ""))[0])["id"]
         if command == "debate":
             # A bare /debate is coordinated by one poller only. Prefer the
@@ -1830,7 +2018,9 @@ class DailyScheduler:
                 continue
 
             config = agent["config"]
-            if not bool(config.get("send_daily_summary", True)):
+            # Scheduled posts are opt-in. A missing legacy flag must not turn
+            # on a daily group broadcast after migration or a partial config save.
+            if not bool(config.get("send_daily_summary", False)):
                 continue
 
             timezone = str(config.get("timezone") or db.get_setting("timezone", "Africa/Casablanca"))
@@ -1939,6 +2129,58 @@ class BaseAgent:
     def conversation_context(self, chat_id: str | int, limit: int = 12) -> list[dict[str, Any]]:
         """Recent shared group transcript for plugins that need conversational context."""
         return db.recent_group_context(chat_id, limit)
+
+    def choose_fresh_reply(self, options: tuple[str, ...] | list[str], seed: int = 0) -> str:
+        """Choose a recent-memory-safe reply, including a fresh natural suffix on exhaustion."""
+        candidates: list[str] = []
+        seen_candidates: set[str] = set()
+        for option in options:
+            value = " ".join(str(option or "").split()).strip()
+            if not value:
+                continue
+            normalized = re.sub(r"[^\w]+", " ", value.casefold(), flags=re.UNICODE).strip()
+            if normalized and normalized not in seen_candidates:
+                candidates.append(value)
+                seen_candidates.add(normalized)
+        if not candidates:
+            return ""
+        try:
+            previous = db.recent_agent_reply_texts(self.kind, 160)
+        except Exception:
+            previous = []
+        normalize = lambda value: re.sub(r"[^\w]+", " ", str(value or "").casefold(), flags=re.UNICODE).strip()
+        used = {normalize(item) for item in previous if normalize(item)}
+        start = abs(int(seed)) % len(candidates)
+        for offset in range(len(candidates)):
+            candidate = candidates[(start + offset) % len(candidates)]
+            if normalize(candidate) not in used:
+                return candidate
+
+        # A finite phrase bank eventually exhausts. Keep the agent conversational
+        # by varying a short follow-up rather than repeating an identical post.
+        follow_ups = (
+            "That's my take, anyway.",
+            "That's where I stand on it right now.",
+            "I'd still say that after watching the full match.",
+            "What would you say is the strongest counter-example?",
+            "I'll give you that point if the next game proves me wrong 😄",
+            "Anyway, let's see what happens on the pitch.",
+            "I can see the other side, but I'm sticking with my view.",
+            "That's football — the next match can change the whole conversation.",
+            "You can disagree, but at least bring me a match example 😂",
+            "That's the honest answer from my side.",
+            "Let's pick this up after the next result.",
+            "I'm not changing my mind just yet 😄",
+        )
+        base = candidates[start]
+        suffix_start = abs(int(seed)) % len(follow_ups)
+        for offset in range(len(follow_ups)):
+            suffix = follow_ups[(suffix_start + offset) % len(follow_ups)]
+            composed = f"{base} {suffix}"
+            if normalize(composed) not in used:
+                return composed
+        # Very unlikely, but still avoid dropping the reply if the store is full.
+        return f"{base} {follow_ups[suffix_start]}"
 
     @classmethod
     def default_config(cls, timezone: str) -> dict[str, Any]:
