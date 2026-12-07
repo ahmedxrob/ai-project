@@ -35,7 +35,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 from pydantic import BaseModel, Field
 
 # --- Configuration and secret storage ---
-APP_VERSION = os.getenv("APP_VERSION", "1.9.0").strip() or "1.9.0"
+APP_VERSION = os.getenv("APP_VERSION", "2.0.0").strip() or "2.0.0"
 @dataclass(frozen=True)
 class Settings:
     admin_username: str = os.getenv("ADMIN_USERNAME", "admin")
@@ -364,6 +364,17 @@ def init_db() -> None:
                 complete INTEGER NOT NULL DEFAULT 0,
                 lease_until TEXT
             );
+            CREATE TABLE IF NOT EXISTS club_fan_updates (
+                agent_kind TEXT NOT NULL,
+                fixture_key TEXT NOT NULL,
+                morning_sent INTEGER NOT NULL DEFAULT 0,
+                reminder_sent INTEGER NOT NULL DEFAULT 0,
+                lineup_sent INTEGER NOT NULL DEFAULT 0,
+                live_sent INTEGER NOT NULL DEFAULT 0,
+                result_sent INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY(agent_kind, fixture_key)
+            );
             """
         )
         # Migrate v1.0.6's one-column result-deduplication table without
@@ -380,6 +391,11 @@ def init_db() -> None:
                 conn.execute(f"ALTER TABLE club_match_reactions ADD COLUMN {column_name} {column_type}")
         if not had_completion_state:
             conn.execute("UPDATE club_match_reactions SET complete=1")
+        fan_update_columns = {row["name"] for row in conn.execute("PRAGMA table_info(club_fan_updates)").fetchall()}
+        for column_name in ("morning_sent", "reminder_sent", "lineup_sent", "live_sent", "result_sent", "updated_at"):
+            if column_name not in fan_update_columns:
+                column_type = "TEXT NOT NULL DEFAULT ''" if column_name == "updated_at" else "INTEGER NOT NULL DEFAULT 0"
+                conn.execute(f"ALTER TABLE club_fan_updates ADD COLUMN {column_name} {column_type}")
 
         defaults = [
             (agent_class.default_id, agent_class.display_name, kind, agent_class.default_config(settings.timezone))
@@ -538,6 +554,7 @@ def init_db() -> None:
         conn.execute("DELETE FROM events WHERE created_at < ?", (event_cutoff,))
         conn.execute("DELETE FROM events WHERE id NOT IN (SELECT id FROM events ORDER BY id DESC LIMIT 10000)")
         conn.execute("DELETE FROM club_match_reactions WHERE created_at < ?", ((datetime.now(timezone.utc) - timedelta(days=365)).isoformat(timespec="seconds"),))
+        conn.execute("DELETE FROM club_fan_updates WHERE updated_at < ?", ((datetime.now(timezone.utc) - timedelta(days=120)).isoformat(timespec="seconds"),))
 
         # Renew runtime logs on each app release while preserving user settings,
         # tokens, polling offsets and last scheduled dates.
@@ -569,7 +586,7 @@ def init_db() -> None:
                 )
                 conn.execute(
                     "INSERT INTO events(agent_id,level,event_type,message,created_at) VALUES(NULL,'info','upgrade',?,?)",
-                    (f"Upgraded XROB Community {previous_label} → {APP_VERSION}. Local group archive, diagnostics, response cooldowns, saved settings, bot credentials, polling offsets, scheduled-run dates and match-result deduplication preserved; pending old-version agent events closed.", utc_now()),
+                    (f"Upgraded XROB Community {previous_label} → {APP_VERSION}. Local group archive, diagnostics, response cooldowns, saved settings, bot credentials, polling offsets, scheduled-run dates, match-result deduplication preserved, and per-club match-stage deduplication also preserved; pending old-version agent events closed.", utc_now()),
                 )
             conn.execute(
                 "INSERT INTO app_settings(key,value,updated_at) VALUES('installed_app_version',?,?) "
@@ -1067,6 +1084,44 @@ def release_club_result_lease(fixture_key: str) -> None:
             (str(fixture_key or "")[:500],),
         )
 
+
+def claim_club_fan_stage(agent_kind: str, fixture_key: str, stage: str) -> bool:
+    """Atomically claim a one-time per-club fixture notification.
+
+    A value of -1 means delivery was attempted but could not be confirmed. We
+    intentionally do not retry that ambiguous Telegram send, avoiding duplicate
+    match alerts or lineup cards after a timeout.
+    """
+    columns = {"morning": "morning_sent", "reminder": "reminder_sent", "lineup": "lineup_sent", "live": "live_sent", "result": "result_sent"}
+    column = columns.get(str(stage))
+    kind = str(agent_kind or "").strip()
+    key = str(fixture_key or "").strip()[:500]
+    if not column or kind not in {"barca_fan", "madrid_fan"} or not key:
+        return False
+    now = utc_now()
+    with connection() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO club_fan_updates(agent_kind,fixture_key,updated_at) VALUES(?,?,?)",
+            (kind, key, now),
+        )
+        cur = conn.execute(
+            f"UPDATE club_fan_updates SET {column}=-1,updated_at=? WHERE agent_kind=? AND fixture_key=? AND {column}=0",
+            (now, kind, key),
+        )
+        return cur.rowcount > 0
+
+
+def finish_club_fan_stage(agent_kind: str, fixture_key: str, stage: str) -> None:
+    columns = {"morning": "morning_sent", "reminder": "reminder_sent", "lineup": "lineup_sent", "live": "live_sent", "result": "result_sent"}
+    column = columns.get(str(stage))
+    if not column:
+        raise ValueError("Unknown club fan update stage")
+    with connection() as conn:
+        conn.execute(
+            f"UPDATE club_fan_updates SET {column}=1,updated_at=? WHERE agent_kind=? AND fixture_key=?",
+            (utc_now(), str(agent_kind), str(fixture_key)[:500]),
+        )
+
 def recent_group_context(chat_id: str | int, limit: int = 12) -> list[dict[str, Any]]:
     """Return recent retained messages so embedded skills can share group context."""
     target = str(chat_id).strip()
@@ -1159,19 +1214,19 @@ class TelegramHub:
                 db.add_event(None, "telegram", "Bot monitor hit an internal error; it will retry.", "error")
 
     async def _club_results_loop(self) -> None:
-        # Poll the verified results source independently of King messages so
-        # completed matches trigger reactions even when the group is quiet.
+        # Match reminders, official lineups and full-time reactions are driven
+        # from fixture state, independently of King messages or group activity.
         while self._started:
             try:
                 group_id = str(db.get_setting("telegram_group_id", settings.telegram_group_id) or "").strip()
                 if group_id:
-                    await self.react_to_verified_club_results(group_id)
+                    await self.monitor_club_fan_matches(group_id)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                log.exception("Automatic club-result monitor failed")
-                db.add_event(None, "club-rivalry", f"Result monitor will retry ({type(exc).__name__}).", "warning")
-            await asyncio.sleep(15 * 60)
+                log.exception("Automatic club match monitor failed")
+                db.add_event(None, "club-rivalry", f"Match monitor will retry ({type(exc).__name__}).", "warning")
+            await asyncio.sleep(5 * 60)
 
     async def sync(self) -> None:
         desired: dict[str, tuple[str, dict[str, Any], str]] = {}
@@ -1446,25 +1501,9 @@ class TelegramHub:
                 if specialist and specialist.is_king():
                     caption = specialist.address_king(caption)
                 caption = clean_telegram_text(caption)
-                data: dict[str, str] = {"chat_id": str(chat_id), "caption": str(caption or "")[:1024]}
-                if reply_to:
-                    data["reply_parameters"] = json.dumps({"message_id": reply_to, "allow_sending_without_reply": True})
                 try:
-                    async with httpx.AsyncClient(timeout=30, trust_env=False) as client:
-                        response = await client.post(
-                            f"https://api.telegram.org/bot{token}/sendPhoto",
-                            data=data,
-                            files={"photo": ("football-pro-matchday.png", card, "image/png")},
-                        )
-                        telegram_result = self._telegram_payload(response, token).get("result") or {}
-                    db.record_group_message(
-                        chat_id=chat_id, message_id=telegram_result.get("message_id"), direction="outgoing",
-                        agent_id=agent_id, sender_id=(telegram_result.get("from") or {}).get("id"),
-                        sender_name=agent.get("name", "Football Pro"),
-                        sender_username=agent.get("telegram_username") or "", message_type="photo",
-                        message_text=(str(caption or "") + " [Football Pro match card]").strip(),
-                        telegram_date=telegram_result.get("date"),
-                    )
+                    await self.send_agent_photo(agent_id, chat_id, card, caption, reply_to=reply_to,
+                                                filename="football-pro-matchday.png")
                     db.add_event(agent_id, "media", "Delivered one combined Football Pro match card with each club crest beside its team name.")
                     return 1
                 except RuntimeError as exc:
@@ -1477,6 +1516,38 @@ class TelegramHub:
                     raise RuntimeError(f"Telegram match-card upload failed ({type(exc).__name__}).") from None
         await self.send_message(agent_id, chat_id, text, reply_to)
         return 0
+
+    async def send_agent_photo(
+        self, agent_id: str, chat_id: str | int, image_bytes: bytes, caption: str = "",
+        *, reply_to: int | None = None, filename: str = "xrob-community.png",
+    ) -> int:
+        """Send one generated PNG through a real bot token and archive its caption."""
+        agent = db.get_agent(agent_id)
+        if not agent or not agent.get("token_enc"):
+            raise RuntimeError("This agent has no Telegram bot token configured.")
+        token = decrypt_secret(agent["token_enc"])
+        data: dict[str, str] = {"chat_id": str(chat_id), "caption": clean_telegram_text(caption)[:1024]}
+        if reply_to:
+            data["reply_parameters"] = json.dumps({"message_id": reply_to, "allow_sending_without_reply": True})
+        try:
+            async with httpx.AsyncClient(timeout=30, trust_env=False) as client:
+                response = await client.post(
+                    f"https://api.telegram.org/bot{token}/sendPhoto",
+                    data=data,
+                    files={"photo": (filename, image_bytes, "image/png")},
+                )
+                telegram_result = self._telegram_payload(response, token).get("result") or {}
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"Telegram photo upload failed ({type(exc).__name__}).") from None
+        db.record_group_message(
+            chat_id=chat_id, message_id=telegram_result.get("message_id"), direction="outgoing",
+            agent_id=agent_id, sender_id=(telegram_result.get("from") or {}).get("id"),
+            sender_name=agent.get("name", "XROB Community"),
+            sender_username=agent.get("telegram_username") or "", message_type="photo",
+            message_text=(str(caption or "") + f" [{filename}]").strip(),
+            telegram_date=telegram_result.get("date"),
+        )
+        return int(telegram_result.get("message_id") or 0)
 
     async def _poll_agent(self, agent_id: str, token: str, agent_name: str, agent_version: str = "0.0.0") -> None:
         offset = (db.get_agent(agent_id) or {}).get("poll_offset", 0)
@@ -1745,17 +1816,17 @@ class TelegramHub:
         if news_headlines:
             news_item = news_headlines[0]
             headline = " ".join(str(news_item.get("title") or "").split()[:20])
+            publisher = " ".join(str(news_item.get("source") or "Football news desk").split())[:80]
             published_raw = str(news_item.get("published_at") or "")
             published_label = ""
             try:
-                published_label = datetime.fromisoformat(published_raw).strftime("%d %b")
+                published_label = datetime.fromisoformat(published_raw.replace("Z", "+00:00")).strftime("%d %b %Y")
             except ValueError:
                 pass
             if headline:
                 date_note = f" · {published_label}" if published_label else ""
-                header_lines.append(f"📰 BBC Sport{date_note}: {headline}")
-                if news_item.get("link"):
-                    header_lines.append(f"Source: {news_item['link']}")
+                header_lines.append(f"📰 {publisher}{date_note}: {headline}")
+                header_lines.append("News is attributed to its publisher; a headline is not treated as official club confirmation.")
         header_lines.append("Two fans, three turns each. Short replies, real football banter.")
         header = "\n".join(header_lines)
         header_message_id: int | None = None
@@ -1788,10 +1859,13 @@ class TelegramHub:
                         headline_index = 0 if target.get("kind") == "barca_fan" else 1
                         if headline_index < len(news_headlines):
                             news_for_turn = str(news_headlines[headline_index].get("title") or "")
+                    news_item_for_turn = news_headlines[min(0 if target.get("kind") == "barca_fan" else 1, len(news_headlines) - 1)] if turn == 2 and news_headlines else {}
                     line = specialist.debate_statement(
                         turn, topic, int(message_id or 1), previous_line,
                         match_context=team_result, opponent_context=opponent_result,
                         news_headline=news_for_turn,
+                        news_source=str(news_item_for_turn.get("source") or ""),
+                        news_date=str(news_item_for_turn.get("published_at") or ""),
                     )
                     if not isinstance(line, str) or not line.strip():
                         raise RuntimeError("Fan agent returned an empty debate line")
@@ -1818,89 +1892,221 @@ class TelegramHub:
             "warning" if failed else "info",
         )
 
-    async def react_to_verified_club_results(self, chat_id: str | int) -> None:
-        """Publish one automatic, playful reaction to verified completed Barça/Real results."""
-        try:
-            FootballAgent = get_agent_class("football")
-            football = next((x for x in db.list_agents() if x.get("kind") == "football" and x.get("enabled") and x.get("token_enc")), None)
-            if not football:
-                return
-            from datetime import date, timedelta
-            from zoneinfo import ZoneInfo
-            tz = str(football.get("config", {}).get("timezone") or db.get_setting("timezone", settings.timezone))
-            today = datetime.now(ZoneInfo(tz)).date()
-            worker = FootballAgent(football.get("config") or {})
-            matches = await worker._fixtures_for_range(today - timedelta(days=2), 3)
-        except Exception as exc:
-            db.add_event(None, "club-rivalry", f"Could not check verified club results ({type(exc).__name__}).", "warning")
-            return
-        barca_names = ("barcelona", "barça", "barca")
-        madrid_names = ("real madrid",)
-        for match in matches:
-            home = str(match.get("home") or "")
-            away = str(match.get("away") or "")
-            score = str(match.get("score") or "").strip()
-            home_is_barca = any(x in home.casefold() for x in barca_names)
-            away_is_barca = any(x in away.casefold() for x in barca_names)
-            home_is_madrid = any(x in home.casefold() for x in madrid_names)
-            away_is_madrid = any(x in away.casefold() for x in madrid_names)
-            if not score or not (home_is_barca or away_is_barca or home_is_madrid or away_is_madrid):
-                continue
-            try:
-                left, right = [int(x.strip()) for x in re.split(r"[-–:]", score, maxsplit=1)]
-            except (ValueError, TypeError):
-                continue
-            barca = next((x for x in db.list_agents() if x.get("kind") == "barca_fan" and x.get("enabled") and x.get("token_enc")), None)
-            madrid = next((x for x in db.list_agents() if x.get("kind") == "madrid_fan" and x.get("enabled") and x.get("token_enc")), None)
-            if not barca or not madrid:
-                continue
-            key = "|".join((str(match.get("date") or ""), home.casefold(), away.casefold(), score))
-            if not db.claim_club_result(key):
-                continue
-            if home_is_barca and away_is_madrid:
-                barca_goals, madrid_goals = left, right
-            elif home_is_madrid and away_is_barca:
-                barca_goals, madrid_goals = right, left
-            elif home_is_barca or away_is_barca:
-                barca_goals = left if home_is_barca else right
-                madrid_goals = -1
-            else:
-                madrid_goals = left if home_is_madrid else right
-                barca_goals = -1
-            barca_won = barca_goals >= 0 and barca_goals > (madrid_goals if madrid_goals >= 0 else (right if home_is_barca else left))
-            madrid_won = madrid_goals >= 0 and madrid_goals > (barca_goals if barca_goals >= 0 else (right if home_is_madrid else left))
-            if barca_won:
-                winner, loser = "barca_fan", "madrid_fan"
-                lines = ("🔵🔴 FULL-TIME! Barça got the result. Madrid, enjoy the view from behind us. Visca el Barça!", "⚪ Fair enough, they won this one. But one result doesn't change who we are. We'll be back — Hala Madrid.")
-            elif madrid_won:
-                winner, loser = "madrid_fan", "barca_fan"
-                lines = ("⚪ Another night, another reminder: Madrid know how to finish the job. Hala Madrid!", "🔵🔴 Take your victory lap. We know our standards, and we'll answer on the pitch next time.")
-            else:
-                winner, loser = "barca_fan", "madrid_fan"
-                lines = ("🔵🔴 A draw? We'll take the footballing argument — there was plenty of Barça quality out there.", "⚪ A point each, but Madrid fans know how to turn the next chapter. No victory parade for you today.")
+    @staticmethod
+    def _fan_match_kind(match: dict[str, str], kind: str) -> tuple[str, str] | None:
+        home = str(match.get("home") or "")
+        away = str(match.get("away") or "")
+        home_key, away_key = _team_key(home), _team_key(away)
+        if kind == "barca_fan":
+            if "barcelona" in home_key or home_key in {"barca", "fc barcelona"}:
+                return home, away
+            if "barcelona" in away_key or away_key in {"barca", "fc barcelona"}:
+                return away, home
+        elif kind == "madrid_fan":
+            if "real madrid" in home_key:
+                return home, away
+            if "real madrid" in away_key:
+                return away, home
+        return None
 
-            delivery = db.club_result_delivery_state(key)
-            try:
-                if not delivery["winner_sent"]:
-                    await self.send_message(
-                        winner, chat_id,
-                        f"🏁 Verified full-time: {home} {score} {away}\n{lines[0]}",
-                        allow_peer_reaction=False,
-                    )
-                    db.mark_club_result_stage_sent(key, "winner")
-                await asyncio.sleep(1)
-                if not delivery["loser_sent"]:
-                    await self.send_message(loser, chat_id, lines[1], allow_peer_reaction=False)
-                    db.mark_club_result_stage_sent(key, "loser")
-                db.finish_club_result(key)
-                db.add_event(None, "club-rivalry", f"Automatic fan reactions sent for {home} {score} {away}.")
-            except Exception as exc:
-                db.release_club_result_lease(key)
-                db.add_event(
-                    None, "club-rivalry",
-                    f"Automatic reaction for {home} {score} {away} was incomplete ({type(exc).__name__}); the next monitor pass will resume missing posts.",
-                    "warning",
-                )
+    @staticmethod
+    def _fixture_hours(match: dict[str, str], timezone_name: str) -> float | None:
+        raw = str(match.get("kickoff_utc") or "").strip()
+        try:
+            kickoff = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if kickoff.tzinfo is None:
+                kickoff = kickoff.replace(tzinfo=timezone.utc)
+            now = datetime.now(ZoneInfo(timezone_name))
+            return (kickoff.astimezone(now.tzinfo) - now).total_seconds() / 3600.0
+        except (TypeError, ValueError, ZoneInfoNotFoundError):
+            return None
+
+    @staticmethod
+    def _fan_full_time_reaction(kind: str, club: str, opponent: str, score: str, club_goals: int, opponent_goals: int) -> str:
+        """Write a short, score-aware supporter reaction without inventing match events."""
+        goal_difference = abs(int(club_goals) - int(opponent_goals))
+        if club_goals > opponent_goals:
+            result = "won"
+            if goal_difference >= 3:
+                energy = "That is a statement result. Enjoy the three points — now back it up in the next game."
+            elif goal_difference == 2:
+                energy = "A convincing win. The team did the job and gave us something to enjoy tonight."
+            else:
+                energy = "A tight one, but three points are three points. I was holding my breath near the end."
+        elif club_goals < opponent_goals:
+            result = "lost"
+            if goal_difference >= 3:
+                energy = "That scoreline is painful. No excuses — serious questions need answers before the next match."
+            elif goal_difference == 2:
+                energy = "A rough night and not good enough. The response next match matters now."
+            else:
+                energy = "That one got away. It hurts more when the margin is so small, but we have to respond."
+        else:
+            result = "drew"
+            energy = (
+                "A point each. I wanted the win, but at least the team kept fighting."
+                if int(club_goals) > 0 else
+                "A goalless night. The defence did its part, but we needed much more going forward."
+            )
+        if kind == "barca_fan":
+            signoff = "Visca Barça! 🔵🔴"
+        else:
+            signoff = "Hala Madrid! ⚪"
+        return f"🏁 FULL TIME · {club} {score} {opponent}\n{club} {result}. {energy} {signoff}"
+
+    async def monitor_club_fan_matches(self, chat_id: str | int) -> None:
+        """Monitor Barça/Real fixtures, official lineups, kickoff and full-time.
+
+        ESPN's public scoreboard provides event IDs and current match status; its
+        match-summary endpoint is queried near kickoff until both official XIs
+        are published. Each stage is independently deduplicated in SQLite.
+        """
+        profiles = {
+            str(row.get("kind")): row for row in db.list_agents()
+            if row.get("kind") in {"barca_fan", "madrid_fan"}
+            and row.get("enabled") and row.get("token_enc")
+            and bool((row.get("config") or {}).get("match_updates_enabled", True))
+        }
+        if not profiles:
+            return
+        timezone_name = str(db.get_setting("timezone", settings.timezone) or "Africa/Casablanca")
+        try:
+            local_now = datetime.now(ZoneInfo(timezone_name))
+        except (ValueError, ZoneInfoNotFoundError):
+            timezone_name = "Africa/Casablanca"
+            local_now = datetime.now(ZoneInfo(timezone_name))
+        worker = FootballAgent({"timezone": timezone_name, "favorite_leagues": ["LaLiga", "UEFA Champions League"]})
+        competitions = ["LaLiga", "UEFA Champions League"]
+        days = [local_now.date() + timedelta(days=offset) for offset in (-1, 0, 1, 2)]
+        batches = await asyncio.gather(
+            *(worker._espn_current_day(day, competitions) for day in days),
+            return_exceptions=True,
+        )
+        matches_by_id: dict[str, dict[str, str]] = {}
+        for batch in batches:
+            if isinstance(batch, list):
+                for match in batch:
+                    event_id = str(match.get("event_id") or "").strip()
+                    if event_id:
+                        matches_by_id[event_id] = match
+        for match in matches_by_id.values():
+            event_id = str(match.get("event_id") or "")
+            key = event_id or "|".join((str(match.get("date") or ""), str(match.get("home") or ""), str(match.get("away") or "")))
+            status_value = str(match.get("status") or "SCHEDULED").upper()
+            hours_until = self._fixture_hours(match, timezone_name)
+            for kind, profile in profiles.items():
+                club_pair = self._fan_match_kind(match, kind)
+                if not club_pair:
+                    continue
+                club, opponent = club_pair
+                config = profile.get("config") if isinstance(profile.get("config"), dict) else {}
+                try:
+                    reminder_hours = max(1, min(24, int(config.get("match_reminder_hours", 2))))
+                except (TypeError, ValueError, OverflowError):
+                    reminder_hours = 2
+                local_time = str(match.get("time") or "time TBC")
+                # A matchday morning note is sent once, at the configured local
+                # time, only if the match is still far enough away that it will
+                # not duplicate the short pre-kickoff reminder.
+                morning_enabled = bool(config.get("match_morning_updates_enabled", True))
+                morning_time = str(config.get("match_morning_time") or "08:00")
+                if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", morning_time):
+                    morning_time = "08:00"
+                match_is_today = str(match.get("date") or "") == local_now.date().isoformat()
+                if (
+                    morning_enabled and match_is_today and status_value == "SCHEDULED"
+                    and hours_until is not None and hours_until > reminder_hours
+                    and local_now.strftime("%H:%M") >= morning_time
+                    and claim_club_fan_stage(kind, key, "morning")
+                ):
+                    try:
+                        emoji = "🔵🔴" if kind == "barca_fan" else "⚪"
+                        signoff = "Visca Barça!" if kind == "barca_fan" else "Hala Madrid!"
+                        await self.send_message(
+                            profile["id"], chat_id,
+                            f"{emoji} MATCHDAY · {club} play today\nOpponent: {opponent}\nKick-off: {local_time} · {timezone_name}\nI'll be watching for the confirmed starting XI and will send it when it is published. {signoff}",
+                            allow_peer_reaction=False,
+                        )
+                        finish_club_fan_stage(kind, key, "morning")
+                        db.add_event(profile["id"], "club-match", f"Sent the matchday morning note for {club} vs {opponent}.")
+                    except Exception as exc:
+                        db.add_event(profile["id"], "club-match", f"Matchday morning note failed ({type(exc).__name__}); duplicate delivery suppressed.", "warning")
+                if status_value == "SCHEDULED" and hours_until is not None and 0 < hours_until <= reminder_hours:
+                    if claim_club_fan_stage(kind, key, "reminder"):
+                        try:
+                            emoji = "🔵🔴" if kind == "barca_fan" else "⚪"
+                            club_line = "Visca Barça!" if kind == "barca_fan" else "Hala Madrid!"
+                            await self.send_message(
+                                profile["id"], chat_id,
+                                f"{emoji} MATCH REMINDER\n{club} vs {opponent}\nKick-off: {local_time} · {timezone_name}\nI'm ready for this one. {club_line}",
+                                allow_peer_reaction=False,
+                            )
+                            finish_club_fan_stage(kind, key, "reminder")
+                            db.add_event(profile["id"], "club-match", f"Sent the pre-match reminder for {club} vs {opponent}.")
+                        except Exception as exc:
+                            db.add_event(profile["id"], "club-match", f"Pre-match reminder delivery failed ({type(exc).__name__}).", "warning")
+                # Official team sheets typically appear shortly before kickoff.
+                # Keep checking for up to 35 minutes after the listed kickoff in
+                # case the source or local fixture time is delayed.
+                if status_value in {"SCHEDULED", "LIVE"} and hours_until is not None and -0.6 <= hours_until <= 2.5:
+                    lineups = await worker._espn_official_lineups(match)
+                    expected = {_team_key(str(match.get("home") or "")), _team_key(str(match.get("away") or ""))}
+                    found = {_team_key(str(item.get("team") or "")) for item in lineups}
+                    if lineups and expected.issubset(found):
+                        try:
+                            # Render before claiming the irreversible delivery
+                            # marker. A local image-generation failure can then
+                            # be retried on the next five-minute monitor cycle.
+                            card = await worker._lineup_card_for_match(match, lineups)
+                        except Exception as exc:
+                            db.add_event(profile["id"], "club-match", f"Official lineup image could not be rendered ({type(exc).__name__}); it will be retried.", "warning")
+                        else:
+                            if claim_club_fan_stage(kind, key, "lineup"):
+                                try:
+                                    emoji = "🔵🔴" if kind == "barca_fan" else "⚪"
+                                    caption = f"{emoji} OFFICIAL LINEUPS · {club} vs {opponent}\nThe starting XIs are confirmed. Let's see how this one is set up."
+                                    await self.send_agent_photo(
+                                        profile["id"], chat_id, card, caption,
+                                        filename=f"{kind}-official-lineups.png",
+                                    )
+                                    finish_club_fan_stage(kind, key, "lineup")
+                                    db.add_event(profile["id"], "club-match", f"Published official starting lineups for {club} vs {opponent}.")
+                                except Exception as exc:
+                                    db.add_event(profile["id"], "club-match", f"Official lineup image delivery failed ({type(exc).__name__}); duplicate delivery suppressed.", "warning")
+                if status_value == "LIVE" and claim_club_fan_stage(kind, key, "live"):
+                    try:
+                        emoji = "🔵🔴" if kind == "barca_fan" else "⚪"
+                        await self.send_message(
+                            profile["id"], chat_id,
+                            f"{emoji} KICK-OFF · {club} vs {opponent} is underway. I'm watching this one — full-time reaction coming when the result is final.",
+                            allow_peer_reaction=False,
+                        )
+                        finish_club_fan_stage(kind, key, "live")
+                        db.add_event(profile["id"], "club-match", f"Sent kickoff update for {club} vs {opponent}.")
+                    except Exception as exc:
+                        db.add_event(profile["id"], "club-match", f"Kickoff update failed ({type(exc).__name__}); duplicate delivery suppressed.", "warning")
+                score = str(match.get("score") or "").strip()
+                if status_value == "FT" and score:
+                    try:
+                        left, right = [int(part.strip()) for part in re.split(r"[-–:]", score, maxsplit=1)]
+                        home_is_club = _team_key(str(match.get("home") or "")) == _team_key(club)
+                        club_goals, opponent_goals = (left, right) if home_is_club else (right, left)
+                        club_score = f"{club_goals}-{opponent_goals}"
+                        reaction = self._fan_full_time_reaction(kind, club, opponent, club_score, club_goals, opponent_goals)
+                    except (ValueError, TypeError):
+                        db.add_event(profile["id"], "club-match", f"Ignored malformed final score for {club} vs {opponent}.", "warning")
+                    else:
+                        if claim_club_fan_stage(kind, key, "result"):
+                            try:
+                                await self.send_message(profile["id"], chat_id, reaction, allow_peer_reaction=False)
+                                finish_club_fan_stage(kind, key, "result")
+                                db.add_event(profile["id"], "club-match", f"Sent full-time reaction for {club} vs {opponent} ({club_score}).")
+                            except Exception as exc:
+                                db.add_event(profile["id"], "club-match", f"Full-time reaction delivery failed ({type(exc).__name__}); duplicate delivery suppressed.", "warning")
+
+    async def react_to_verified_club_results(self, chat_id: str | int) -> None:
+        """Backward-compatible entrypoint; the match watcher now owns all fan stages."""
+        await self.monitor_club_fan_matches(chat_id)
 
     @staticmethod
     def _web_search_query(text: str) -> str:
@@ -2015,6 +2221,73 @@ class TelegramHub:
                 except Exception as exc:
                     db.add_event("community", "routing", f"President thank-you reply failed ({type(exc).__name__}).", "warning")
             return
+
+        # Match facts use the fixture/results feeds, not generic fan banter.
+        # This makes "last score" and "next game" questions data-backed.
+        match_data_request = CommunityBrain.football_match_data_query(text)
+        if match_data_request:
+            fan_kind, mode = match_data_request
+            available = [row for row in db.list_agents() if row.get("enabled") and self.can_deliver_agent(row)]
+            host = next((row for row in available if row.get("kind") == fan_kind), None)
+            host = host or next((row for row in available if row.get("kind") == "football"), None)
+            if host:
+                specialist = create_agent(host["kind"], host.get("config") or {})
+                specialist.sender = dict(sender or {})
+                try:
+                    timezone_name = str((host.get("config") or {}).get("timezone") or settings.timezone)
+                    today = datetime.now(ZoneInfo(timezone_name)).date()
+                    data_worker = FootballAgent({"timezone": timezone_name, "favorite_leagues": ["LaLiga", "UEFA Champions League"]})
+                    if mode == "result":
+                        start = today - timedelta(days=30)
+                        matches = await data_worker._fixtures_for_range(start, 31)
+                        candidates = [
+                            item for item in matches
+                            if str(item.get("status") or "").upper() == "FT"
+                            and str(item.get("score") or "").strip()
+                            and self._fan_match_kind(item, fan_kind)
+                        ]
+                        candidates.sort(key=lambda item: (str(item.get("date") or ""), str(item.get("time") or "")), reverse=True)
+                        if candidates:
+                            match = candidates[0]
+                            club, opponent = self._fan_match_kind(match, fan_kind)
+                            left, right = [int(part) for part in re.split(r"[-–:]", match["score"], maxsplit=1)]
+                            is_home = _team_key(match.get("home", "")) == _team_key(club)
+                            club_goals, rival_goals = (left, right) if is_home else (right, left)
+                            outcome = "won" if club_goals > rival_goals else "lost" if club_goals < rival_goals else "drew"
+                            response = (
+                                f"🏁 Latest verified result · {club} {club_goals}-{rival_goals} {opponent}\n"
+                                f"{match.get('league') or 'Football'} · {match.get('date') or 'Date unavailable'}\n"
+                                f"{club} {outcome}. That's the latest completed score in the fixture feed."
+                            )
+                        else:
+                            response = f"I checked the recent results feed but couldn't find a verified completed score for {('Barcelona' if fan_kind == 'barca_fan' else 'Real Madrid')} in the last 30 days. I won't guess."
+                    else:
+                        matches = await data_worker._fixtures_for_range(today, 15)
+                        candidates = [
+                            item for item in matches
+                            if str(item.get("status") or "").upper() not in {"FT", "POSTPONED", "CANCELLED"}
+                            and str(item.get("date") or "") >= today.isoformat()
+                            and self._fan_match_kind(item, fan_kind)
+                        ]
+                        candidates.sort(key=lambda item: (str(item.get("date") or ""), str(item.get("time") or "")))
+                        if candidates:
+                            match = candidates[0]
+                            club, opponent = self._fan_match_kind(match, fan_kind)
+                            response = (
+                                f"📅 Next fixture · {club} vs {opponent}\n"
+                                f"{match.get('league') or 'Football'} · {match.get('date') or 'Date TBC'} · {match.get('time') or 'time TBC'} ({timezone_name})\n"
+                                "I'll watch for the official lineups when they are published."
+                            )
+                        else:
+                            response = f"I checked the upcoming fixture feed but couldn't verify the next match for {('Barcelona' if fan_kind == 'barca_fan' else 'Real Madrid')} yet. I won't invent a fixture."
+                    await self.send_agent_report(host["id"], chat_id, response, specialist, message_id)
+                    db.add_event(host["id"], "football-data", f"Answered a {mode} question from the current fixture/results feed.")
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    db.add_event(host["id"], "football-data", f"Club match-data lookup failed ({type(exc).__name__}).", "warning")
+                    await self.send_message(host["id"], chat_id, "I couldn't verify that match information from the football feeds just now, so I won't guess. Try again shortly.", message_id, allow_peer_reaction=False)
+                return
 
         # Current football questions must trigger a real public-web lookup,
         # not the static fixture reply or a generic fan phrase.
@@ -3069,22 +3342,23 @@ class BaseAgent:
                 if not low <= number <= high:
                     raise ValueError(f"{key} must be between {low} and {high}")
                 result[key] = number
-            elif key == "daily_time":
-                import re
+            elif key in {"daily_time", "match_morning_time"}:
                 if not isinstance(value, str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", value):
-                    raise ValueError("daily_time must use HH:MM (24-hour) format")
+                    raise ValueError(f"{key} must use HH:MM (24-hour) format")
                 result[key] = value
-            elif key in {"rain_alert_percent", "max_recommendations", "autonomous_interval_minutes"}:
+            elif key in {"rain_alert_percent", "max_recommendations", "autonomous_interval_minutes", "match_reminder_hours"}:
                 try:
                     number = int(value)
                 except (TypeError, ValueError):
                     raise ValueError(f"{key} must be an integer") from None
-                upper = 100 if key == "rain_alert_percent" else 10 if key == "max_recommendations" else 10080
+                upper = 100 if key == "rain_alert_percent" else 10 if key == "max_recommendations" else 10080 if key == "autonomous_interval_minutes" else 24
                 result[key] = max(0, min(upper, number))
                 if key == "max_recommendations":
                     result[key] = max(1, result[key])
                 if key == "autonomous_interval_minutes":
                     result[key] = max(5, result[key])
+                if key == "match_reminder_hours":
+                    result[key] = max(1, result[key])
             elif key in {"pv_capacity_kw", "panel_tilt", "panel_azimuth", "performance_ratio"}:
                 try:
                     number = float(value)
@@ -3218,7 +3492,7 @@ class CommunityBrain:
     external AI provider.
     """
 
-    version = "1.0.0"
+    version = "1.1.0"
     PERSONAS = {
         "community": "Warm, attentive community host.",
         "football": "Evidence-led football analyst.",
@@ -3268,11 +3542,41 @@ class CommunityBrain:
             "configured": True,
             "provider": "Built-in XROB App Brain",
             "engine": "intent scoring · context retrieval · football research · evidence-based rules",
-            "version": "1.0.0",
+            "version": CommunityBrain.version,
             "external_model_required": False,
             "api_key_required": False,
             "internet_research": "RSS search and public football-data sources when a current-data request needs them",
         }
+
+    @staticmethod
+    def football_match_data_query(text: str) -> tuple[str, str] | None:
+        """Recognize explicit Barça/Real next-match and latest-result questions."""
+        clean = CommunityBrain.normalize_text(text)
+        if any(term in clean for term in ("barcelona", "barca", "barça")):
+            club_kind = "barca_fan"
+        elif "real madrid" in clean or re.search(r"\bmadrid\b", clean):
+            club_kind = "madrid_fan"
+        else:
+            return None
+        upcoming_terms = (
+            "next match", "next game", "next fixture", "upcoming match", "upcoming game",
+            "upcoming fixture", "when do they play", "when are they playing", "when does barcelona play",
+            "when does barca play", "when does madrid play", "when is barcelona playing", "when is real madrid playing",
+            "play today", "play tomorrow", "playing next", "next opponent", "barcelona next", "real madrid next",
+            "who are they playing", "who do they play", "who do they play next", "who is barcelona playing",
+            "who is real madrid playing", "what time do they play", "fixture",
+        )
+        result_terms = (
+            "last match", "last game", "last result", "latest result", "latest score",
+            "final score", "scoreline", "what was the score", "how did they do", "how did they play",
+            "did they win", "did they lose", "who won", "won yesterday", "lost yesterday", "yesterday score",
+            "result", "score",
+        )
+        if any(term in clean for term in upcoming_terms):
+            return club_kind, "upcoming"
+        if any(term in clean for term in result_terms):
+            return club_kind, "result"
+        return None
 
     @staticmethod
     def football_research_query(text: str) -> tuple[str, str] | None:
@@ -4611,6 +4915,7 @@ BADGE_MANIFEST_URL = "https://raw.githubusercontent.com/frertommy/team-logos/mai
 ESPN_SCOREBOARD_BASE = "https://site.web.api.espn.com/apis/site/v2/sports/soccer"
 ESPN_SCOREBOARD_API_BASE = "https://site.api.espn.com/apis/site/v2/sports/soccer"
 _espn_scoreboard_cache: dict[str, tuple[float, list[dict[str, str]]]] = {}
+_espn_summary_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 ESPN_LEAGUE_SLUGS = {
     "Premier League": "eng.1",
     "LaLiga": "esp.1",
@@ -4749,12 +5054,13 @@ class FootballAgent(BaseAgent):
     default_id = "football-pro"
     protected = True
     scheduled = True
-    natural_language_triggers = ("football", "soccer", "matches", "match", "matches today", "who plays today", "next game", "upcoming games", "fixtures", "game", "games", "champions league", "premier league", "laliga", "la liga", "score", "scores", "kickoff", "kick off", "standings", "league table", "table")
+    natural_language_triggers = ("football", "soccer", "matches", "match", "matches today", "who plays today", "next game", "upcoming games", "fixtures", "game", "games", "champions league", "premier league", "laliga", "la liga", "score", "scores", "kickoff", "kick off", "standings", "league table", "table", "results", "final score", "finished matches")
     natural_language_command = "matches"
     telegram_commands = [
         {"command": "start", "description": "Start Football Pro"},
         {"command": "matches", "description": "Get today's favourite fixtures"},
         {"command": "week", "description": "Show your teams' next fixtures"},
+        {"command": "results", "description": "Show recent completed results"},
         {"command": "teams", "description": "Show your favourite teams"},
         {"command": "leagues", "description": "Show your selected competitions"},
         {"command": "id", "description": "Show this chat ID"},
@@ -4797,6 +5103,8 @@ class FootballAgent(BaseAgent):
             return await self.report()
         if command == "week":
             return await self.report(days=7)
+        if command in {"results", "scores", "finished"}:
+            return await self.report_results()
         if command == "teams":
             teams = [str(value).strip() for value in self.config.get("favorite_teams", []) if str(value).strip()]
             return "⭐ Your favourite teams:\n" + ("\n".join(f"• {team}" for team in teams) if teams else "No favourites yet. Add your teams in Configure and I'll put them first.")
@@ -4812,6 +5120,9 @@ class FootballAgent(BaseAgent):
         except Exception as exc:
             raise AgentError(f"Football Pro has an invalid timezone: {timezone}") from exc
         matches = await self._fixtures_for_range(today, max(1, min(days, 7)))
+        # The default matchday image is an upcoming/live fixtures board only.
+        # Completed CSV/ESPN result rows are kept for the dedicated /results view.
+        matches = [item for item in matches if str(item.get("status") or "").upper() != "FT"]
         if not matches:
             self._last_selected = []
             self._today = today
@@ -4845,12 +5156,41 @@ class FootballAgent(BaseAgent):
             date_label = "Today" if match_date == today.isoformat() else match_date or "Date TBC"
             time_label = f" · {match['time']}" if match.get("time") else " · time to be confirmed"
             match_state = str(match.get("status") or "").upper()
-            status = f" · {'live score' if match_state == 'LIVE' else 'final score'} {match['score']}" if match.get("score") else (" · LIVE NOW" if match_state == "LIVE" else "")
+            status = f" · {'live score' if match_state == 'LIVE' else 'final score'} {match['score']}" if match.get("score") else (" · LIVE NOW" if match_state == "LIVE" else f" · {match_state}" if match_state in {"POSTPONED", "CANCELLED"} else "")
             if match.get("favourite_team"):
                 status += " · your team"
             lines.append(f"\n{date_label}: {match['home']} vs {match['away']}\n{match['league']}{time_label}{status}")
-        lines.append("\nFixture data refreshes daily; this is not a live-score feed.")
+        lines.append("\nUpcoming fixtures and live matches only · use /results for completed scores.")
         return "\n".join(lines)
+
+    async def report_results(self, days: int = 7) -> str:
+        """Return completed scores separately from the upcoming matchday card."""
+        timezone_name = str(self.config.get("timezone") or "Africa/Casablanca")
+        try:
+            today = datetime.now(ZoneInfo(timezone_name)).date()
+        except Exception:
+            today = datetime.now(ZoneInfo("Africa/Casablanca")).date()
+        safe_days = max(1, min(int(days), 14))
+        start = today - timedelta(days=safe_days - 1)
+        matches = await self._fixtures_for_range(start, (today - start).days + 1)
+        results = [
+            item for item in matches
+            if str(item.get("status") or "").upper() == "FT" and str(item.get("score") or "").strip()
+        ]
+        results.sort(key=lambda item: (str(item.get("date") or ""), str(item.get("time") or "")), reverse=True)
+        self._last_selected = []
+        self._today = today
+        if not results:
+            return f"🏁 No completed scores found in the last {safe_days} days. Try again after the next match finishes."
+        lines = [f"🏁 RECENT RESULTS · {start.strftime('%d %b')} – {today.strftime('%d %b')}"]
+        for item in results[:12]:
+            try:
+                day_label = date.fromisoformat(str(item.get("date") or "")).strftime("%a %d %b")
+            except ValueError:
+                day_label = str(item.get("date") or "Date unknown")
+            lines.append(f"{day_label} · {item.get('league') or 'Football'}\n{item.get('home')}  {item.get('score')}  {item.get('away')}")
+        lines.append("\nCompleted scores only · use /matches for upcoming fixtures.")
+        return "\n\n".join(lines)
 
     async def _load_badge_manifest(self, client: httpx.AsyncClient) -> list[dict[str, Any]]:
         """Load the compact current-team catalogue once, retaining stale data on outages."""
@@ -5054,7 +5394,7 @@ class FootballAgent(BaseAgent):
             away_box = draw.textbbox((0, 0), away_text, font=away_font)
             draw.text((1134 - (away_box[2] - away_box[0]), top + 91), away_text, font=away_font, fill=(242, 246, 255, 255))
             match_status = str(match.get("status") or "").upper()
-            center_text = f"{match_status}  {match['score']}" if match.get("score") and match_status in {"LIVE", "FT"} else (f"FT  {match['score']}" if match.get("score") else ("LIVE" if match_status == "LIVE" else "VS"))
+            center_text = f"LIVE  {match['score']}" if match.get("score") and match_status == "LIVE" else (f"FT  {match['score']}" if match.get("score") and match_status == "FT" else match_status if match_status in {"POSTPONED", "CANCELLED"} else ("LIVE" if match_status == "LIVE" else "VS"))
             center_font = self._font(29, True)
             center_box = draw.textbbox((0, 0), center_text, font=center_font)
             draw.text((640 - (center_box[2] - center_box[0]) // 2, top + 88), center_text, font=center_font, fill=(177, 157, 255, 255))
@@ -5066,7 +5406,7 @@ class FootballAgent(BaseAgent):
                 draw.text((640 - (fav_box[2] - fav_box[0]) // 2, top + 125), fav_text, font=fav_font, fill=(255, 211, 126, 255))
 
         footer_y = height - 51
-        draw.text((48, footer_y), "Fixture data refreshes daily  |  Not a live-score feed", font=self._font(14), fill=(119, 141, 174, 255))
+        draw.text((48, footer_y), "Scheduled fixtures + live ESPN status  |  Completed scores: /results", font=self._font(14), fill=(119, 141, 174, 255))
         output = io.BytesIO()
         canvas.convert("RGB").save(output, format="PNG", optimize=True)
         return output.getvalue()
@@ -5135,7 +5475,7 @@ class FootballAgent(BaseAgent):
         timezone_name = str(self.config.get("timezone") or "Africa/Casablanca")
         cache_key = f"{day.isoformat()}|{timezone_name}|{','.join(competitions)}"
         cached = _espn_scoreboard_cache.get(cache_key)
-        if cached and time.monotonic() - cached[0] < 75:
+        if cached and time.monotonic() - cached[0] < 210:
             return [dict(item) for item in cached[1]]
 
         async def fetch_one(client: httpx.AsyncClient, league: str) -> list[dict[str, str]]:
@@ -5178,16 +5518,26 @@ class FootballAgent(BaseAgent):
                 status_data = competition.get("status") or event.get("status") or {}
                 status_type = status_data.get("type") if isinstance(status_data, dict) else {}
                 state = str((status_type or {}).get("state") or "").casefold()
+                status_name = str((status_type or {}).get("name") or (status_type or {}).get("description") or "").casefold()
                 completed = bool((status_type or {}).get("completed"))
                 home_score = str(home.get("score") or "").strip()
                 away_score = str(away.get("score") or "").strip()
                 score = f"{home_score}-{away_score}" if home_score.isdigit() and away_score.isdigit() else ""
-                match_status = "FT" if completed else "LIVE" if state == "in" else "SCHEDULED"
+                if "postpon" in status_name:
+                    match_status = "POSTPONED"
+                elif "cancel" in status_name or "abandon" in status_name:
+                    match_status = "CANCELLED"
+                else:
+                    match_status = "FT" if completed else "LIVE" if state == "in" else "SCHEDULED"
                 rows.append({
                     "date": local_kickoff.date().isoformat(),
                     "home": home_name, "away": away_name, "league": league,
                     "time": local_kickoff.strftime("%H:%M"), "score": score,
                     "status": match_status,
+                    "event_id": str(event.get("id") or ""), "league_slug": slug,
+                    "kickoff_utc": kickoff.astimezone(timezone.utc).isoformat(timespec="seconds"),
+                    "home_team_id": str(home_team.get("id") or ""),
+                    "away_team_id": str(away_team.get("id") or ""),
                 })
             return rows
 
@@ -5206,6 +5556,179 @@ class FootballAgent(BaseAgent):
         except (httpx.HTTPError, ValueError, TypeError) as exc:
             log.warning("ESPN current-day scoreboard unavailable (%s); using daily CSV data", type(exc).__name__)
             return []
+
+    @staticmethod
+    def parse_official_lineups(payload: dict[str, Any]) -> list[dict[str, Any]]:
+        """Extract confirmed starting XIs from ESPN's match-summary structures.
+
+        ESPN's soccer summary has used both ``rosters`` and ``boxscore.players``
+        containers. Only explicit starter flags are accepted; a generic squad or
+        predicted roster is never mislabeled as an official lineup.
+        """
+        if not isinstance(payload, dict):
+            return []
+        boxscore = payload.get("boxscore") if isinstance(payload.get("boxscore"), dict) else {}
+        groups: Any = payload.get("rosters") or payload.get("lineups") or boxscore.get("players") or []
+        if isinstance(groups, dict):
+            groups = groups.get("teams") or groups.get("items") or []
+        if not isinstance(groups, list):
+            return []
+        normalized: list[dict[str, Any]] = []
+        for group in groups[:4]:
+            if not isinstance(group, dict):
+                continue
+            team_data = group.get("team") if isinstance(group.get("team"), dict) else {}
+            team_name = str(
+                team_data.get("displayName") or team_data.get("name")
+                or group.get("displayName") or group.get("name") or ""
+            ).strip()
+            explicit_starters = bool(group.get("starters"))
+            entries: Any = group.get("roster") or group.get("athletes") or group.get("players") or group.get("starters") or []
+            if not entries and isinstance(group.get("statistics"), list):
+                entries = [
+                    athlete
+                    for statistic in group["statistics"] if isinstance(statistic, dict)
+                    for athlete in (statistic.get("athletes") or []) if isinstance(athlete, dict)
+                ]
+            if isinstance(entries, dict):
+                entries = entries.get("items") or entries.get("athletes") or []
+            if not team_name or not isinstance(entries, list):
+                continue
+            starters: list[dict[str, str]] = []
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                nested_athlete = entry.get("athlete") if isinstance(entry.get("athlete"), dict) else {}
+                starter_value = entry.get("starter", entry.get("isStarter", entry.get("starting", nested_athlete.get("starter", nested_athlete.get("isStarter")))))
+                if isinstance(starter_value, str):
+                    is_starter = starter_value.strip().casefold() in {"true", "1", "yes", "starter"}
+                else:
+                    is_starter = starter_value is True or starter_value == 1
+                if explicit_starters and entry in (group.get("starters") or []):
+                    is_starter = True
+                if not is_starter:
+                    continue
+                athlete = nested_athlete or entry
+                player_name = str(
+                    athlete.get("displayName") or athlete.get("fullName") or athlete.get("name") or ""
+                ).strip()
+                if not player_name:
+                    continue
+                position_data = entry.get("position") or athlete.get("position") or ""
+                if isinstance(position_data, dict):
+                    position = str(position_data.get("abbreviation") or position_data.get("displayName") or "").strip()
+                else:
+                    position = str(position_data).strip()
+                starters.append({
+                    "name": player_name[:80],
+                    "number": str(entry.get("jersey") or athlete.get("jersey") or "").strip()[:4],
+                    "position": position[:24],
+                })
+            if starters:
+                formation = group.get("formation") or group.get("formationText") or ""
+                if isinstance(formation, dict):
+                    formation = formation.get("displayName") or formation.get("name") or ""
+                normalized.append({
+                    "team": team_name,
+                    "formation": str(formation or "").strip()[:24],
+                    "players": starters[:11],
+                })
+        # Require a full starting eleven for both sides before publishing. This
+        # avoids sending half-filled cards while ESPN is still updating the feed.
+        confirmed_xis = [row for row in normalized if len(row.get("players") or []) == 11]
+        return confirmed_xis[:2] if len(confirmed_xis) >= 2 else []
+
+    async def _espn_official_lineups(self, match: dict[str, str]) -> list[dict[str, Any]]:
+        event_id = str(match.get("event_id") or "").strip()
+        league_slug = str(match.get("league_slug") or "").strip()
+        if not event_id or not re.fullmatch(r"[A-Za-z0-9.]+", league_slug):
+            return []
+        cache_key = f"{league_slug}:{event_id}"
+        cached = _espn_summary_cache.get(cache_key)
+        if cached and time.monotonic() - cached[0] < 150:
+            return self.parse_official_lineups(cached[1])
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(8.0, connect=4.0), follow_redirects=False, trust_env=False,
+                headers={"User-Agent": f"XROB-Community/{APP_VERSION} (official football lineup check)"},
+            ) as client:
+                response = await client.get(
+                    f"{ESPN_SCOREBOARD_API_BASE}/{league_slug}/summary",
+                    params={"event": event_id},
+                )
+                response.raise_for_status()
+                payload = response.json()
+            if not isinstance(payload, dict):
+                return []
+            if len(_espn_summary_cache) > 64:
+                _espn_summary_cache.clear()
+            _espn_summary_cache[cache_key] = (time.monotonic(), payload)
+            return self.parse_official_lineups(payload)
+        except (httpx.HTTPError, ValueError, TypeError) as exc:
+            log.debug("Official lineup not available for event %s (%s)", event_id, type(exc).__name__)
+            return []
+
+    def _render_lineup_card(
+        self, match: dict[str, str], lineups: list[dict[str, Any]], badge_images: dict[str, bytes] | None = None,
+    ) -> bytes:
+        """Create a readable, two-team official starting-XI image for Telegram."""
+        badge_images = badge_images or {}
+        width, header, panel_top, row_height, footer = 1280, 175, 205, 69, 75
+        height = panel_top + 11 * row_height + footer
+        canvas = Image.new("RGBA", (width, height), (8, 14, 27, 255))
+        draw = ImageDraw.Draw(canvas)
+        draw.rounded_rectangle((18, 18, width - 18, height - 18), radius=28, fill=(16, 26, 45, 255), outline=(57, 77, 111, 255), width=2)
+        draw.text((48, 38), "XROB  /  CLUB MATCH CENTRE", font=self._font(18, True), fill=(145, 174, 218, 255))
+        draw.text((48, 72), "OFFICIAL STARTING LINEUPS", font=self._font(36, True), fill=(246, 249, 255, 255))
+        subtitle = f"{match.get('home', 'Home')}  vs  {match.get('away', 'Away')}   ·   {match.get('league', 'Football')}"
+        subtitle, subtitle_font = self._fit_text(draw, subtitle, 1170, 19, False)
+        draw.text((48, 130), subtitle, font=subtitle_font, fill=(168, 187, 215, 255))
+        for index, lineup in enumerate(lineups[:2]):
+            x0 = 38 + index * 604
+            x1 = x0 + 584
+            draw.rounded_rectangle((x0, panel_top - 10, x1, height - footer + 2), radius=20,
+                                   fill=(23, 36, 59, 255) if index == 0 else (21, 34, 56, 255), outline=(52, 74, 108, 255), width=2)
+            team_name = str(lineup.get("team") or "Team")
+            self._paste_badge(canvas, draw, badge_images.get(team_name), team_name, x0 + 20, panel_top + 2, 64)
+            team_label, team_font = self._fit_text(draw, team_name, 370, 25, True)
+            draw.text((x0 + 100, panel_top + 16), team_label, font=team_font, fill=(246, 248, 255, 255))
+            formation = str(lineup.get("formation") or "Starting XI")
+            form_font = self._font(16, True)
+            draw.text((x0 + 100, panel_top + 52), formation, font=form_font, fill=(168, 190, 224, 255))
+            for player_index, player in enumerate((lineup.get("players") or [])[:11]):
+                y = panel_top + 84 + player_index * 53
+                if player_index % 2 == 0:
+                    draw.rounded_rectangle((x0 + 14, y - 4, x1 - 14, y + 43), radius=10, fill=(31, 47, 73, 255))
+                number = str(player.get("number") or "—")
+                draw.text((x0 + 28, y + 5), number, font=self._font(16, True), fill=(255, 210, 126, 255))
+                player_name, player_font = self._fit_text(draw, str(player.get("name") or "Unknown"), 350, 17, True)
+                draw.text((x0 + 78, y + 7), player_name, font=player_font, fill=(234, 241, 252, 255))
+                position = str(player.get("position") or "")
+                if position:
+                    pos_font = self._font(13, True)
+                    pos_box = draw.textbbox((0, 0), position, font=pos_font)
+                    draw.text((x1 - 28 - (pos_box[2] - pos_box[0]), y + 10), position, font=pos_font, fill=(145, 170, 207, 255))
+        draw.text((48, height - 56), "Official lineups · Starting XI confirmed by match data feed", font=self._font(14), fill=(130, 153, 190, 255))
+        buffer = io.BytesIO()
+        canvas.convert("RGB").save(buffer, format="PNG", optimize=True)
+        return buffer.getvalue()
+
+    async def _lineup_card_for_match(self, match: dict[str, str], lineups: list[dict[str, Any]]) -> bytes:
+        team_names = [str(row.get("team") or "") for row in lineups[:2] if row.get("team")]
+        badge_images: dict[str, bytes] = {}
+        async with httpx.AsyncClient(
+            timeout=10, follow_redirects=True, trust_env=False,
+            headers={"User-Agent": f"XROB-Community/{APP_VERSION} (team crest retrieval)"},
+        ) as client:
+            await self._load_badge_manifest(client)
+            async def fetch_badge(name: str) -> tuple[str, bytes | None]:
+                url = await self._team_badge(client, name)
+                return name, await self._download_badge(client, url) if url else None
+            results = await asyncio.gather(*(fetch_badge(name) for name in team_names), return_exceptions=True)
+        for result in results:
+            if isinstance(result, tuple) and result[1]:
+                badge_images[result[0]] = result[1]
+        return self._render_lineup_card(match, lineups, badge_images)
 
     async def _fixtures_for_range(self, start: date, days: int) -> list[dict[str, str]]:
         end = start.fromordinal(start.toordinal() + days - 1)
@@ -5319,6 +5842,7 @@ class FootballAgent(BaseAgent):
                     "league": league,
                     "time": str(row.get("time") or "").strip(),
                     "score": "",
+                    "status": "FT" if completed else "SCHEDULED",
                 }
                 if completed:
                     home_score = str(row.get("ft_home") or "").strip()
@@ -5942,24 +6466,48 @@ class SolarAgent(BaseAgent):
 
 # ===== Embedded module: barca_fan.py =====
 async def fresh_club_news(club: str, query_hint: str = "") -> list[dict[str, str]]:
-    """Fetch targeted current football reporting for a fan persona."""
-    hint = " ".join(str(query_hint or "").split())[:100]
-    query = f"{club} {hint} latest team news match report transfers injuries".strip()
+    """Fetch focused, dated reporting for a club and the actual topic being discussed."""
+    hint = " ".join(str(query_hint or "").split())[:140]
+    normalized_hint = CommunityBrain.normalize_text(hint)
+    if any(term in normalized_hint for term in ("injury", "injured", "fitness", "available", "suspended", "suspension")):
+        topic_query = "injury update player availability suspension latest"
+    elif any(term in normalized_hint for term in ("transfer", "signing", "rumour", "rumor", "contract", "deal", "bid")):
+        topic_query = "transfer negotiations signing contract latest reports"
+    elif any(term in normalized_hint for term in ("lineup", "starting eleven", "starting 11", "team sheet")):
+        topic_query = "official starting lineup team sheet confirmed"
+    elif any(term in normalized_hint for term in ("tactic", "formation", "press", "coach", "manager", "style")):
+        topic_query = "manager tactical analysis formation latest"
+    elif any(term in normalized_hint for term in ("result", "score", "last match", "last game")):
+        topic_query = "latest match report result analysis"
+    else:
+        topic_query = "latest club news match preview and reporting"
+    query = " ".join(value for value in (club, hint, topic_query) if value).strip()
     researcher = EmbeddedSkill({"timezone": settings.timezone})
     try:
-        results = await researcher.search_web(query, 6)
+        results = await researcher.search_web(query, 8)
     except Exception as exc:
         log.warning("Targeted %s football research unavailable (%s)", club, type(exc).__name__)
         return []
-    aliases = ("barcelona", "barça", "barca", "yamal", "raphinha", "pedri", "lewandowski", "gavi", "flick") if club == "Barcelona" else ("real madrid", "madrid", "mbappe", "vinicius", "bellingham", "courtois", "ancelotti", "xabi alonso")
-    selected = []
+    aliases = (
+        ("barcelona", "barça", "barca", "yamal", "raphinha", "pedri", "lewandowski", "gavi", "ferran torres", "flick")
+        if club == "Barcelona" else
+        ("real madrid", "madrid", "mbappe", "vinicius", "bellingham", "courtois", "rodrygo", "valverde", "ancelotti", "xabi alonso")
+    )
+    selected: list[dict[str, str]] = []
+    seen: set[str] = set()
     for item in results:
         age_hours = EmbeddedSkill.headline_age_hours(item)
-        if age_hours is None or age_hours < -1 or age_hours > 10 * 24:
+        # News with no publication date is not suitable for a "latest" answer.
+        if age_hours is None or age_hours < -1 or age_hours > 7 * 24:
             continue
         combined = (str(item.get("title") or "") + " " + str(item.get("snippet") or "")).casefold()
-        if any(alias in combined for alias in aliases):
-            selected.append(item)
+        if not any(alias in combined for alias in aliases):
+            continue
+        identity = str(item.get("url") or item.get("title") or "").strip().casefold()
+        if not identity or identity in seen:
+            continue
+        seen.add(identity)
+        selected.append(item)
         if len(selected) >= 4:
             break
     return selected
@@ -6004,8 +6552,18 @@ class BarcaFanAgent(BaseAgent):
         {"command": "debate", "description": "Start a Barça vs Madrid fan debate"},
         {"command": "help", "description": "Show Barça Fan commands"},
     ]
-    config_fields = set()
-    settings_fields: list[dict[str, Any]] = []
+    config_fields = {"match_updates_enabled", "match_morning_updates_enabled", "match_morning_time", "match_reminder_hours", "timezone"}
+    settings_fields: list[dict[str, Any]] = [
+        {"key": "match_updates_enabled", "label": "Automatic match, lineup and full-time updates", "type": "checkbox", "default": True,
+         "help": "Send one matchday morning note, a pre-kickoff reminder, an image after official starting XIs are published, a kickoff update and a full-time reaction."},
+        {"key": "match_morning_updates_enabled", "label": "Send a matchday morning message", "type": "checkbox", "default": True},
+        {"key": "match_morning_time", "label": "Matchday morning message time", "type": "time", "default": "08:00"},
+        {"key": "match_reminder_hours", "label": "Pre-match reminder (hours before kickoff)", "type": "number", "min": 1, "max": 24, "default": 2},
+    ]
+
+    @classmethod
+    def default_config(cls, timezone: str) -> dict[str, Any]:
+        return {"timezone": timezone, "match_updates_enabled": True, "match_morning_updates_enabled": True, "match_morning_time": "08:00", "match_reminder_hours": 2}
 
     def king_greeting(self) -> str:
         return "👑 At your service, Your Majesty. Visca Barça — what's on your mind?" if self.is_king() else ""
@@ -6130,7 +6688,7 @@ class BarcaFanAgent(BaseAgent):
         self, round_number: int, theme: str, seed: int, opponent_line: str = "",
         match_context: dict[str, str] | None = None,
         opponent_context: dict[str, str] | None = None,
-        news_headline: str = "",
+        news_headline: str = "", news_source: str = "", news_date: str = "",
     ) -> str:
         stage = int(round_number)
         if stage <= 0:
@@ -6157,8 +6715,15 @@ class BarcaFanAgent(BaseAgent):
         rebuttal = self._counterpoint_options(opponent_line)
         if news_headline:
             short_headline = " ".join(str(news_headline).split()[:20])
+            publisher = " ".join(str(news_source or "a football outlet").split())[:60]
+            published = ""
+            try:
+                published = datetime.fromisoformat(str(news_date).replace("Z", "+00:00")).strftime("%d %b")
+            except (TypeError, ValueError):
+                pass
+            date_note = f" ({published})" if published else ""
             options = tuple(
-                f"{rebuttal[index % len(rebuttal)]} I also spotted a BBC Sport story: “{short_headline}”. Worth keeping an eye on, isn't it?"
+                f"{rebuttal[index % len(rebuttal)]} I also saw a report from {publisher}{date_note}: “{short_headline}”. That's reporting, not club confirmation."
                 for index in range(3)
             )
         elif any(term in rival for term in ("troph", "title", "champions league")):
@@ -6249,8 +6814,18 @@ class MadridFanAgent(BaseAgent):
         {"command": "debate", "description": "Start a Barça vs Madrid fan debate"},
         {"command": "help", "description": "Show Real Madrid Fan commands"},
     ]
-    config_fields = set()
-    settings_fields: list[dict[str, Any]] = []
+    config_fields = {"match_updates_enabled", "match_morning_updates_enabled", "match_morning_time", "match_reminder_hours", "timezone"}
+    settings_fields: list[dict[str, Any]] = [
+        {"key": "match_updates_enabled", "label": "Automatic match, lineup and full-time updates", "type": "checkbox", "default": True,
+         "help": "Send one matchday morning note, a pre-kickoff reminder, an image after official starting XIs are published, a kickoff update and a full-time reaction."},
+        {"key": "match_morning_updates_enabled", "label": "Send a matchday morning message", "type": "checkbox", "default": True},
+        {"key": "match_morning_time", "label": "Matchday morning message time", "type": "time", "default": "08:00"},
+        {"key": "match_reminder_hours", "label": "Pre-match reminder (hours before kickoff)", "type": "number", "min": 1, "max": 24, "default": 2},
+    ]
+
+    @classmethod
+    def default_config(cls, timezone: str) -> dict[str, Any]:
+        return {"timezone": timezone, "match_updates_enabled": True, "match_morning_updates_enabled": True, "match_morning_time": "08:00", "match_reminder_hours": 2}
 
     def king_greeting(self) -> str:
         return "👑 At your service, Your Majesty. Hala Madrid — what's the topic today?" if self.is_king() else ""
@@ -6375,7 +6950,7 @@ class MadridFanAgent(BaseAgent):
         self, round_number: int, theme: str, seed: int, opponent_line: str = "",
         match_context: dict[str, str] | None = None,
         opponent_context: dict[str, str] | None = None,
-        news_headline: str = "",
+        news_headline: str = "", news_source: str = "", news_date: str = "",
     ) -> str:
         stage = int(round_number)
         if stage <= 0:
@@ -6398,8 +6973,15 @@ class MadridFanAgent(BaseAgent):
         rebuttal = self._counterpoint_options(opponent_line)
         if news_headline:
             short_headline = " ".join(str(news_headline).split()[:20])
+            publisher = " ".join(str(news_source or "a football outlet").split())[:60]
+            published = ""
+            try:
+                published = datetime.fromisoformat(str(news_date).replace("Z", "+00:00")).strftime("%d %b")
+            except (TypeError, ValueError):
+                pass
+            date_note = f" ({published})" if published else ""
             options = tuple(
-                f"{rebuttal[index % len(rebuttal)]} I also saw a BBC Sport story: “{short_headline}”. Let's see how that develops."
+                f"{rebuttal[index % len(rebuttal)]} I also saw a report from {publisher}{date_note}: “{short_headline}”. That's a report, not official confirmation."
                 for index in range(3)
             )
         elif any(term in rival for term in ("troph", "title", "champions league")):
