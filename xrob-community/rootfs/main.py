@@ -285,6 +285,47 @@ def init_db() -> None:
         )
         cooldown_cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat(timespec="seconds")
         conn.execute("DELETE FROM response_cooldowns WHERE last_sent_at < ?", (cooldown_cutoff,))
+        conn.execute("DELETE FROM handled_group_triggers WHERE created_at < ?", (cooldown_cutoff,))
+        conn.execute("DELETE FROM handled_group_triggers WHERE rowid NOT IN (SELECT rowid FROM handled_group_triggers ORDER BY created_at DESC LIMIT 50000)")
+        event_cutoff = (datetime.now(timezone.utc) - timedelta(days=90)).isoformat(timespec="seconds")
+        conn.execute("DELETE FROM events WHERE created_at < ?", (event_cutoff,))
+        conn.execute("DELETE FROM events WHERE id NOT IN (SELECT id FROM events ORDER BY id DESC LIMIT 10000)")
+        conn.execute("DELETE FROM club_match_reactions WHERE created_at < ?", ((datetime.now(timezone.utc) - timedelta(days=365)).isoformat(timespec="seconds"),))
+
+        # Renew runtime logs on each app release while preserving user settings,
+        # tokens, polling offsets and last scheduled dates.
+        if APP_VERSION and APP_VERSION != "0.0.0":
+            installed_row = conn.execute("SELECT value FROM app_settings WHERE key='installed_app_version'").fetchone()
+            installed_version = str(installed_row["value"] if installed_row else "").strip()
+            # Releases before the version marker existed have no installed version
+            # row. Detect a real legacy install from stored runtime history so the
+            # first upgrade (not only later upgrades) renews stale group/log files.
+            legacy_history = False
+            if not installed_version:
+                legacy_messages = int(conn.execute("SELECT COUNT(*) FROM group_messages").fetchone()[0] or 0)
+                legacy_events = int(conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] or 0)
+                legacy_history = bool(legacy_messages or legacy_events)
+            should_renew_runtime = bool(
+                (installed_version and installed_version != APP_VERSION)
+                or legacy_history
+            )
+            if should_renew_runtime:
+                previous_label = installed_version or "previous release"
+                conn.execute("DELETE FROM group_messages")
+                conn.execute("DELETE FROM events")
+                conn.execute("DELETE FROM handled_group_triggers")
+                conn.execute("DELETE FROM response_cooldowns")
+                # Keep club_match_reactions: it is functional deduplication state,
+                # not a diagnostic log. Clearing it would replay recent full-time posts.
+                conn.execute(
+                    "INSERT INTO events(agent_id,level,event_type,message,created_at) VALUES(NULL,'info','upgrade',?,?)",
+                    (f"Upgraded XROB Community {previous_label} → {APP_VERSION}. Runtime group archive, diagnostics and response cooldowns renewed; settings, bot credentials, polling offsets, scheduled-run dates and match-result deduplication preserved.", utc_now()),
+                )
+            conn.execute(
+                "INSERT INTO app_settings(key,value,updated_at) VALUES('installed_app_version',?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+                (APP_VERSION, utc_now()),
+            )
 
 
 def row_to_agent(row: sqlite3.Row) -> dict[str, Any]:
@@ -375,9 +416,33 @@ def resolve_group_chat_id(agent_config: dict[str, Any] | None = None) -> str:
 
 def add_event(agent_id: str | None, event_type: str, message: str, level: str = "info") -> None:
     with connection() as conn:
-        conn.execute(
+        cur = conn.execute(
             "INSERT INTO events(agent_id,level,event_type,message,created_at) VALUES(?,?,?,?,?)",
-            (agent_id, level, event_type, message[:2000], utc_now()),
+            (agent_id, level, event_type, str(message)[:2000], utc_now()),
+        )
+        if int(cur.lastrowid or 0) % 250 == 0:
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=90)).isoformat(timespec="seconds")
+            conn.execute("DELETE FROM events WHERE created_at < ?", (cutoff,))
+            conn.execute("DELETE FROM events WHERE id NOT IN (SELECT id FROM events ORDER BY id DESC LIMIT 10000)")
+            conn.execute("DELETE FROM handled_group_triggers WHERE created_at < ?", (cutoff,))
+            conn.execute("DELETE FROM handled_group_triggers WHERE rowid NOT IN (SELECT rowid FROM handled_group_triggers ORDER BY created_at DESC LIMIT 50000)")
+
+
+def renew_runtime_history(reason: str) -> None:
+    """Clear old conversation/diagnostic history without losing functional app state.
+
+    Match-result delivery rows are retained so upgrades never replay already
+    delivered full-time reactions.
+    """
+    clean_reason = str(reason or "software update").strip()[:160]
+    with connection() as conn:
+        conn.execute("DELETE FROM group_messages")
+        conn.execute("DELETE FROM events")
+        conn.execute("DELETE FROM handled_group_triggers")
+        conn.execute("DELETE FROM response_cooldowns")
+        conn.execute(
+            "INSERT INTO events(agent_id,level,event_type,message,created_at) VALUES(NULL,'info','upgrade',?,?)",
+            (f"Runtime group archive, diagnostics and response cooldowns renewed after {clean_reason}; settings, bot credentials, polling offsets, scheduled-run dates and match-result deduplication preserved.", utc_now()),
         )
 
 
@@ -625,6 +690,7 @@ class TelegramHub:
     def __init__(self) -> None:
         self.tasks: dict[str, asyncio.Task] = {}
         self.token_fingerprints: dict[str, str] = {}
+        self.agent_revisions: dict[str, str] = {}
         self._monitor_task: asyncio.Task | None = None
         self._club_results_task: asyncio.Task | None = None
         self._started = False
@@ -656,6 +722,7 @@ class TelegramHub:
             await asyncio.gather(*tasks, return_exceptions=True)
         self.tasks.clear()
         self.token_fingerprints.clear()
+        self.agent_revisions.clear()
         self.poll_errors.clear()
         self._duplicate_token_warnings.clear()
 
@@ -686,14 +753,15 @@ class TelegramHub:
             await asyncio.sleep(15 * 60)
 
     async def sync(self) -> None:
-        desired: dict[str, tuple[str, dict[str, Any]]] = {}
+        desired: dict[str, tuple[str, dict[str, Any], str]] = {}
         token_owners: dict[str, str] = {}
         duplicate_issues: set[tuple[str, str]] = set()
         for agent in db.list_agents():
             if not agent["enabled"] or not agent["token_enc"]:
                 continue
             try:
-                get_agent_class(agent["kind"])
+                agent_class = get_agent_class(agent["kind"])
+                plugin_revision = str(getattr(agent_class, "plugin_version", "0.0.0"))
             except ValueError:
                 db.add_event(agent["id"], "telegram", f"Agent plugin '{agent['kind']}' is unavailable; bot polling is paused.", "warning")
                 continue
@@ -715,28 +783,35 @@ class TelegramHub:
                     )
                 continue
             token_owners[fingerprint] = agent["id"]
-            desired[agent["id"]] = (token, agent)
+            desired[agent["id"]] = (token, agent, plugin_revision)
         self._duplicate_token_warnings = duplicate_issues
 
         for agent_id in list(self.tasks):
             current = desired.get(agent_id)
             current_fingerprint = hashlib.sha256(current[0].encode("utf-8")).hexdigest() if current else ""
-            if current and self.token_fingerprints.get(agent_id) == current_fingerprint:
+            current_revision = current[2] if current else ""
+            if (
+                current
+                and self.token_fingerprints.get(agent_id) == current_fingerprint
+                and self.agent_revisions.get(agent_id) == current_revision
+            ):
                 continue
             task = self.tasks.pop(agent_id)
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             self.token_fingerprints.pop(agent_id, None)
+            self.agent_revisions.pop(agent_id, None)
             self.poll_errors.pop(agent_id, None)
 
-        for agent_id, (token, agent) in desired.items():
+        for agent_id, (token, agent, plugin_revision) in desired.items():
             task = self.tasks.get(agent_id)
             if task and not task.done():
                 continue
             self.token_fingerprints[agent_id] = hashlib.sha256(token.encode("utf-8")).hexdigest()
+            self.agent_revisions[agent_id] = plugin_revision
             self.poll_errors.pop(agent_id, None)
             self.tasks[agent_id] = asyncio.create_task(
-                self._poll_agent(agent_id, token, agent["name"]),
+                self._poll_agent(agent_id, token, agent["name"], plugin_revision),
                 name=f"telegram-poll-{agent_id}",
             )
 
@@ -966,19 +1041,34 @@ class TelegramHub:
         await self.send_message(agent_id, chat_id, text, reply_to)
         return 0
 
-    async def _poll_agent(self, agent_id: str, token: str, agent_name: str) -> None:
+    async def _poll_agent(self, agent_id: str, token: str, agent_name: str, agent_version: str = "0.0.0") -> None:
         offset = (db.get_agent(agent_id) or {}).get("poll_offset", 0)
         db.add_event(agent_id, "telegram", f"Polling started for {agent_name}.")
         timeout = httpx.Timeout(connect=10, read=40, write=15, pool=10)
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
                 await self._check_group_access(client, token, agent_id)
-                try:
-                    await self._discard_pending_updates(client, token)
-                except Exception as exc:
-                    safe_error = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
-                    self.poll_errors[agent_id] = f"Could not prepare Telegram long polling: {safe_error}"[:400]
-                    db.add_event(agent_id, "telegram", f"Could not clear an existing webhook: {safe_error}", "warning")
+                # Do not consume Telegram updates until the app/plugin revision's
+                # one-time backlog reset has succeeded. Otherwise a stale command
+                # could be processed by the newly installed code.
+                while self._started:
+                    try:
+                        await self._prepare_polling(client, token, agent_id, agent_version)
+                        self.poll_errors.pop(agent_id, None)
+                        break
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        safe_error = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
+                        self.poll_errors[agent_id] = f"Could not prepare Telegram long polling: {safe_error}"[:400]
+                        db.add_event(
+                            agent_id, "telegram",
+                            f"Polling is paused until stale-update cleanup succeeds ({safe_error}); retrying.",
+                            "warning",
+                        )
+                        await asyncio.sleep(20)
+                if not self._started:
+                    return
                 await self._set_command_menu(client, token, agent_id)
                 while self._started:
                     try:
@@ -1014,13 +1104,25 @@ class TelegramHub:
             db.add_event(agent_id, "telegram", f"Polling stopped for {agent_name}.", "warning")
 
 
-    async def _discard_pending_updates(self, client: httpx.AsyncClient, token: str) -> None:
-        """Clear stale messages left while the bot was stopped before listening again."""
+    async def _prepare_polling(
+        self, client: httpx.AsyncClient, token: str, agent_id: str, agent_version: str = "0.0.0",
+    ) -> None:
+        """Discard queued updates once per app or individual plugin revision.
+
+        Normal restarts preserve pending messages. A new app or bot-plugin
+        revision drops old queued commands so the prior version cannot reply.
+        """
+        reset_key = f"telegram_backlog_reset_{agent_id}"
+        revision_marker = f"{APP_VERSION}:{agent_version}" if agent_version and agent_version != "0.0.0" else APP_VERSION
+        drop_pending = bool(APP_VERSION and db.get_setting(reset_key, "") != revision_marker)
         response = await client.post(
             f"https://api.telegram.org/bot{token}/deleteWebhook",
-            json={"drop_pending_updates": True},
+            json={"drop_pending_updates": drop_pending},
         )
         self._telegram_payload(response, token)
+        if drop_pending:
+            db.set_setting(reset_key, revision_marker)
+            db.add_event(agent_id, "telegram", f"Discarded queued Telegram updates once for app/plugin revision {revision_marker}; future restarts preserve pending messages.")
 
     @staticmethod
     def _command_menu(commands: list[dict[str, str]]) -> list[dict[str, str]]:
@@ -1329,7 +1431,8 @@ class TelegramHub:
         return value in {
             "hi", "hello", "hey", "hiya", "yo", "sup", "morning", "good morning",
             "good afternoon", "good evening", "whats up", "what s up", "salam",
-            "assalamu alaikum", "salaam",
+            "assalamu alaikum", "salaam", "hey everyone", "hello everyone", "hey team",
+            "hello team", "good morning guys", "morning everyone", "salam everyone",
         }
 
     @staticmethod
@@ -1398,7 +1501,14 @@ class TelegramHub:
                         command = "uv"
                     elif "forecast" in lowered or "next few days" in lowered:
                         command = "forecast"
-                score = max((len(str(term)) for term in cls.natural_language_triggers if str(term).casefold() in lowered), default=1)
+                score = max((len(str(term)) for term in cls.natural_language_triggers if self._contains_trigger(lowered, str(term))), default=1)
+                mentions_barca = any(self._contains_trigger(lowered, term) for term in ("barcelona", "barça", "barca"))
+                mentions_madrid = any(self._contains_trigger(lowered, term) for term in ("real madrid", "madrid", "madridista"))
+                if mentions_barca != mentions_madrid:
+                    if item["kind"] == "barca_fan":
+                        score += 100 if mentions_barca else -100
+                    elif item["kind"] == "madrid_fan":
+                        score += 100 if mentions_madrid else -100
                 matches.append((score, item, command, argument))
 
         if not matches:
@@ -1445,7 +1555,7 @@ class TelegramHub:
         # This deployment is a single-human, bot-only group. Bootstrap the first
         # human speaker as King and bind this group, avoiding an unconfigured
         # identity that silently ignores the first "hey".
-        if is_group and sender.get("is_bot") is not True and (not owner_id or not configured_group):
+        if is_group and text and sender.get("is_bot") is not True and (not owner_id or not configured_group):
             previous_owner, previous_group = db.claim_first_human_owner(chat_id, sender)
             owner_id = previous_owner
             configured_group = previous_group
@@ -1464,29 +1574,52 @@ class TelegramHub:
                 telegram_date=message.get("date"),
             )
 
-        # Service messages contain new_chat_members but often have no text.
+        # Service messages can be delivered to every bot poller. Welcome real
+        # people once, ignore bot joins, then stop: never route empty service
+        # updates as if the group owner had sent a chat message.
         joined = message.get("new_chat_members") or []
-        if agent.get("kind") == "community" and chat_type in {"group", "supergroup"} and joined:
+        if (
+            agent.get("kind") == "community"
+            and chat_type in {"group", "supergroup"}
+            and joined
+            and claim_group_trigger(chat_id, int(message_id) if message_id is not None else None, "community-member-welcome")
+        ):
             try:
                 president = create_agent("community", agent["config"])
-                president.sender = message.get("from") or {}
                 welcome = president.welcome_members(joined)
                 if welcome:
-                    await self.send_message(agent_id, chat_id, welcome)
+                    await self.send_message(agent_id, chat_id, welcome, allow_peer_reaction=False)
                     db.add_event(agent_id, "community", f"Welcomed {len(welcome.splitlines())} new human group member(s).")
             except Exception as exc:
                 db.add_event(agent_id, "community", f"Could not welcome new members ({type(exc).__name__}).", "warning")
-        if sender.get("is_bot"):
+        if sender.get("is_bot") or not text:
             return
 
-        me = agent.get("telegram_username") or ""
+        me = str(agent.get("telegram_username") or "").lstrip("@").casefold()
+        parsed_target = self._command_target(text)
+        if parsed_target and parsed_target[1] and parsed_target[1] != me:
+            # A command explicitly addressed to another bot belongs only to it.
+            return
         command, argument, addressed = self._parse_message(text, me, agent["kind"])
         king_speaking = bool(
             is_group and configured_group and str(chat_id).strip() == configured_group
             and owner_id and sender_id and secrets.compare_digest(owner_id, sender_id)
         )
-        # /debate is coordinated centrally so Telegram's independent pollers
-        # cannot start multiple debates, and only the configured King can start it.
+
+        if is_group and text.startswith("/") and parsed_target and parsed_target[1] is None:
+            if self._unaddressed_command_owner(command) != agent_id:
+                return
+
+        # Only plain human text can trigger a greeting or natural-language route.
+        # Slash commands and Telegram service events never enter this path.
+        is_plain_chat = bool(text and not text.lstrip().startswith("/"))
+        if king_speaking and is_plain_chat:
+            self.group_access[agent_id] = "observed"
+            await self.route_owner_message(chat_id, int(message_id) if message_id else None, text, sender)
+            return
+
+        # /debate is centrally coordinated, but only one fan poller owns a bare
+        # command; an explicitly addressed command is handled by its target bot.
         if command == "debate":
             if king_speaking:
                 await self.start_manual_debate(
@@ -1504,20 +1637,7 @@ class TelegramHub:
                     db.add_event(agent_id, "club-rivalry", f"Could not send /debate access guidance ({type(exc).__name__}).", "warning")
             return
 
-        if king_speaking:
-            self.group_access[agent_id] = "observed"
-            if not addressed or not command:
-                # Greetings and natural-language requests are coordinated once.
-                # Ordinary messages never fan out to every configured bot.
-                await self.route_owner_message(chat_id, int(message_id) if message_id else None, text, sender)
-            if not addressed or not command:
-                return
-
-        if not text:
-            return
-        if is_group and not addressed:
-            return
-        if not command:
+        if is_group and not addressed and not text.startswith("/"):
             return
 
         # An addressed /id command is an explicit confirmation of the intended
@@ -1546,6 +1666,61 @@ class TelegramHub:
                 db.add_event(agent_id, "telegram", f"Replied to {command} in {chat_type}.")
             except Exception as exc:
                 db.add_event(agent_id, "telegram", f"Could not send reply: {exc}", "error")
+
+    @staticmethod
+    def _command_target(text: str) -> tuple[str, str | None] | None:
+        """Return (command, target username) for a Telegram slash command."""
+        value = str(text or "").strip()
+        if not value.startswith("/"):
+            return None
+        first = value.split(None, 1)[0][1:]
+        if not first:
+            return None
+        command, separator, target = first.partition("@")
+        return command.casefold(), target.casefold() if separator and target else None
+
+    def _unaddressed_command_owner(self, command: str) -> str | None:
+        """Choose exactly one configured agent for a bare group command."""
+        available = [
+            item for item in db.list_agents()
+            if item.get("enabled") and item.get("token_enc")
+        ]
+        if not available:
+            return None
+        by_kind = {item.get("kind"): item for item in available}
+        if command in {"start", "help", "id", "chatid", "whoami", "myid", "king", "hail"}:
+            return (by_kind.get("community") or sorted(available, key=lambda row: row.get("id", ""))[0])["id"]
+        if command == "debate":
+            # A bare /debate is coordinated by one poller only. Prefer the
+            # President because it owns community commands; fall back to a fan
+            # when no President bot is configured. Explicit @username commands
+            # are routed separately to the addressed bot.
+            chosen = by_kind.get("community") or by_kind.get("barca_fan") or by_kind.get("madrid_fan")
+            return chosen.get("id") if chosen else None
+        matches: list[tuple[int, str]] = []
+        for item in available:
+            try:
+                cls = get_agent_class(item["kind"])
+            except ValueError:
+                continue
+            names = {str(entry.get("command", "")).casefold() for entry in cls.telegram_commands}
+            if command in names:
+                matches.append((int(getattr(cls, "sort_order", 100)), str(item["id"])))
+        if matches:
+            matches.sort()
+            return matches[0][1]
+        # One calm fallback for unknown commands; never let all pollers answer.
+        president = by_kind.get("community")
+        return president.get("id") if president else None
+
+    @staticmethod
+    def _contains_trigger(text: str, trigger: str) -> bool:
+        """Match whole words/phrases so short triggers do not fire inside other words."""
+        normalized_text = " ".join(re.findall(r"[\w]+", str(text or "").casefold(), flags=re.UNICODE))
+        normalized_trigger = " ".join(re.findall(r"[\w]+", str(trigger or "").casefold(), flags=re.UNICODE))
+        if not normalized_text or not normalized_trigger:
+            return False
+        return f" {normalized_trigger} " in f" {normalized_text} "
 
     @staticmethod
     def _parse_message(text: str, username: str, agent_kind: str | None = None) -> tuple[str, str, bool]:
@@ -1577,7 +1752,7 @@ class TelegramHub:
             except ValueError:
                 return "", "", addressed
             lowered = value.casefold()
-            if any(word in lowered for word in agent_class.natural_language_triggers):
+            if any(TelegramHub._contains_trigger(lowered, word) for word in agent_class.natural_language_triggers):
                 return agent_class.natural_language_command, value, addressed
         return "", "", addressed
 
@@ -1958,6 +2133,10 @@ class TokenUpdate(BaseModel):
     token: str = Field(min_length=20, max_length=256)
 
 
+class CapabilityTestRequest(BaseModel):
+    send_test_message: bool = False
+
+
 class SettingsUpdate(BaseModel):
     telegram_group_id: str = Field(default="", max_length=80)
     timezone: str = Field(default="Africa/Casablanca", min_length=3, max_length=64)
@@ -2237,16 +2416,18 @@ async def stop_agent_route(agent_id: str, _: str = Depends(require_admin)):
 
 
 @app.post("/api/agents/{agent_id}/capability-test")
-async def test_agent_capabilities(agent_id: str, _: str = Depends(require_admin)):
-    """Exercise the real agent feature and deliver it in its appropriate Telegram format."""
+async def test_agent_capabilities(
+    agent_id: str, payload: CapabilityTestRequest = CapabilityTestRequest(), _: str = Depends(require_admin),
+):
+    """Run real feature/auth checks quietly; send one short Telegram ping only on explicit request."""
     agent = db.get_agent(agent_id)
     if not agent:
         raise HTTPException(404, "Agent not found")
     if not agent.get("token_enc"):
         raise HTTPException(409, "Connect this agent's Telegram bot token before running a capability test.")
     group_id = resolve_group_chat_id(agent["config"])
-    if not group_id:
-        raise HTTPException(409, "Set the Telegram group chat ID in Settings before running a capability test.")
+    if payload.send_test_message and not group_id:
+        raise HTTPException(409, "Set the Telegram group chat ID before sending a test message.")
 
     stage = "Telegram bot authentication"
     try:
@@ -2256,16 +2437,17 @@ async def test_agent_capabilities(agent_id: str, _: str = Depends(require_admin)
 
         stage = "core feature"
         specialist = create_agent(agent["kind"], agent["config"])
-        report = await specialist.report()
-        report = str(report or "").strip()
+        report = str(await specialist.report() or "").strip()
         if not report:
             raise AgentError("The agent returned an empty result.")
 
         feature_labels = {
-            "weather": "Live weather conditions, rain probability, wind and two-day forecast (Open-Meteo)",
-            "football": "Open-Matchday fixtures rendered as one match card with club crests beside the team names",
-            "community": "Specialist directory and bot connection overview",
-            "solar": "Today’s PV generation estimate from panel-tilted solar irradiance plus configured Home Assistant inverter/battery sensor readings",
+            "weather": "Open-Meteo current conditions, rain probability, wind and short forecast",
+            "football": "Football fixtures/results data and match-card generation",
+            "community": "Specialist directory, owner identity and group coordination",
+            "solar": "Solar estimate plus configured Home Assistant inverter/battery sensor readings",
+            "barca_fan": "Result-aware Barcelona fan personality and debate replies",
+            "madrid_fan": "Result-aware Real Madrid fan personality and debate replies",
         }
         feature = feature_labels.get(agent["kind"], "Agent report generation")
 
@@ -2279,37 +2461,38 @@ async def test_agent_capabilities(agent_id: str, _: str = Depends(require_admin)
             polling_detail = "Telegram command listener is running."
         else:
             polling_status = "warning"
-            polling_detail = "The report can be generated and sent, but command listening is not running. Press Start bot to receive Telegram commands."
+            polling_detail = "Feature works, but the Telegram listener is not running. Press Start bot to receive commands."
 
-        report_limit = 3000
-        preview = report if len(report) <= report_limit else report[:report_limit].rstrip() + "\n… report shortened for Telegram."
-        message = (
-            f"🧪 CAPABILITY TEST · {agent['name']}\n"
-            f"✅ Telegram identity: @{username}\n"
-            f"✅ Core feature: {feature}\n"
-            f"{'✅' if polling_status == 'pass' else '⚠️'} Command listener: "
-            f"{'running' if polling_status == 'pass' else 'not confirmed'}\n\n"
-            f"LIVE FEATURE OUTPUT\n{preview}"
-        )
+        checks = [
+            {"name": "Telegram bot authentication", "status": "pass", "detail": f"Telegram verified @{username} with getMe."},
+            {"name": "Core feature", "status": "pass", "detail": feature},
+            {"name": "Command listener", "status": polling_status, "detail": polling_detail},
+        ]
+        posted = False
+        if payload.send_test_message:
+            stage = "Telegram group delivery"
+            await hub.send_message(
+                agent_id, group_id,
+                f"✅ {agent['name']} delivery test passed. This was requested from the XROB dashboard.",
+                allow_peer_reaction=False,
+            )
+            posted = True
+            checks.append({"name": "Telegram group delivery", "status": "pass", "detail": f"One short test message was sent to chat {group_id}."})
+        else:
+            checks.append({
+                "name": "Telegram group delivery", "status": "warning",
+                "detail": "Not sent to avoid group spam. Use the separate Send test message action to verify delivery.",
+            })
 
-        stage = "Telegram group delivery"
-        delivered_card = await hub.send_agent_report(agent_id, group_id, message, specialist)
     except Exception as exc:
         safe_error = str(exc) if isinstance(exc, (RuntimeError, ValueError, AgentError)) else type(exc).__name__
         db.add_event(agent_id, "agent", f"Capability test failed during {stage}: {safe_error}", "error")
         raise HTTPException(502, f"Capability test failed during {stage}: {safe_error}") from None
 
-    checks = [
-        {"name": "Telegram bot authentication", "status": "pass", "detail": f"Telegram verified @{username} with getMe."},
-        {"name": "Core feature", "status": "pass", "detail": feature},
-        {"name": "Telegram group delivery", "status": "pass", "detail": f"A capability report was sent to chat {group_id}" + (" as one combined Football Pro match card." if delivered_card else ".")},
-        {"name": "Command listener", "status": polling_status, "detail": polling_detail},
-    ]
-    event_level = "warning" if polling_status != "pass" else "info"
+    event_level = "warning" if polling_status != "pass" or not posted else "info"
     db.add_event(
-        agent_id,
-        "agent",
-        f"Capability test completed: Telegram authentication, {agent['kind']} feature and group delivery passed; command listener {polling_status}.",
+        agent_id, "agent",
+        f"Quiet capability check completed: Telegram authentication and {agent['kind']} feature passed; command listener {polling_status}; test message {'sent' if posted else 'not sent'}.",
         event_level,
     )
     return {
@@ -2320,7 +2503,7 @@ async def test_agent_capabilities(agent_id: str, _: str = Depends(require_admin)
         "chat_id": group_id,
         "checks": checks,
         "report": report,
-        "posted": True,
+        "posted": posted,
     }
 
 
@@ -2621,11 +2804,16 @@ class AgentUpdateManager:
                 remote_version = remote["plugin_version"]
                 newer = version_tuple(remote_version) > version_tuple(local_version)
                 older = version_tuple(remote_version) < version_tuple(local_version)
-                available = changed and not older
-                status = "update_available" if available else "remote_older" if older else "up_to_date"
+                available = changed and newer
+                status = (
+                    "update_available" if available else
+                    "remote_older" if older else
+                    "version_not_increased" if changed else
+                    "up_to_date"
+                )
                 note = (
-                    "Bot code has changed in GitHub." if available and newer else
-                    "GitHub code differs but its version was not increased." if available else
+                    "Bot code and plugin version have changed in GitHub." if available else
+                    "GitHub code differs, but plugin_version was not increased. Updating is blocked until the version is bumped." if status == "version_not_increased" else
                     "GitHub version is older; automatic downgrade is blocked." if older else
                     "This bot is up to date."
                 )
@@ -2756,8 +2944,12 @@ class AgentUpdateManager:
         reload_plugin: Callable[[str], tuple[str, str]],
     ) -> dict[str, Any]:
         remote = await self.download_bot(kind)
-        if version_tuple(remote["plugin_version"]) < version_tuple(installed_version):
+        remote_version = version_tuple(remote["plugin_version"])
+        local_version = version_tuple(installed_version)
+        if remote_version < local_version:
             raise AgentUpdateError("The GitHub bot version is older than the installed version. Downgrade blocked.")
+        if remote_version == local_version:
+            raise AgentUpdateError("GitHub bot code changed without a plugin_version increase. Update blocked so poller revisions and stale-message cleanup remain reliable; increase plugin_version and try again.")
         target_file = Path(target_file).resolve()
         agents_dir = (self.app_dir / "agents").resolve()
         if target_file.parent != agents_dir or target_file.suffix != ".py" or not target_file.is_file():
@@ -2997,6 +3189,10 @@ async def update_agent_plugin(agent_id: str, _: str = Depends(require_admin)):
                     await hub._set_command_menu(client, token, agent_id)
             except Exception as exc:
                 db.add_event(agent_id, "updates", f"Bot updated, but its Telegram command menu could not be refreshed ({type(exc).__name__}).", "warning")
+        if result.get("installed_version") != result.get("previous_version"):
+            db.renew_runtime_history(
+                f"{kind} bot plugin update {result['previous_version']} → {result['installed_version']}"
+            )
         db.add_event(agent_id, "updates", f"Updated {kind} bot from {result['previous_version']} to {result['installed_version']} without rebuilding the app.")
         return result
 
