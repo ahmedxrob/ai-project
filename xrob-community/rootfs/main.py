@@ -40,7 +40,7 @@ from urllib.parse import quote, urlsplit
 sys.modules.setdefault("main", sys.modules[__name__])
 
 # --- Configuration and secret storage ---
-APP_VERSION = os.getenv("APP_VERSION", "1.7.0").strip() or "1.7.0"
+APP_VERSION = os.getenv("APP_VERSION", "1.7.1").strip() or "1.7.1"
 @dataclass(frozen=True)
 class Settings:
     admin_username: str = os.getenv("ADMIN_USERNAME", "admin")
@@ -216,6 +216,51 @@ def connection():
         conn.close()
 
 
+def purge_retired_agent_profiles(conn: sqlite3.Connection | None = None) -> int:
+    """Remove retired agent rows and their private runtime state idempotently.
+
+    If no connection is supplied, this function owns its transaction. General
+    conversation and diagnostic history is deliberately retained; foreign keys
+    set historical events/group-message agent references to NULL on deletion.
+    """
+    owns_connection = conn is None
+    if owns_connection:
+        manager = connection()
+        conn = manager.__enter__()
+    assert conn is not None
+    try:
+        retired = tuple(sorted(RETIRED_AGENT_KINDS))
+        placeholders = ",".join("?" for _ in retired)
+        rows = conn.execute(
+            f"SELECT id FROM agents WHERE lower(trim(kind)) IN ({placeholders})", retired
+        ).fetchall()
+        retired_ids = [str(row[0]) for row in rows]
+
+        conn.execute(
+            f"DELETE FROM agent_events WHERE lower(trim(target_kind)) IN ({placeholders}) "
+            "OR event_type='prediction_results'", retired,
+        )
+        conn.execute(
+            f"DELETE FROM agent_reply_memory WHERE lower(trim(agent_kind)) IN ({placeholders})", retired
+        )
+        if retired_ids:
+            id_placeholders = ",".join("?" for _ in retired_ids)
+            conn.execute(f"DELETE FROM agent_runtime_state WHERE agent_id IN ({id_placeholders})", retired_ids)
+            conn.execute(f"DELETE FROM autonomous_publications WHERE agent_id IN ({id_placeholders})", retired_ids)
+            conn.execute(f"DELETE FROM response_cooldowns WHERE agent_id IN ({id_placeholders})", retired_ids)
+            conn.execute(f"DELETE FROM agents WHERE id IN ({id_placeholders})", retired_ids)
+        # Prediction-only rows are obsolete even if their old agent profile was
+        # manually deleted before this migration ran.
+        conn.execute("DROP TABLE IF EXISTS prediction_entries")
+        if owns_connection:
+            manager.__exit__(None, None, None)
+        return len(retired_ids)
+    except Exception as exc:
+        if owns_connection:
+            manager.__exit__(type(exc), exc, exc.__traceback__)
+        raise
+
+
 def init_db() -> None:
     with connection() as conn:
         conn.executescript(
@@ -354,35 +399,10 @@ def init_db() -> None:
                 (agent_id, name, kind, int(bool(getattr(available_agent_types().get(kind), "virtual", False))), json.dumps(config), utc_now(), utc_now()),
             )
 
-        # v1.7.0 retires four specialist roles and the score-prediction feature.
-        # Remove their profiles and queued work, but preserve the rest of the
-        # community database and historical message text (agent_id is SET NULL).
-        conn.execute(
-            "DELETE FROM agent_events WHERE target_kind IN (?,?,?,?) OR event_type='prediction_results'",
-            ("fact_checker", "football_historian", "match_intelligence", "prediction_league"),
-        )
-        conn.execute(
-            "DELETE FROM agent_runtime_state WHERE agent_id IN (SELECT id FROM agents WHERE kind IN (?,?,?,?))",
-            ("fact_checker", "football_historian", "match_intelligence", "prediction_league"),
-        )
-        conn.execute(
-            "DELETE FROM autonomous_publications WHERE agent_id IN (SELECT id FROM agents WHERE kind IN (?,?,?,?))",
-            ("fact_checker", "football_historian", "match_intelligence", "prediction_league"),
-        )
-        conn.execute(
-            "DELETE FROM agent_reply_memory WHERE agent_kind IN (?,?,?,?)",
-            ("fact_checker", "football_historian", "match_intelligence", "prediction_league"),
-        )
-        conn.execute(
-            "DELETE FROM agents WHERE kind IN (?,?,?,?)",
-            ("fact_checker", "football_historian", "match_intelligence", "prediction_league"),
-        )
-        conn.execute(
-            "DELETE FROM agent_runtime_state WHERE state_key='latest_prediction_result' "
-            "AND agent_id IN (SELECT id FROM agents WHERE kind='intelligence_keeper')"
-        )
-        # These rows belong exclusively to the removed Prediction League feature.
-        conn.execute("DROP TABLE IF EXISTS prediction_entries")
+        # v1.7.0+ retires four specialist roles and the score-prediction feature.
+        # Use case/whitespace normalization because old/custom installs may have
+        # stored kind values with inconsistent casing or padding.
+        purge_retired_agent_profiles(conn)
 
         # Give legacy default Community profiles the new President title once.
         # Deliberately preserve custom names and every existing bot credential.
@@ -538,14 +558,27 @@ def row_to_agent(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def list_agents() -> list[dict[str, Any]]:
+    # Retired profiles can survive a partial add-on replacement or an older
+    # database migration. Never let those rows enter active runtime code.
+    retired = tuple(sorted(RETIRED_AGENT_KINDS))
+    placeholders = ",".join("?" for _ in retired)
     with connection() as conn:
-        rows = conn.execute("SELECT * FROM agents ORDER BY CASE kind WHEN 'community' THEN 0 WHEN 'weather' THEN 1 WHEN 'football' THEN 2 ELSE 3 END, name").fetchall()
+        rows = conn.execute(
+            f"SELECT * FROM agents WHERE lower(trim(kind)) NOT IN ({placeholders}) "
+            "ORDER BY CASE kind WHEN 'community' THEN 0 WHEN 'weather' THEN 1 WHEN 'football' THEN 2 ELSE 3 END, name",
+            retired,
+        ).fetchall()
     return [row_to_agent(r) for r in rows]
 
 
 def get_agent(agent_id: str) -> dict[str, Any] | None:
+    retired = tuple(sorted(RETIRED_AGENT_KINDS))
+    placeholders = ",".join("?" for _ in retired)
     with connection() as conn:
-        row = conn.execute("SELECT * FROM agents WHERE id=?", (agent_id,)).fetchone()
+        row = conn.execute(
+            f"SELECT * FROM agents WHERE id=? AND lower(trim(kind)) NOT IN ({placeholders})",
+            (agent_id, *retired),
+        ).fetchone()
     return row_to_agent(row) if row else None
 
 
@@ -3596,6 +3629,35 @@ local_ai_brain = LocalAIBrain()
 
 # --- FastAPI application and dashboard API ---
 logging.basicConfig(level=getattr(logging, settings.log_level.upper(), logging.INFO))
+
+
+class TelegramCredentialLogFilter(logging.Filter):
+    """Redact Telegram bot tokens if an HTTP client/log record contains a URL."""
+    _url_pattern = re.compile(r"(?i)(https?://api\.telegram\.org/bot)[^/\s?'\"<>]+")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            rendered = record.getMessage()
+            safe = self._url_pattern.sub(r"\1[REDACTED]", rendered)
+            if safe != rendered:
+                record.msg = safe
+                record.args = ()
+        except Exception:
+            # Logging must never break the application, even for unusual args.
+            record.msg = "[redacted log record]"
+            record.args = ()
+        return True
+
+
+_credential_log_filter = TelegramCredentialLogFilter()
+# httpx logs full request URLs at INFO; Telegram embeds bot tokens in those
+# paths. Suppress request-level logging and redact URLs in any propagated logs.
+for _http_logger_name in ("httpx", "httpcore"):
+    _http_logger = logging.getLogger(_http_logger_name)
+    _http_logger.setLevel(max(_http_logger.level, logging.WARNING))
+    _http_logger.addFilter(_credential_log_filter)
+for _handler in logging.getLogger().handlers:
+    _handler.addFilter(_credential_log_filter)
 log = logging.getLogger("xrob-community")
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -3646,6 +3708,9 @@ async def lifespan(_: FastAPI):
     if settings.admin_password in {"change-this-password", "replace-with-a-long-unique-password", ""}:
         raise RuntimeError("Set a strong admin_password in the Home Assistant app Configuration before starting XROB Community.")
     db.init_db()
+    retired_count = db.purge_retired_agent_profiles()
+    if retired_count:
+        db.add_event(None, "migration", f"Removed {retired_count} retired specialist profile(s) before bot startup.")
     # v1.3 migration: retire the removed Fantasy Scout profile and seed the
     # requested club watchlist only where users have not already customized it.
     default_clubs = [
@@ -3717,7 +3782,31 @@ def require_admin(
 
 
 def _safe_agent(agent: dict[str, Any]) -> dict[str, Any]:
-    agent_class = get_agent_class(agent["kind"])
+    try:
+        agent_class = get_agent_class(str(agent.get("kind", "")))
+    except (ValueError, TypeError):
+        # A damaged/partially-upgraded database must not make dashboard APIs
+        # return 500. The profile is visible as inactive and can be cleaned up.
+        log.warning("Ignoring unsupported stored agent profile id=%s kind=%s", agent.get("id", ""), agent.get("kind", ""))
+        return {
+            "id": agent.get("id", ""),
+            "name": agent.get("name", "Unavailable agent"),
+            "kind": agent.get("kind", ""),
+            "plugin_version": "unsupported",
+            "enabled": False,
+            "virtual": False,
+            "configured": False,
+            "online": False,
+            "poll_error": "This agent type is not installed; restart the add-on to run database cleanup.",
+            "last_poll_success": "",
+            "group_access": "unsupported",
+            "transport_agent_name": "",
+            "telegram_username": None,
+            "config": {},
+            "last_scheduled_date": agent.get("last_scheduled_date"),
+            "last_seen_at": agent.get("last_seen_at"),
+            "unsupported": True,
+        }
     virtual = bool(getattr(agent_class, "virtual", False))
     transport = hub.resolve_transport_agent(agent) if virtual else agent
     task = hub.tasks.get(agent["id"])
