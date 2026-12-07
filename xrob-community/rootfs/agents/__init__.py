@@ -1,1 +1,0 @@
-"""XROB Community specialist plugins."""
