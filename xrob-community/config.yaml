@@ -1,6 +1,6 @@
 name: XROB Community
-description: "XROB Community control centre with group-wide King greetings, downloadable Telegram logs, Football Pro league match cards and a smarter Community President."
-version: 1.0.2
+description: "Cross-device XROB Community control centre with responsive full-width cards, independent Telegram specialists and safer dashboard refresh."
+version: "1.0.3"
 slug: xrob_community
 init: false
 startup: services
@@ -9,6 +9,7 @@ stage: stable
 homeassistant_api: true
 arch:
   - amd64
+  - aarch64
 ports:
   8088/tcp: 8088
 ports_description:
