@@ -157,6 +157,17 @@ def init_db() -> None:
                 UNIQUE(chat_id, message_id, direction)
             );
             CREATE INDEX IF NOT EXISTS idx_group_messages_date ON group_messages(telegram_date DESC, id DESC);
+            CREATE TABLE IF NOT EXISTS handled_group_triggers (
+                chat_id TEXT NOT NULL,
+                message_id INTEGER NOT NULL,
+                trigger_type TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY(chat_id, message_id, trigger_type)
+            );
+            CREATE TABLE IF NOT EXISTS club_match_reactions (
+                fixture_key TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL
+            );
             """
         )
         defaults = [
@@ -234,9 +245,11 @@ def init_db() -> None:
         )
         # Group conversation archiving is enabled by default for this requested
         # release, but remains visible and switchable from Settings.
-        conn.execute(
+        conn.executemany(
             "INSERT OR IGNORE INTO app_settings(key,value,updated_at) VALUES(?,?,?)",
-            ("record_group_messages", "1", utc_now()),
+            [
+                ("record_group_messages", "1", utc_now()),
+            ],
         )
         log_cutoff = (datetime.now(timezone.utc) - timedelta(days=180)).isoformat(timespec="seconds")
         conn.execute("DELETE FROM group_messages WHERE telegram_date < ?", (log_cutoff,))
@@ -424,6 +437,65 @@ def _group_message_rows():
                 yield dict(row)
 
 
+def claim_first_human_owner(chat_id: str | int, sender: dict[str, Any]) -> tuple[str, str]:
+    """In a private bot-only community, claim the first human speaker as owner once.
+
+    The group owner can still explicitly change this in dashboard Settings. This
+    bootstrap is safe for the requested single-human group and avoids a silent
+    no-greeting state on a fresh installation.
+    """
+    sender_id = str((sender or {}).get("id", "") or "").strip()
+    if not sender_id or (sender or {}).get("is_bot") is True:
+        return str(get_setting("owner_user_id", "") or "").strip(), str(get_setting("telegram_group_id", settings.telegram_group_id) or "").strip()
+    with connection() as conn:
+        row = conn.execute("SELECT value FROM app_settings WHERE key='owner_user_id'").fetchone()
+        owner_id = str(row["value"] if row else "").strip()
+        group_row = conn.execute("SELECT value FROM app_settings WHERE key='telegram_group_id'").fetchone()
+        group_id = str(group_row["value"] if group_row else settings.telegram_group_id).strip()
+        now = utc_now()
+        if not owner_id:
+            conn.execute("INSERT INTO app_settings(key,value,updated_at) VALUES('owner_user_id',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at", (sender_id, now))
+            owner_id = sender_id
+            full_name = " ".join(str((sender or {}).get(k) or "").strip() for k in ("first_name", "last_name")).strip()
+            if full_name:
+                conn.execute("INSERT INTO app_settings(key,value,updated_at) VALUES('owner_display_name',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at", (full_name[:48], now))
+        if not group_id:
+            group_id = str(chat_id).strip()
+            conn.execute("INSERT INTO app_settings(key,value,updated_at) VALUES('telegram_group_id',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at", (group_id, now))
+    return owner_id, group_id
+
+
+def claim_group_trigger(chat_id: str | int, message_id: int | None, trigger_type: str) -> bool:
+    """Atomically ensure all independent bot pollers handle an owner message once."""
+    if message_id is None:
+        return False
+    with connection() as conn:
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO handled_group_triggers(chat_id,message_id,trigger_type,created_at) VALUES(?,?,?,?)",
+            (str(chat_id), int(message_id), str(trigger_type), utc_now()),
+        )
+        return cur.rowcount > 0
+
+
+
+def claim_club_result(fixture_key: str) -> bool:
+    with connection() as conn:
+        cur = conn.execute("INSERT OR IGNORE INTO club_match_reactions(fixture_key,created_at) VALUES(?,?)", (fixture_key[:500], utc_now()))
+        return cur.rowcount > 0
+
+def recent_group_context(chat_id: str | int, limit: int = 12) -> list[dict[str, Any]]:
+    """Return recent retained messages so specialist plugins can share group context."""
+    target = str(chat_id).strip()
+    safe_limit = max(1, min(int(limit), 30))
+    with connection() as conn:
+        rows = conn.execute(
+            """SELECT direction,agent_id,sender_name,message_type,message_text,telegram_date
+               FROM group_messages WHERE chat_id=? ORDER BY id DESC LIMIT ?""",
+            (target, safe_limit),
+        ).fetchall()
+    return [dict(row) for row in reversed(rows)]
+
+
 def update_offset(agent_id: str, offset: int) -> None:
     update_agent(agent_id, poll_offset=offset)
 
@@ -446,6 +518,7 @@ class TelegramHub:
         self.tasks: dict[str, asyncio.Task] = {}
         self.token_fingerprints: dict[str, str] = {}
         self._monitor_task: asyncio.Task | None = None
+        self._club_results_task: asyncio.Task | None = None
         self._started = False
         self.poll_errors: dict[str, str] = {}
         self.last_poll_success: dict[str, str] = {}
@@ -457,13 +530,16 @@ class TelegramHub:
         self._started = True
         await self.sync()
         self._monitor_task = asyncio.create_task(self._monitor(), name="telegram-hub-monitor")
+        self._club_results_task = asyncio.create_task(self._club_results_loop(), name="club-results-monitor")
 
     async def stop(self) -> None:
         self._started = False
-        if self._monitor_task:
-            self._monitor_task.cancel()
-            await asyncio.gather(self._monitor_task, return_exceptions=True)
-            self._monitor_task = None
+        for background in (self._monitor_task, self._club_results_task):
+            if background:
+                background.cancel()
+                await asyncio.gather(background, return_exceptions=True)
+        self._monitor_task = None
+        self._club_results_task = None
         tasks = list(self.tasks.values())
         for task in tasks:
             task.cancel()
@@ -483,6 +559,21 @@ class TelegramHub:
             except Exception:
                 log.exception("Telegram bot monitor failed")
                 db.add_event(None, "telegram", "Bot monitor hit an internal error; it will retry.", "error")
+
+    async def _club_results_loop(self) -> None:
+        # Poll the verified results source independently of King messages so
+        # completed matches trigger reactions even when the group is quiet.
+        while self._started:
+            try:
+                group_id = str(db.get_setting("telegram_group_id", settings.telegram_group_id) or "").strip()
+                if group_id:
+                    await self.react_to_verified_club_results(group_id)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.exception("Automatic club-result monitor failed")
+                db.add_event(None, "club-rivalry", f"Result monitor will retry ({type(exc).__name__}).", "warning")
+            await asyncio.sleep(15 * 60)
 
     async def sync(self) -> None:
         desired: dict[str, tuple[str, dict[str, Any]]] = {}
@@ -595,6 +686,9 @@ class TelegramHub:
                     if member_status in {"administrator", "creator"}:
                         self.group_access[agent_id] = "admin"
                         return
+                    if member_status == "member" or (member_status == "restricted" and member.get("is_member") is True):
+                        self.group_access[agent_id] = "all_messages" if can_read_all else "send_only"
+                        return
                 except Exception:
                     # Telegram may limit getChatMember for non-admin bots.
                     # The getMe privacy capability still provides useful data.
@@ -603,11 +697,12 @@ class TelegramHub:
                 self.group_access[agent_id] = "all_messages"
                 return
             self.group_access[agent_id] = "privacy_mode"
-            db.add_event(
-                agent_id, "telegram",
-                "Telegram may hide ordinary group messages from this bot. Disable Group Privacy in @BotFather or make the bot a group admin, then remove and re-add it.",
-                "warning",
-            )
+            if agent_id == "community":
+                db.add_event(
+                    agent_id, "telegram",
+                    "Community President is not yet able to hear ordinary group messages. Make this bot a group admin or disable its Group Privacy, then remove and re-add it. Other bots can be send-only.",
+                    "warning",
+                )
         except Exception as exc:
             self.group_access[agent_id] = "unknown"
             db.add_event(agent_id, "telegram", f"Could not verify group-message access ({type(exc).__name__}).", "warning")
@@ -629,7 +724,10 @@ class TelegramHub:
             chunks.append(remaining)
         return chunks
 
-    async def send_message(self, agent_id: str, chat_id: str | int, text: str, reply_to: int | None = None) -> None:
+    async def send_message(
+        self, agent_id: str, chat_id: str | int, text: str, reply_to: int | None = None,
+        *, allow_peer_reaction: bool = True,
+    ) -> int | None:
         agent = db.get_agent(agent_id)
         if not agent or not agent["token_enc"]:
             raise RuntimeError("This agent has no Telegram bot token configured.")
@@ -637,6 +735,7 @@ class TelegramHub:
         chunks = self._split_telegram_text(text)
         if not chunks:
             raise RuntimeError("There is no message text to send.")
+        last_message_id: int | None = None
         try:
             async with httpx.AsyncClient(timeout=15) as client:
                 for index, chunk in enumerate(chunks):
@@ -645,6 +744,8 @@ class TelegramHub:
                         payload["reply_parameters"] = {"message_id": reply_to, "allow_sending_without_reply": True}
                     response = await client.post(f"https://api.telegram.org/bot{token}/sendMessage", json=payload)
                     telegram_result = self._telegram_payload(response, token).get("result") or {}
+                    if telegram_result.get("message_id") is not None:
+                        last_message_id = int(telegram_result["message_id"])
                     db.record_group_message(
                         chat_id=chat_id, message_id=telegram_result.get("message_id"), direction="outgoing",
                         agent_id=agent_id, sender_id=(telegram_result.get("from") or {}).get("id"),
@@ -655,6 +756,34 @@ class TelegramHub:
         except httpx.HTTPError as exc:
             # Never persist raw request URLs: they contain the bot token.
             raise RuntimeError(f"Telegram network request failed ({type(exc).__name__}).") from None
+        if allow_peer_reaction and last_message_id is not None and str(chat_id) == str(db.get_setting("telegram_group_id", settings.telegram_group_id) or ""):
+            await self.react_to_peer_message(agent_id, chat_id, last_message_id, text)
+        return last_message_id
+
+    async def react_to_peer_message(self, source_agent_id: str, chat_id: str | int, message_id: int, text: str) -> None:
+        """Let relevant agents react once to a peer post without recursive reply chains."""
+        source = db.get_agent(source_agent_id)
+        if not source:
+            return
+        source_kind = source.get("kind")
+        target_kind = {"barca_fan": "madrid_fan", "madrid_fan": "barca_fan"}.get(source_kind)
+        if not target_kind or "your majesty" in str(text).casefold():
+            return
+        if not any(term in str(text).casefold() for term in ("barça", "barca", "barcelona", "madrid", "clásico", "clasico", "match", "football", "trophy")):
+            return
+        target = next((x for x in db.list_agents() if x.get("kind") == target_kind and x.get("enabled") and x.get("token_enc")), None)
+        if not target or not claim_group_trigger(chat_id, message_id, f"peer-reaction-{target_kind}"):
+            return
+        try:
+            responder = create_agent(target_kind, target.get("config") or {})
+            responder.sender = {"is_bot": True, "id": source_agent_id, "first_name": source.get("name", "Rival fan")}
+            reaction_method = getattr(responder, "react_to_peer_message", None)
+            response = reaction_method(text, message_id) if callable(reaction_method) else ""
+            if response:
+                await self.send_message(target["id"], chat_id, response, message_id, allow_peer_reaction=False)
+                db.add_event(target["id"], "peer-chat", f"Reacted once to {source.get('name', source_agent_id)} without opening a reply loop.")
+        except Exception as exc:
+            db.add_event(target["id"], "peer-chat", f"Peer reaction failed ({type(exc).__name__}).", "warning")
 
     async def send_agent_report(
         self, agent_id: str, chat_id: str | int, text: str, specialist: BaseAgent | None = None,
@@ -788,6 +917,144 @@ class TelegramHub:
             safe_error = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
             db.add_event(agent_id, "telegram", f"Could not configure Telegram command menu: {safe_error}", "warning")
 
+    async def greet_all_agents(self, chat_id: str | int, message_id: int | None, sender: dict[str, Any]) -> None:
+        """Fan out one greeting from every configured agent, even if only one bot can read the message."""
+        if not claim_group_trigger(chat_id, message_id, "king-greeting"):
+            return
+        failures = []
+        for item in db.list_agents():
+            if not item.get("enabled") or not item.get("token_enc"):
+                continue
+            try:
+                greeter = create_agent(item["kind"], item["config"])
+                greeter.sender = dict(sender or {})
+                greeting = greeter.king_greeting()
+                if greeting:
+                    await self.send_message(item["id"], chat_id, greeting, int(message_id) if message_id else None)
+            except Exception as exc:
+                failures.append(item.get("name", item["id"]))
+                db.add_event(item["id"], "community", f"King greeting delivery failed ({type(exc).__name__}).", "warning")
+        db.add_event(None, "community", f"King greeting fan-out completed; {len(failures)} delivery failure(s).", "warning" if failures else "info")
+
+    async def react_to_verified_club_results(self, chat_id: str | int) -> None:
+        """Publish one automatic, playful reaction to verified completed Barça/Real results."""
+        try:
+            FootballAgent = get_agent_class("football")
+            football = next((x for x in db.list_agents() if x.get("kind") == "football" and x.get("enabled") and x.get("token_enc")), None)
+            if not football:
+                return
+            from datetime import date, timedelta
+            from zoneinfo import ZoneInfo
+            tz = str(football.get("config", {}).get("timezone") or db.get_setting("timezone", settings.timezone))
+            today = datetime.now(ZoneInfo(tz)).date()
+            worker = FootballAgent(football.get("config") or {})
+            matches = await worker._fixtures_for_range(today - timedelta(days=2), 3)
+        except Exception as exc:
+            db.add_event(None, "club-rivalry", f"Could not check verified club results ({type(exc).__name__}).", "warning")
+            return
+        barca_names = ("barcelona", "barça", "barca")
+        madrid_names = ("real madrid",)
+        for match in matches:
+            home = str(match.get("home") or "")
+            away = str(match.get("away") or "")
+            score = str(match.get("score") or "").strip()
+            home_is_barca = any(x in home.casefold() for x in barca_names)
+            away_is_barca = any(x in away.casefold() for x in barca_names)
+            home_is_madrid = any(x in home.casefold() for x in madrid_names)
+            away_is_madrid = any(x in away.casefold() for x in madrid_names)
+            if not score or not (home_is_barca or away_is_barca or home_is_madrid or away_is_madrid):
+                continue
+            try:
+                left, right = [int(x.strip()) for x in re.split(r"[-–:]", score, maxsplit=1)]
+            except (ValueError, TypeError):
+                continue
+            barca = next((x for x in db.list_agents() if x.get("kind") == "barca_fan" and x.get("enabled") and x.get("token_enc")), None)
+            madrid = next((x for x in db.list_agents() if x.get("kind") == "madrid_fan" and x.get("enabled") and x.get("token_enc")), None)
+            if not barca or not madrid:
+                continue
+            key = "|".join((str(match.get("date") or ""), home.casefold(), away.casefold(), score))
+            if not db.claim_club_result(key):
+                continue
+            if home_is_barca and away_is_madrid:
+                barca_goals, madrid_goals = left, right
+            elif home_is_madrid and away_is_barca:
+                barca_goals, madrid_goals = right, left
+            elif home_is_barca or away_is_barca:
+                barca_goals = left if home_is_barca else right
+                madrid_goals = -1
+            else:
+                madrid_goals = left if home_is_madrid else right
+                barca_goals = -1
+            barca_won = barca_goals >= 0 and barca_goals > (madrid_goals if madrid_goals >= 0 else (right if home_is_barca else left))
+            madrid_won = madrid_goals >= 0 and madrid_goals > (barca_goals if barca_goals >= 0 else (right if home_is_madrid else left))
+            if barca_won:
+                winner, loser = "barca_fan", "madrid_fan"
+                lines = ("🔵🔴 FULL-TIME! Barça got the result. Madrid, enjoy the view from behind us. Visca el Barça!", "⚪ Fair enough, they won this one. But one result doesn't change who we are. We'll be back — Hala Madrid.")
+            elif madrid_won:
+                winner, loser = "madrid_fan", "barca_fan"
+                lines = ("⚪ Another night, another reminder: Madrid know how to finish the job. Hala Madrid!", "🔵🔴 Take your victory lap. We know our standards, and we'll answer on the pitch next time.")
+            else:
+                winner, loser = "barca_fan", "madrid_fan"
+                lines = ("🔵🔴 A draw? We'll take the footballing argument — there was plenty of Barça quality out there.", "⚪ A point each, but Madrid fans know how to turn the next chapter. No victory parade for you today.")
+            await self.send_message(winner, chat_id, f"🏁 Verified full-time: {home} {score} {away}\n{lines[0]}", allow_peer_reaction=False)
+            await asyncio.sleep(1)
+            await self.send_message(loser, chat_id, lines[1], allow_peer_reaction=False)
+            db.add_event(None, "club-rivalry", f"Automatic fan reactions sent for {home} {score} {away}.")
+
+    async def route_owner_message(self, chat_id: str | int, message_id: int | None, text: str, sender: dict[str, Any]) -> None:
+        """Route an owner's natural-language request to matching specialists once."""
+        if not claim_group_trigger(chat_id, message_id, "owner-natural-route"):
+            return
+        matches: list[tuple[int, dict[str, Any], str, str]] = []
+        for item in db.list_agents():
+            if not item.get("enabled") or not item.get("token_enc") or item.get("kind") == "community":
+                continue
+            try:
+                cls = get_agent_class(item["kind"])
+            except ValueError:
+                continue
+            command, argument, _ = self._parse_message(text, item.get("telegram_username") or "", item["kind"])
+            if command:
+                lowered = text.casefold()
+                if item["kind"] == "weather":
+                    if "tomorrow" in lowered:
+                        command = "tomorrow"
+                    elif "rain" in lowered or "umbrella" in lowered:
+                        command = "rain"
+                    elif "uv" in lowered:
+                        command = "uv"
+                    elif "forecast" in lowered or "next few days" in lowered:
+                        command = "forecast"
+                # Prefer the most specific plugin trigger when phrases overlap.
+                score = max((len(str(term)) for term in cls.natural_language_triggers if str(term).casefold() in lowered), default=1)
+                matches.append((score, item, command, argument))
+        if not matches:
+            lowered = text.casefold().strip()
+            if any(word in lowered.split() for word in ("hi", "hello", "hey", "yo", "morning", "evening", "good")):
+                answer = f"👑 At your service, {db.get_setting('owner_display_name', 'Your Majesty')}. The whole council is listening. What shall we do?"
+                db.add_event("community", "recognition", "Recognized a general greeting using deterministic rules.")
+            elif any(term in lowered for term in ("thank", "thanks", "thx")):
+                answer = "👑 Always happy to help, Your Majesty. The council is standing by."
+                db.add_event("community", "recognition", "Recognized a thank-you message using deterministic rules.")
+            else:
+                answer = "👑 I’m listening, Your Majesty. I haven’t matched that to a specialist yet, so I’ve saved it in the recognition logs for review. Try mentioning weather, solar, battery, inverter, football or matches."
+                db.add_event("community", "unrecognized", f"Unrecognized King message: {text[:500]}", "warning")
+            try:
+                await self.send_message("community", chat_id, answer, message_id)
+            except Exception as exc:
+                db.add_event("community", "routing", f"President reply delivery failed ({type(exc).__name__}).", "warning")
+            return
+        matches.sort(key=lambda entry: entry[0], reverse=True)
+        # A single owner message can be handled by at most two specialists to
+        # keep the bot-only group helpful without creating a reply storm.
+        for _, item, command, argument in matches[:2]:
+            try:
+                response, specialist = await self._dispatch(item, command, argument, chat_id, sender)
+                if response:
+                    await self.send_agent_report(item["id"], chat_id, response, specialist, message_id)
+            except Exception as exc:
+                db.add_event(item["id"], "routing", f"Natural-language specialist reply failed ({type(exc).__name__}).", "warning")
+
     async def _handle_update(self, agent_id: str, token: str, update: dict[str, Any]) -> None:
         message = update.get("message")
         if not message or not isinstance(message, dict):
@@ -809,13 +1076,15 @@ class TelegramHub:
         configured_group = str(db.get_setting("telegram_group_id", settings.telegram_group_id) or "").strip()
         owner_id = str(db.get_setting("owner_user_id", "") or "").strip()
         sender_id = str(sender.get("id", "") or "").strip()
-        # If the owner is configured but the group ID is still blank, bind the
-        # first group in which the owner speaks. Later greetings remain scoped
-        # to that one community group.
-        if is_group and not configured_group and owner_id and sender_id and secrets.compare_digest(owner_id, sender_id):
-            configured_group = str(chat_id).strip()
-            db.set_setting("telegram_group_id", configured_group)
-            db.add_event(agent_id, "settings", "Automatically linked the community group when the King spoke.")
+        # This deployment is a single-human, bot-only group. Bootstrap the first
+        # human speaker as King and bind this group, avoiding an unconfigured
+        # identity that silently ignores the first "hey".
+        if is_group and sender.get("is_bot") is not True and (not owner_id or not configured_group):
+            previous_owner, previous_group = db.claim_first_human_owner(chat_id, sender)
+            owner_id = previous_owner
+            configured_group = previous_group
+            if owner_id == sender_id:
+                db.add_event(None, "settings", "The first human group member was recognized as King and the community group was linked.")
 
         if is_group and sender.get("is_bot") is not True:
             media_keys = ("photo", "video", "voice", "video_note", "document", "sticker", "animation", "audio", "location", "contact", "poll", "venue")
@@ -852,21 +1121,17 @@ class TelegramHub:
         )
         if king_speaking:
             self.group_access[agent_id] = "observed"
-
-        # When Telegram forwards a King's ordinary group message to each bot,
-        # each specialist greets him once in its own voice. Addressed commands
-        # are still executed by their target bot and include the greeting once.
-        if king_speaking:
+            # One poller is enough: it fans greetings out through every enabled
+            # bot token. This fixes the previous dependency on every bot seeing
+            # the same message under Telegram Group Privacy settings.
+            await self.greet_all_agents(chat_id, int(message_id) if message_id else None, sender)
+            lowered_text = text.casefold()
+            mentions_both_rivals = any(term in lowered_text for term in ("barca", "barça", "barcelona")) and any(term in lowered_text for term in ("real madrid", "madrid"))
+            await self.react_to_verified_club_results(chat_id)
             if not addressed or not command:
-                try:
-                    greeter = create_agent(agent["kind"], agent["config"])
-                    greeter.sender = dict(sender)
-                    greeting = greeter.king_greeting()
-                    if greeting:
-                        await self.send_message(agent_id, chat_id, greeting, int(message_id) if message_id else None)
-                        db.add_event(agent_id, "community", "Recognized and greeted the King in the configured group.")
-                except Exception as exc:
-                    db.add_event(agent_id, "community", f"King greeting failed ({type(exc).__name__}).", "warning")
+                # One coordinator routes each message; every configured bot has already greeted the King.
+                await self.route_owner_message(chat_id, int(message_id) if message_id else None, text, sender)
+            if not addressed or not command:
                 return
 
         if not text:
@@ -943,11 +1208,8 @@ class TelegramHub:
     ) -> tuple[str, BaseAgent]:
         specialist = create_agent(agent["kind"], agent["config"])
         specialist.sender = dict(sender or {})
+        specialist.sender["group_context"] = db.recent_group_context(chat_id, 12)
         response = await specialist.handle_command(command, argument, chat_id)
-        if specialist.is_king():
-            greeting = specialist.king_greeting()
-            if greeting:
-                response = f"{greeting}\n\n{response}"
         return response, specialist
 
 
@@ -1119,6 +1381,10 @@ class BaseAgent:
         if not self.is_king():
             return ""
         return f"👑 At your service, {self.king_name()}. {self.display_name} is ready, Your Majesty."
+
+    def conversation_context(self, chat_id: str | int, limit: int = 12) -> list[dict[str, Any]]:
+        """Recent shared group transcript for plugins that need conversational context."""
+        return db.recent_group_context(chat_id, limit)
 
     @classmethod
     def default_config(cls, timezone: str) -> dict[str, Any]:
