@@ -1,6 +1,6 @@
 name: XROB Community
-description: "XROB Community with coordinated Telegram specialists, a manual Barça vs Real fan debate, and retryable result-based club rivalry."
-version: "1.0.7"
+description: "Local-first Telegram specialists with anti-spam routing and result-aware Barça vs Real fan debates."
+version: "1.0.8"
 slug: xrob_community
 init: false
 startup: services
