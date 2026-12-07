@@ -31,7 +31,7 @@ WEATHER_CODES = {
 class Agent(BaseAgent):
     sort_order = 10
     kind = "weather"
-    plugin_version = "1.4.0"
+    plugin_version = "1.6.0"
     display_name = "Weather Pro"
     description = "Friendly local weather updates, simple rain advice and easy-to-read forecasts."
     icon = "🌦️"
@@ -53,7 +53,9 @@ class Agent(BaseAgent):
     def king_greeting(self) -> str:
         if not self.is_king():
             return ""
-        return f"👑 Your Majesty, {self.king_name()}. Weather Pro is keeping an eye on the weather for you."
+        city = str(self.config.get("city") or "your area").strip()
+        return f"👑 At your service, Your Majesty. Want a quick weather check for {city}, or a look at the next few days?"
+
 
     settings_fields = [
         {"key": "city", "label": "City", "type": "text", "default": "Oujda"},
@@ -70,7 +72,7 @@ class Agent(BaseAgent):
 
     async def handle_command(self, command: str, argument: str, chat_id: int | str) -> str:
         if command in {"start", "help"}:
-            return "🌦️ Hey! Want the weather now, a few days ahead, or just the rain chance? Try /weather, /forecast, /rain or /uv."
+            return "🌦️ Weather Pro here. Want to know how it feels outside, whether rain is coming, or how the next few days look? Try /weather, /forecast, /rain or /uv."
         if command in {"weather", "report", "status"}:
             return await self.report(mode="today")
         if command == "forecast":
