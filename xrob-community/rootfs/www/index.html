@@ -1,0 +1,773 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#111827">
+  <title>XROB Community · Control Centre</title>
+  <link rel="icon" type="image/png" href="logo.png">
+  <style>
+:root{color-scheme:dark;--bg:#0b1020;--sidebar:#0f1729;--panel:#121c31;--panel2:#15223a;--line:rgba(159,180,219,.12);--text:#edf3ff;--muted:#91a2c0;--faint:#687b9b;--purple:#9474ff;--purple2:#7655e8;--green:#43d6a2;--blue:#61b9ff;--amber:#ffbf69;--red:#ff7f91;--shadow:0 22px 60px rgba(0,0,0,.24);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Ubuntu,Cantarell,"Noto Sans",Arial,sans-serif}*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 80% -20%,rgba(108,83,215,.16),transparent 32%),var(--bg);color:var(--text);font-size:14px;line-height:1.5}button,input,select,textarea{font:inherit}button{cursor:pointer}.app-shell{min-height:100vh}.sidebar{position:fixed;inset:0 auto 0 0;width:244px;background:rgba(12,19,35,.96);border-right:1px solid var(--line);padding:25px 16px 17px;display:flex;flex-direction:column;z-index:20}.brand{display:flex;align-items:center;gap:12px;padding:0 10px 34px;color:inherit;text-decoration:none}.brand-mark{display:block;width:46px;height:46px;object-fit:cover;border-radius:13px;box-shadow:0 7px 25px rgba(45,151,255,.2);flex:none}.brand-copy{display:flex;flex-direction:column;line-height:1.05}.brand-copy strong{font:700 18px system-ui;letter-spacing:.05em}.brand-copy small{font-size:9px;letter-spacing:.28em;color:#9b8bdf;margin-top:5px}.workspace-label,.eyebrow{font-size:10px;font-weight:700;letter-spacing:.16em;color:#8192b3}.workspace-label{padding:0 12px 12px}.nav-list{display:grid;gap:6px}.nav-item{width:100%;border:0;background:transparent;color:#9caccc;padding:11px 12px;display:flex;align-items:center;gap:12px;text-align:left;border-radius:10px;font-weight:600;transition:.16s}.nav-item:hover{background:rgba(143,122,225,.09);color:#e7e1ff}.nav-item.active{background:linear-gradient(90deg,rgba(139,112,245,.2),rgba(139,112,245,.07));color:#ded5ff;box-shadow:inset 2px 0 #9d82ff}.nav-icon{width:19px;font-size:18px;text-align:center;color:#99a8c7}.nav-item.active .nav-icon{color:#b4a1ff}.nav-count{margin-left:auto;border-radius:8px;background:#25234a;color:#b9a9ff;padding:2px 7px;font-size:10px}.sidebar-bottom{margin-top:auto;display:grid;gap:9px}.group-mini{border:1px solid var(--line);background:rgba(255,255,255,.025);padding:11px 9px;border-radius:12px;display:flex;gap:9px;align-items:center}.group-mini-icon{width:31px;height:31px;display:grid;place-items:center;border-radius:10px;color:#81c7ff;background:rgba(79,167,241,.12)}.group-mini div:nth-child(2){display:grid;min-width:0}.group-mini strong{font-size:11px}.group-mini small{font-size:10px;color:var(--muted)}.group-mini .status-dot{margin-left:auto}.status-dot{width:7px;height:7px;border-radius:50%;display:inline-block;flex:none}.status-dot.online{background:var(--green);box-shadow:0 0 0 4px rgba(67,214,162,.1)}.status-dot.idle{background:#6a7894}.status-dot.warning{background:var(--amber)}.sidebar-footer{font-size:10px;color:#647795;padding:10px 8px 0;display:flex;align-items:center;gap:6px}.version-dot{height:6px;width:6px;background:var(--purple);border-radius:50%}.version-number{margin-left:auto;color:#8394b3}.main-content{margin-left:244px;min-height:100vh;padding:0 34px 24px;max-width:1800px}.topbar{height:74px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);margin-bottom:33px}.breadcrumbs{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:12px}.breadcrumbs b{color:#566681;font-weight:400}.breadcrumbs strong{color:#e6edff;font-weight:600}.topbar-right{display:flex;align-items:center;gap:18px}.server-status{display:flex;align-items:center;gap:9px;color:#99abc8;font-size:11px}.server-status .status-dot{width:6px;height:6px}.icon-button,.mobile-menu{border:1px solid var(--line);background:#17223a;color:#c8d5ed;border-radius:10px;width:34px;height:34px;font-size:18px}.profile-avatar{display:grid;place-items:center;height:32px;width:32px;border-radius:50%;background:linear-gradient(145deg,#876afa,#4d56b8);font-weight:700;color:white;font-size:12px}.mobile-menu{display:none}.view{display:none;animation:fadeIn .25s ease}.view.active{display:block}@keyframes fadeIn{from{opacity:.4;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}.page-heading{display:flex;align-items:flex-end;justify-content:space-between;gap:18px;margin-bottom:27px}.page-heading h1{font:600 clamp(26px,3vw,36px) system-ui;letter-spacing:-.04em;margin:8px 0 6px}.page-heading p{color:var(--muted);margin:0;font-size:13px}.heading-accent{color:#a891ff}.primary-button,.secondary-button{border:0;border-radius:10px;padding:10px 15px;font-weight:700;font-size:12px;display:inline-flex;align-items:center;gap:8px;justify-content:center;transition:.16s}.primary-button{background:linear-gradient(135deg,#9c82ff,#7659eb);color:white;box-shadow:0 6px 22px rgba(119,85,232,.23)}.primary-button:hover{filter:brightness(1.1);transform:translateY(-1px)}.secondary-button{border:1px solid var(--line);background:#17233b;color:#ccd8ed}.secondary-button:hover{border-color:rgba(162,141,255,.4);color:white}.text-button,.panel-link{background:transparent;border:0;color:#b5a4ff;font-size:11px;font-weight:700}.text-button span,.panel-link span{padding-left:7px}.stat-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:34px}.stat-card,.panel,.agent-card,.integration-card{background:linear-gradient(145deg,rgba(21,32,55,.98),rgba(16,26,46,.98));border:1px solid var(--line);border-radius:15px;box-shadow:var(--shadow)}.stat-card{padding:17px 18px;min-height:121px}.stat-label{font-size:11px;color:#a9b8d2;font-weight:600;display:flex;justify-content:space-between;align-items:center}.stat-symbol{height:27px;width:27px;display:grid;place-items:center;border-radius:9px;font-size:15px}.stat-symbol.purple{color:#b5a0ff;background:rgba(145,111,255,.13)}.stat-symbol.green{color:var(--green);background:rgba(67,214,162,.12)}.stat-symbol.blue{color:var(--blue);background:rgba(97,185,255,.12)}.stat-symbol.amber{color:var(--amber);background:rgba(255,191,105,.12)}.stat-value{font:600 30px system-ui;letter-spacing:-.04em;margin:8px 0 0}.stat-word{font-size:18px;letter-spacing:-.02em;margin-top:14px}.stat-foot{font-size:10px;color:#7184a4;margin-top:1px}.section-heading,.panel-heading,.table-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}.section-heading{margin-bottom:15px}.section-heading h2{font:600 19px system-ui;margin:4px 0 0}.agent-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}.agent-card{position:relative;padding:17px;min-width:0;overflow:hidden}.agent-card:before{content:"";position:absolute;right:-38px;top:-47px;width:126px;height:126px;border-radius:50%;background:var(--glow,rgba(145,111,255,.08));filter:blur(1px);pointer-events:none}.agent-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;position:relative}.agent-identity{display:flex;align-items:center;gap:11px;min-width:0}.agent-avatar{width:42px;height:42px;border-radius:13px;display:grid;place-items:center;font-size:21px;flex:none}.agent-avatar.weather{background:rgba(255,191,105,.13);color:#ffd18b}.agent-avatar.football{background:rgba(77,175,255,.14);color:#8ccfff}.agent-avatar.community{background:rgba(155,127,255,.16);color:#c0abff}.agent-avatar.generic{background:rgba(67,214,162,.12);color:#78e2bd}.agent-identity h3{margin:0;font:600 15px system-ui;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.agent-identity p{margin:3px 0 0;color:var(--muted);font-size:10px}.agent-status{border:1px solid var(--line);border-radius:20px;padding:4px 8px;font-size:9px;color:#8192b1;white-space:nowrap}.agent-status.online{color:#7ae3bc;border-color:rgba(67,214,162,.2);background:rgba(67,214,162,.06)}.agent-status.disabled{color:#8997ae}.agent-status.error{color:#ff9cab;border-color:rgba(255,127,145,.3);background:rgba(255,127,145,.07)}.agent-version{font-size:9px;color:#91a2bf;background:rgba(151,169,201,.09);padding:4px 7px;border-radius:6px}.agent-skill-list{display:flex;gap:5px;flex-wrap:wrap;margin:-6px 0 10px}.skill-test{border:1px solid var(--line);background:var(--panel2);cursor:pointer}.skill-test:hover{border-color:var(--purple);color:var(--text)}.agent-desc{color:#9bacc9;font-size:11px;min-height:34px;margin:16px 0 13px;position:relative}.agent-meta{display:flex;align-items:center;justify-content:space-between;border-top:1px solid var(--line);padding-top:12px;color:#8294b2;font-size:10px}.agent-actions{display:flex;align-items:center;gap:7px;margin-top:13px;flex-wrap:wrap}.small-button{border:1px solid var(--line);background:#1a2741;color:#c3d0e7;border-radius:8px;padding:7px 9px;font-size:10px;font-weight:700}.small-button:hover{border-color:rgba(164,141,255,.45);color:white}.small-button.run{background:rgba(137,111,245,.14);color:#c3b5ff;border-color:rgba(137,111,245,.18)}.small-button:disabled{opacity:.45;cursor:not-allowed}.toggle{margin-left:auto;position:relative;width:34px;height:19px;border:0;border-radius:20px;background:#2a3852;padding:0;transition:.15s}.toggle:after{content:"";position:absolute;left:3px;top:3px;width:13px;height:13px;border-radius:50%;background:#95a5bf;transition:.15s}.toggle.on{background:#6e55d9}.toggle.on:after{left:18px;background:white}.bottom-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:17px}.panel{padding:18px}.panel-heading h3,.table-heading h3{font:600 15px system-ui;margin:4px 0 0}.panel-heading p,.table-heading p{font-size:10px;color:var(--muted);margin:4px 0 0}.subtle-pill{background:rgba(137,157,190,.08);border:1px solid var(--line);padding:5px 8px;border-radius:20px;color:#9eafca;font-size:9px;white-space:nowrap}.schedule-list{margin:15px 0 5px}.schedule-row{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}.schedule-row:last-child{border-bottom:0}.schedule-icon{height:30px;width:30px;border-radius:9px;display:grid;place-items:center;background:#222b4b;font-size:14px}.schedule-row-main{flex:1;min-width:0}.schedule-row-main strong{display:block;font-size:11px}.schedule-row-main small{color:var(--muted);font-size:9px}.schedule-time{font:600 12px system-ui;color:#d5cbff}.panel-link{padding:8px 0 0}.event-list{margin-top:14px;display:grid;gap:1px}.event-row{display:flex;align-items:flex-start;gap:10px;padding:9px 0;border-bottom:1px solid var(--line)}.event-row:last-child{border-bottom:0}.event-marker{width:8px;height:8px;border-radius:50%;background:#8c79ec;margin:5px 1px 0 2px;flex:none}.event-marker.error{background:var(--red)}.event-marker.warning{background:var(--amber)}.event-copy{min-width:0;flex:1}.event-copy strong{display:block;font-size:10px;font-weight:600}.event-copy small{display:block;font-size:9px;color:#7588a8;margin-top:2px}.event-time{font-size:9px;color:#6f819f;white-space:nowrap}.live-indicator{font-size:9px;color:#70dcb4;display:flex;gap:6px;align-items:center}.live-indicator i{width:6px;height:6px;border-radius:50%;background:#57d7a5;box-shadow:0 0 0 4px rgba(67,214,162,.08)}.filter-row{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}.filter-tabs{display:flex;gap:5px;flex-wrap:wrap}.filter-tab{background:transparent;border:1px solid transparent;color:#8799b8;border-radius:8px;padding:7px 12px;font-size:10px;font-weight:600}.filter-tab.selected{background:rgba(144,117,245,.14);border-color:rgba(144,117,245,.18);color:#d1c6ff}.muted{font-size:10px;color:var(--muted)}.agent-grid-large{grid-template-columns:repeat(3,minmax(0,1fr))}.notice-card{display:flex;align-items:flex-start;gap:14px;padding:16px;border-radius:13px;background:rgba(128,108,231,.08);border:1px solid rgba(151,129,251,.18);margin-bottom:17px}.notice-icon{width:34px;height:34px;border-radius:10px;background:rgba(147,118,255,.14);display:grid;place-items:center;color:#c7b8ff;font-size:18px;flex:none}.notice-card strong{font-size:12px}.notice-card p{font-size:10px;color:#a2b1cd;margin:4px 0 0;line-height:1.6}.table-panel{padding:0}.table-heading{padding:18px;border-bottom:1px solid var(--line)}.schedule-table{padding:4px 18px 12px}.schedule-table .schedule-row{padding:13px 0}.activity-full{min-height:300px}.event-list-full{margin-top:8px}.event-list-full .event-row{padding:13px 4px}.integration-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-bottom:17px}.integration-card{padding:18px;display:flex;align-items:flex-start;gap:14px;position:relative;min-height:160px}.integration-logo{width:43px;height:43px;border-radius:13px;display:grid;place-items:center;font-size:22px;flex:none}.weather-logo{background:rgba(255,191,105,.13);color:#ffd18b}.football-logo{background:rgba(97,185,255,.13);color:#8ccfff}.telegram-logo{background:rgba(75,169,233,.13);color:#80c9ff}.integration-copy{min-width:0;padding:22px 0 0}.integration-copy h3{margin:0;font:600 14px system-ui}.integration-copy p{font-size:10px;color:var(--muted);line-height:1.6;margin:6px 0 9px}.integration-copy a{font-size:10px;color:#b8a6ff;text-decoration:none;font-weight:700}.integration-copy a:hover{text-decoration:underline}.integration-state{position:absolute;right:15px;top:15px;font-size:8px;padding:4px 7px;border-radius:20px;background:rgba(255,191,105,.08);color:#e9be83}.integration-state.connected{color:#72ddb4;background:rgba(67,214,162,.08)}.settings-panel{max-width:740px;margin-bottom:16px;padding:21px}.settings-panel .panel-heading{margin-bottom:18px}.field-label{display:block;font-size:10px;color:#becbe2;font-weight:700;margin:14px 0 7px}.text-input{display:block;width:100%;border:1px solid rgba(160,180,218,.17);background:#0d172b;color:#edf3ff;border-radius:9px;padding:11px 12px;font-size:12px;outline:none;transition:.15s}.text-input:focus{border-color:rgba(156,130,255,.7);box-shadow:0 0 0 3px rgba(156,130,255,.09)}.text-input::placeholder{color:#637592}.text-input option{background:#101b30}.field-help{font-size:9px;color:#8294b2;margin:6px 0 9px;line-height:1.6}.field-help code,.setup-list code{background:#202c44;border-radius:4px;padding:2px 4px;color:#c5b6ff}.form-actions{display:flex;align-items:center;gap:8px;margin-top:20px;flex-wrap:wrap}.form-feedback{font-size:10px;color:var(--green)}.setup-list{margin:0;padding-left:22px;color:#a8b8d2;font-size:11px;line-height:2.2}.setup-list a{color:#b8a6ff;text-decoration:none}.main-footer{display:flex;justify-content:space-between;padding:28px 0 10px;color:#566b8b;font-size:9px}.main-footer b{color:#9c83ff;padding:0 4px}.modal-backdrop{position:fixed;inset:0;background:rgba(4,8,18,.74);backdrop-filter:blur(7px);z-index:50;display:none;align-items:center;justify-content:center;padding:18px}.modal-backdrop.open{display:flex}.modal{width:min(560px,100%);max-height:90vh;max-height:min(90vh,calc(100dvh - 36px));overflow-y:auto;background:#111c31;border:1px solid rgba(171,158,232,.22);border-radius:17px;box-shadow:0 30px 100px rgba(0,0,0,.5);padding:22px}.modal-header{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;margin-bottom:16px}.modal-header h2{font:600 20px system-ui;margin:5px 0}.modal-header p{font-size:10px;color:var(--muted);margin:0}.modal-close{border:0;background:transparent;color:#9eafca;font-size:25px;line-height:1}.field-group{margin-top:12px}.field-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.field-grid .field-label{margin-top:10px}.hidden{display:none!important}.toast-region{position:fixed;right:max(18px,env(safe-area-inset-right));bottom:max(18px,env(safe-area-inset-bottom));z-index:70;display:grid;gap:8px}.toast{max-width:360px;background:#1a2943;border:1px solid rgba(151,129,251,.25);box-shadow:var(--shadow);border-radius:11px;padding:11px 14px;color:#e6edfc;font-size:11px;animation:fadeIn .2s ease}.toast.error{border-color:rgba(255,127,145,.4)}.empty-state{padding:25px 12px;text-align:center;color:#7f91af;font-size:11px}.empty-state strong{display:block;color:#b8c5dc;font-size:12px;margin-bottom:5px}.mobile-overlay{display:none}
+@media(max-width:1180px){.main-content{padding-left:24px;padding-right:24px}.agent-grid,.agent-grid-large{grid-template-columns:repeat(2,minmax(0,1fr))}.stat-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:760px){.sidebar{transform:translateX(-100%);transition:transform .22s ease;width:260px;box-shadow:var(--shadow)}.sidebar.open{transform:translateX(0)}.mobile-overlay.show{display:block;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:15}.main-content{margin-left:0;padding:0 16px 20px}.topbar{height:62px;margin-bottom:25px}.mobile-menu{display:block}.breadcrumbs{margin-right:auto;margin-left:10px}.topbar-right{gap:9px}.server-status span:last-child{display:none}.page-heading{align-items:flex-start;flex-direction:column}.page-heading .primary-button{align-self:stretch}.stat-grid{gap:9px}.stat-card{padding:14px;min-height:108px}.stat-value{font-size:25px}.stat-word{font-size:15px}.agent-grid,.agent-grid-large{grid-template-columns:1fr}.bottom-grid{grid-template-columns:1fr}.integration-grid{grid-template-columns:1fr}.integration-card{min-height:140px}.filter-row{align-items:flex-start;flex-direction:column;gap:10px}.main-footer{gap:10px;flex-direction:column}.modal{padding:17px}.field-grid{grid-template-columns:1fr}.section-heading h2{font-size:17px}}
+@media(prefers-reduced-motion:reduce){*,*:before,*:after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
+
+.capability-checks{display:grid;gap:9px;margin:10px 0 18px}.capability-check{display:flex;align-items:flex-start;gap:10px;padding:10px;border:1px solid var(--line);border-radius:10px;background:#0d172b}.capability-check strong{display:block;font-size:11px}.capability-check small{display:block;color:var(--muted);font-size:10px;margin-top:3px;line-height:1.5}.capability-status{font-size:9px;font-weight:800;letter-spacing:.06em;padding:4px 6px;border-radius:6px;flex:none;background:rgba(67,214,162,.1);color:var(--green)}.capability-status.warning{background:rgba(255,191,105,.1);color:var(--amber)}.capability-status.fail{background:rgba(255,127,145,.1);color:var(--red)}.capability-preview-label{margin:14px 0 8px}.report-preview{white-space:pre-wrap;overflow-wrap:anywhere;background:#0b1528;border:1px solid var(--line);padding:15px;border-radius:10px;color:#d7e2f6;font:12px/1.7 ui-monospace,SFMono-Regular,Consolas,monospace;max-height:55vh;overflow:auto}
+
+
+
+
+/* v1.0 control-centre refinement */
+:root{--purple:#a58bff;--purple2:#8165ef;--panel:#121d33;--panel2:#172541}
+.nav-item[data-view="community"] .nav-icon{color:#e8c77c}.profile-avatar{background:linear-gradient(145deg,#6f58c9,#d5a84f);color:#fff;font-size:17px}
+.community-hero{display:flex;align-items:center;gap:18px;padding:22px 24px;border:1px solid rgba(213,168,79,.25);border-radius:18px;background:radial-gradient(circle at 12% 10%,rgba(213,168,79,.18),transparent 34%),linear-gradient(120deg,#182743,#121d33);margin:18px 0 20px;box-shadow:0 18px 45px rgba(0,0,0,.16)}
+.community-crown{width:62px;height:62px;flex:none;display:grid;place-items:center;border-radius:17px;background:rgba(213,168,79,.16);color:#f2d38b;font-size:34px}
+.community-hero-copy{flex:1;min-width:0}.community-hero-copy h2{font:700 25px system-ui;margin:4px 0}.community-hero-copy p{color:var(--muted);font-size:12px;margin:0}.community-hero>.subtle-pill{color:#f0d28b;border-color:rgba(213,168,79,.3)}
+.community-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-bottom:18px}.community-role-card{display:flex;align-items:flex-start;gap:13px;padding:18px;min-height:154px}.role-symbol{width:40px;height:40px;flex:none;border-radius:12px;display:grid;place-items:center;font-size:19px;background:rgba(145,111,255,.13)}.president-symbol{background:rgba(213,168,79,.14)}.roster-symbol{background:rgba(97,185,255,.12)}.welcome-symbol{background:rgba(67,214,162,.12)}.community-role-card h3{font:600 16px system-ui;margin:5px 0}.community-role-card p{font-size:11px;line-height:1.6;color:var(--muted);margin:0}.community-agents-heading{margin-top:30px}
+@media(max-width:900px){.community-cards{grid-template-columns:1fr 1fr}}
+@media(max-width:620px){.community-hero{padding:17px;gap:12px;flex-wrap:wrap}.community-crown{width:48px;height:48px;font-size:27px}.community-hero-copy h2{font-size:21px}.community-hero>.subtle-pill{margin-left:60px}.community-cards{grid-template-columns:1fr}.community-role-card{min-height:0}}
+  .activity-filters{display:grid;grid-template-columns:minmax(0,1fr) 180px;gap:10px;margin:0 0 14px}.activity-filters .text-input{min-width:0}@media(max-width:620px){.activity-filters{grid-template-columns:1fr}}
+  .group-access-note{font-size:9px;color:#8fa2c2;margin-top:8px;line-height:1.55}.group-access-note.warning{color:#ffca83}.group-access-note.good{color:#70ddb7}.archive-toggle{display:flex;align-items:flex-start;gap:10px;margin:15px 0 8px;padding:12px;border:1px solid var(--line);border-radius:10px;background:rgba(255,255,255,.025);font-size:11px;color:#c5d1e6}.archive-toggle input{accent-color:#9474ff;margin:2px 0 0;flex:none}.archive-stats{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.archive-stat{border:1px solid var(--line);background:rgba(255,255,255,.025);padding:8px 10px;border-radius:9px;color:#9eafca;font-size:10px}.archive-stat strong{display:block;color:#edf3ff;font:600 15px system-ui}.archive-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.access-list{display:grid;gap:7px;margin-top:10px}.access-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;font-size:10px}.access-state{font-weight:700;color:#9aabc7}.access-state.good{color:#70ddb7}.access-state.warning{color:#ffca83}@media(max-width:620px){.archive-actions .secondary-button{flex:1}}
+
+/* v1.0.3 responsive and cross-device layout layer */
+:root{--sidebar-width:244px;--page-gutter:clamp(14px,2.25vw,42px)}
+html{min-width:320px;scroll-behavior:smooth;-webkit-text-size-adjust:100%;text-size-adjust:100%;}
+body{min-width:320px;overflow-x:hidden;overscroll-behavior-x:none;-webkit-tap-highlight-color:transparent;}
+.app-shell{width:100%;min-width:320px;min-height:100vh;min-height:100svh;}
+.sidebar{width:var(--sidebar-width);padding-top:max(20px,env(safe-area-inset-top));padding-bottom:max(16px,env(safe-area-inset-bottom));}
+.main-content{width:calc(100% - var(--sidebar-width));max-width:none;margin-left:var(--sidebar-width);padding-left:var(--page-gutter);padding-right:var(--page-gutter);padding-bottom:max(24px,env(safe-area-inset-bottom));min-width:0;}
+.stat-grid,.agent-grid,.agent-grid-large,.bottom-grid,.integration-grid,.community-cards{width:100%;min-width:0;}
+.agent-grid,.agent-grid-large{grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch;}
+.agent-card,.stat-card,.panel,.integration-card,.community-role-card{width:100%;min-width:0;max-width:none;}
+.agent-card{height:100%;display:flex;flex-direction:column;}
+.agent-desc{min-height:0;flex:1;}
+.agent-meta{gap:8px;flex-wrap:wrap;overflow-wrap:anywhere;}
+.agent-actions{align-items:stretch;}
+.agent-actions .small-button{min-height:44px;padding:9px 11px;font-size:11px;}
+.settings-panel{width:100%;max-width:none;margin-left:0;margin-right:0;padding:clamp(16px,2vw,24px);}
+.integration-card{min-height:0;}
+.integration-copy{flex:1;}
+.integration-state{position:static;margin-left:auto;align-self:flex-start;flex:none;white-space:nowrap;}
+.community-cards{grid-template-columns:repeat(2,minmax(0,1fr));}
+.page-heading{flex-wrap:wrap;}
+.page-heading>div{min-width:0;max-width:100%;}
+.page-heading h1{overflow-wrap:anywhere;}
+.topbar{min-width:0;gap:12px;}
+.breadcrumbs{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.topbar-right{flex:none;}
+.event-row,.schedule-row{min-width:0;}
+.event-copy,.schedule-row-main{overflow-wrap:anywhere;}
+button,a,input,select,textarea{touch-action:manipulation;}
+.nav-item,.mobile-menu,.icon-button,.primary-button,.secondary-button,.small-button,.filter-tab,.modal-close{min-height:44px;}
+.mobile-menu,.icon-button{min-width:44px;min-height:44px;}
+.text-input{min-height:44px;font-size:16px;}
+textarea.text-input{min-height:92px;}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,[tabindex]:focus-visible{outline:2px solid #b9a7ff;outline-offset:3px;}
+img,svg,video,canvas{max-width:100%;}
+.notice-card,.archive-toggle,.community-hero,.integration-card{overflow-wrap:anywhere;}
+.modal{max-height:calc(100vh - 36px);max-height:calc(100svh - 36px);overscroll-behavior:contain;}
+.toast-region{right:max(12px,env(safe-area-inset-right));bottom:max(12px,env(safe-area-inset-bottom));left:max(12px,env(safe-area-inset-left));}
+.toast{width:min(100%,420px);max-width:420px;justify-self:end;overflow-wrap:anywhere;}
+@media(min-width:1800px){.agent-grid,.agent-grid-large{grid-template-columns:repeat(3,minmax(0,1fr));}}
+@media(max-width:1024px){:root{--page-gutter:clamp(14px,2vw,24px);}}
+@media(max-width:900px){:root{--sidebar-width:0px;}.sidebar{width:min(300px,86vw);transform:translateX(-100%);transition:transform .22s ease;box-shadow:var(--shadow);}.sidebar.open{transform:translateX(0);}.mobile-overlay.show{display:block;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:15;}.main-content{margin-left:0;width:100%;}.mobile-menu{display:block;}.agent-grid,.agent-grid-large{grid-template-columns:repeat(2,minmax(0,1fr));}.community-cards{grid-template-columns:repeat(2,minmax(0,1fr));}}
+@media(max-width:680px){.main-content{padding-top:env(safe-area-inset-top);}.topbar{height:auto;min-height:62px;margin-bottom:22px;padding:7px 0;}.breadcrumbs{font-size:11px;gap:7px;}.topbar-right{gap:7px;}.profile-avatar{height:34px;width:34px;}.page-heading{align-items:stretch;flex-direction:column;margin-bottom:20px;}.page-heading .primary-button{width:100%;}.stat-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:24px;}.stat-card{min-height:105px;padding:14px;}.agent-grid,.agent-grid-large,.bottom-grid,.integration-grid,.community-cards{grid-template-columns:1fr;}.community-hero{align-items:flex-start;}.community-hero>.subtle-pill{margin-left:0;}.agent-top{flex-wrap:wrap;}.agent-meta{align-items:flex-start;flex-direction:column;}.agent-actions .small-button{flex:1 1 145px;}.settings-panel{padding:16px;}.panel{padding:16px;}.integration-card{padding:16px;}.integration-state{white-space:normal;}.archive-actions .secondary-button{flex:1 1 100%;}.main-footer{padding-bottom:max(16px,env(safe-area-inset-bottom));}}
+@media(max-width:380px){.stat-grid{grid-template-columns:1fr;}.topbar-right .server-status{display:none;}.agent-actions .small-button{flex-basis:100%;}.community-hero-copy h2{font-size:19px;}.section-heading{align-items:flex-start;}}
+@media(hover:none){.primary-button:hover{transform:none;filter:none;}.nav-item:hover,.small-button:hover{color:inherit;}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto;}.view{animation:none!important;}}
+</style>
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar">
+      <a class="brand" href="#overview" aria-label="XROB Community home">
+        <img class="brand-mark" src="logo.png" alt="XROB Community logo" width="46" height="46">
+        <span class="brand-copy"><strong>XROB</strong><small>COMMUNITY</small></span>
+      </a>
+      <div class="workspace-label">WORKSPACE</div>
+      <nav class="nav-list" aria-label="Main navigation">
+        <button class="nav-item active" data-view="overview"><span class="nav-icon">◫</span> Overview</button>
+        <button class="nav-item" data-view="community"><span class="nav-icon">♛</span> Community &amp; Bots <span class="nav-count" id="navAgentCount">4</span></button>
+        <button class="nav-item" data-view="schedules"><span class="nav-icon">◷</span> Schedules</button>
+        <button class="nav-item" data-view="activity"><span class="nav-icon">≋</span> Activity</button>
+        <button class="nav-item" data-view="integrations"><span class="nav-icon">⌘</span> Integrations</button>
+      </nav>
+      <div class="sidebar-bottom">
+        <div class="group-mini">
+          <div class="group-mini-icon">✈</div>
+          <div><strong>Telegram group</strong><small id="sidebarGroupStatus">Not connected</small></div>
+          <span class="status-dot idle" id="sidebarGroupDot"></span>
+        </div>
+        <button class="nav-item" data-view="settings"><span class="nav-icon">⚙</span> Settings</button>
+        <div class="sidebar-footer"><span class="version-dot"></span> XROB Community <span class="version-number">v__APP_VERSION__</span></div>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <button class="mobile-menu" id="mobileMenu" type="button" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false">☰</button>
+        <div class="breadcrumbs"><span>Workspace</span><b>/</b><strong id="currentSection">Overview</strong></div>
+        <div class="topbar-right">
+          <div class="server-status"><span class="status-dot online"></span><span>System running</span></div>
+          <button class="icon-button" id="refreshButton" type="button" title="Refresh data" aria-label="Refresh data">↻</button>
+          <div class="profile-avatar" title="Community owner">👑</div>
+        </div>
+      </header>
+
+      <section class="view active" id="view-overview">
+        <div class="page-heading">
+          <div><div class="eyebrow">YOUR PERSONAL AGENT NETWORK</div><h1>Good day. <span class="heading-accent">Your community is ready.</span></h1><p>One control room for all your specialist bots.</p></div>
+          <button class="primary-button" id="addAgentButton"><span>＋</span> Add an agent</button>
+        </div>
+
+        <div class="stat-grid">
+          <article class="stat-card"><div class="stat-label">Total agents <span class="stat-symbol purple">✣</span></div><div class="stat-value" id="statTotal">—</div><div class="stat-foot">Specialists in your network</div></article>
+          <article class="stat-card"><div class="stat-label">Online now <span class="stat-symbol green">⌁</span></div><div class="stat-value" id="statOnline">0</div><div class="stat-foot" id="statOnlineFoot">Waiting for Telegram setup</div></article>
+          <article class="stat-card"><div class="stat-label">Enabled agents <span class="stat-symbol blue">◉</span></div><div class="stat-value" id="statEnabled">0</div><div class="stat-foot">Ready to run automations</div></article>
+          <article class="stat-card"><div class="stat-label">Telegram group <span class="stat-symbol amber">✈</span></div><div class="stat-value stat-word" id="statGroup">Not linked</div><div class="stat-foot" id="statGroupFoot">Add your group chat ID in Settings</div></article>
+        </div>
+
+        <div class="section-heading"><div><div class="eyebrow">THE TEAM</div><h2>Your agents</h2></div><button class="text-button" data-go="community">View all agents <span>→</span></button></div>
+        <div class="agent-grid" id="overviewAgents"></div>
+
+        <div class="bottom-grid">
+          <section class="panel next-runs-panel"><div class="panel-heading"><div><div class="eyebrow">AUTOMATION</div><h3>Daily check-ins</h3></div><span class="subtle-pill">Local time</span></div><div id="overviewSchedules" class="schedule-list"></div><button class="panel-link" data-go="schedules">Manage schedules <span>→</span></button></section>
+          <section class="panel activity-panel"><div class="panel-heading"><div><div class="eyebrow">LIVE FEED</div><h3>Recent activity</h3></div><span class="live-indicator"><i></i> Live</span></div><div id="overviewEvents" class="event-list"></div><button class="panel-link" data-go="activity">Open activity log <span>→</span></button></section>
+        </div>
+      </section>
+
+      <section class="view" id="view-community">
+        <div class="page-heading"><div><div class="eyebrow">THE COMMUNITY COUNCIL</div><h1>The King's table</h1><p>The President and all connected specialists serve the community and recognize the configured King.</p></div><button class="primary-button" id="addAgentButton2">＋ Add a bot</button></div>
+        <div class="community-hero"><div class="community-crown">♛</div><div class="community-hero-copy"><div class="eyebrow">COMMUNITY OWNER</div><h2 id="communityKingName">The King</h2><p id="communityKingStatus">Telegram identity has not been configured yet.</p></div><span class="subtle-pill" id="communityKingBadge">Setup needed</span></div>
+        <div class="community-cards">
+          <article class="panel community-role-card"><div class="role-symbol president-symbol">👑</div><div><div class="eyebrow">PRESIDENT</div><h3>XROB Community President</h3><p id="communityPresidentStatus">Coordinator, welcomes new members, routes questions and checks the specialist roster.</p></div></article>
+          <article class="panel community-role-card"><div class="role-symbol roster-symbol">✣</div><div><div class="eyebrow">SPECIALIST COUNCIL</div><h3 id="communityBotCount">0 specialists</h3><p>Every bot keeps its own Telegram identity and settings while sharing the same community rules.</p></div></article>
+          <article class="panel community-role-card"><div class="role-symbol welcome-symbol">🤝</div><div><div class="eyebrow">GROUP CULTURE</div><h3>Welcome & respect</h3><p>The President welcomes new human members and replies once to a simple hello. Specialist bots only answer relevant requests or their configured match events.</p></div></article>
+        </div>
+        <div class="section-heading community-agents-heading"><div><div class="eyebrow">YOUR ACTIVE TEAM</div><h2>Community bots</h2></div><span class="muted" id="agentCountLabel">4 agents</span></div>
+        <div class="filter-row"><div class="filter-tabs" id="agentFilters"><button class="filter-tab selected" data-filter="all">All agents</button></div></div>
+        <div class="agent-grid agent-grid-large" id="allAgents"></div>
+      </section>
+
+
+      <section class="view" id="view-schedules">
+        <div class="page-heading"><div><div class="eyebrow">AUTOMATED ROUTINES</div><h1>Schedules</h1><p>Choose when each specialist should publish its daily update.</p></div></div>
+        <div class="notice-card"><span class="notice-icon">◷</span><div><strong>Timezone-aware scheduling</strong><p>Daily jobs use the configured IANA timezone. A run is recorded in SQLite to prevent duplicate Telegram posts after a restart.</p></div></div>
+        <div class="panel table-panel"><div class="table-heading"><div><h3>Scheduled jobs</h3><p>Change an agent's time from its settings.</p></div><span class="subtle-pill" id="scheduleTimezone">Africa/Casablanca</span></div><div id="scheduleRows" class="schedule-table"></div></div>
+      </section>
+
+      <section class="view" id="view-activity">
+        <div class="page-heading"><div><div class="eyebrow">WHAT YOUR COMMUNITY IS DOING</div><h1>Activity</h1><p>Bot connections, scheduled reports and errors in one timeline.</p></div><button class="secondary-button" id="refreshEvents">↻ Refresh log</button></div>
+        <div class="panel activity-full"><div class="panel-heading"><div><h3>Event history</h3><p>Search and filter recent agent activity, warnings and errors.</p></div><span class="subtle-pill" id="eventCount">0 events</span></div><div class="activity-filters"><input class="text-input" id="eventSearch" type="search" aria-label="Search activity events" placeholder="Search agent, event or message…" autocomplete="off"><select class="text-input" id="eventLevel" aria-label="Filter activity by severity"><option value="all">All levels</option><option value="error">Errors</option><option value="warning">Warnings</option><option value="info">Information</option></select></div><div id="allEvents" class="event-list event-list-full"></div></div>
+      </section>
+
+      <section class="view" id="view-integrations">
+        <div class="page-heading"><div><div class="eyebrow">DATA AND MESSAGING</div><h1>Integrations</h1><p>Check which external services power your specialists.</p></div></div>
+        <div class="integration-grid">
+          <article class="integration-card"><div class="integration-logo weather-logo">☼</div><div class="integration-copy"><h3>Open-Meteo</h3><p>Global forecast and weather model data. No API key required for the free non-commercial tier; attribution is required.</p><a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Documentation ↗</a></div><span class="integration-state connected">Available</span></article>
+          <article class="integration-card"><div class="integration-logo football-logo">⚽</div><div class="integration-copy"><h3>Open-Matchday + ESPN</h3><p>Free daily CSV fixtures and results plus an ESPN public scoreboard refresh for today's live/final status. No API key is required; provider coverage may vary.</p><a href="https://github.com/oladeeayo/open-matchday" target="_blank" rel="noopener noreferrer">Open fixture data ↗</a></div><span class="integration-state connected" id="footballProviderState">Available · Free</span></article>
+          <article class="integration-card"><div class="integration-logo football-logo">🛡️</div><div class="integration-copy"><h3>Club crest catalogue</h3><p>Club PNG crests are placed directly beside each team name inside one combined matchday card. If a badge is unavailable, the card uses a team-initial marker.</p><a href="https://github.com/frertommy/team-logos/blob/main/manifest.json" target="_blank" rel="noopener noreferrer">Team manifest ↗</a></div><span class="integration-state connected">Public index</span></article>
+          <article class="integration-card"><div class="integration-logo football-logo">🔎</div><div class="integration-copy"><h3>Public web search</h3><p>Community President searches Bing RSS results with source links and dates where available. Results are cached, link-validated and treated as leads rather than verified facts.</p><a href="https://www.bing.com/" target="_blank" rel="noopener noreferrer">Search provider ↗</a></div><span class="integration-state">Best effort · no API key</span></article>
+          <article class="integration-card"><div class="integration-logo football-logo">🧠</div><div class="integration-copy"><h3>XROB App Brain</h3><p>Built into this add-on. It classifies intent, retrieves relevant app context, researches current football reporting, checks freshness and selects the right specialist. No model server, API key, paid AI or separate installation.</p><span class="field-help">Lightweight, explainable domain intelligence—not a general-purpose language model.</span></div><span class="integration-state connected" id="appBrainProviderState">Built in · active</span></article>
+          <article class="integration-card"><div class="integration-logo telegram-logo">➤</div><div class="integration-copy"><h3>Telegram Bot API</h3><p>The six real bots own Telegram delivery. Five embedded skills run inside Football Pro and Community President and share their host bot connection, settings and logs—without extra polling loops or tokens.</p><a href="https://core.telegram.org/bots/api" target="_blank" rel="noopener noreferrer">Bot API documentation ↗</a></div><span class="integration-state" id="telegramProviderState">No bot tokens</span></article>
+        </div>
+        <div class="notice-card"><span class="notice-icon">🔐</span><div><strong>Credential safety</strong><p>Bot tokens entered in this dashboard are encrypted before being stored in SQLite. Keep the Home Assistant app configuration and its persistent storage backed up together.</p></div></div>
+      </section>
+
+      <section class="view" id="view-settings">
+        <div class="page-heading"><div><div class="eyebrow">COMMUNITY CONFIGURATION</div><h1>Settings</h1><p>Configure the Telegram community, built-in App Brain and global timezone.</p></div></div>
+        <form class="panel settings-panel" id="settingsForm">
+          <div class="panel-heading"><div><h3>Telegram community</h3><p>All scheduled specialist reports are sent to this group by default.</p></div></div>
+          <label class="field-label" for="groupChatId">Telegram group chat ID</label><input class="text-input" id="groupChatId" name="telegram_group_id" placeholder="Example: -1001234567890" autocomplete="off">
+          <p class="field-help">Add the Community bot to your Telegram group and send <code>/id@YourCommunityBot</code>. XROB automatically saves the chat ID Telegram returns; manual entry is also supported.</p>
+          <div class="panel-heading" style="margin-top:24px"><div><h3>King identity</h3><p>Link your personal Telegram account to the community's owner role.</p></div></div>
+          <label class="field-label" for="ownerDisplayName">King display name</label><input class="text-input" id="ownerDisplayName" maxlength="48" value="The King" placeholder="The King">
+          <label class="field-label" for="ownerUserId">Your Telegram user ID</label><input class="text-input" id="ownerUserId" inputmode="numeric" pattern="[0-9]*" maxlength="40" placeholder="Example: 123456789" autocomplete="off">
+          <p class="field-help">On a fresh bot-only group, the first human message is automatically recognized as the King and links the group. You can also send <code>/whoami</code> and enter your numeric Telegram ID here. This identifies your personal Telegram account; it is not the group chat ID or your Home Assistant login.</p>
+          <div class="notice-card" style="margin-top:14px"><span class="notice-icon">👑</span><div><strong>One listener is enough — one bot replies, no bot chorus</strong><p>Make the Community President a group admin, or disable Group Privacy for that one bot in <code>@BotFather</code> using <code>/setprivacy</code>, then remove and re-add it. XROB uses that listener to recognize your message and sends one short, rate-limited greeting from the President. Other bots only post when their specialist task calls for it. Each bot that sends messages must be a group member with permission to send.</p></div></div>
+          <label class="field-label" for="timezoneInput">Timezone</label><input class="text-input" id="timezoneInput" name="timezone" value="Africa/Casablanca" autocomplete="off">
+          <p class="field-help">Use an IANA timezone such as <code>Africa/Casablanca</code> or <code>Europe/Paris</code>.</p>
+          <div class="panel-heading" style="margin-top:28px"><div><h3>Built-in XROB App Brain</h3><p>Always active. No external model, Ollama, server URL, API key, subscription or cloud AI.</p></div><span class="integration-state connected">Active · v1.1.0</span></div>
+          <div class="archive-actions"><a class="secondary-button" href="/api/brain/report" download="xrob-community-brain-report.json">↓ Download App Brain report</a><span class="field-help">Includes intent/research engine version, bot health, embedded-skill schedules and recent diagnostics. Excludes tokens, encryption keys and group conversations.</span></div>
+          <p class="field-help">The App Brain scores user intent, chooses the right specialist, uses retained group context only when group archiving is enabled, retrieves current football news from public RSS search, and labels unconfirmed reports. It is a small domain-focused reasoning engine, not a general-purpose text generator. The specialists still use their own data sources and deterministic calculations.</p>
+          <div class="panel-heading" style="margin-top:24px"><div><h3>Telegram group archive</h3><p>Keep a downloadable record of this configured group.</p></div></div>
+          <label class="archive-toggle"><input type="checkbox" id="recordGroupMessages" checked><span><strong>Record Telegram group messages</strong><br>Save group text and captions, sender details, timestamps and XROB bot replies. Only the configured group is recorded.</span></label>
+          <p class="field-help">The group archive is preserved across XROB app-version upgrades and is bounded to the latest 180 days and 50,000 messages. You can switch recording off at any time; code changes are delivered through reviewed Home Assistant add-on releases. It can only save messages Telegram delivers to a running XROB bot, so make Community President an admin or disable its Group Privacy. Photo, voice-note and document files are not downloaded—only a message-type marker is saved. Records are limited to the latest 180 days and 50,000 messages. Tell group members that messages are being archived.</p>
+          <div class="archive-stats" id="groupLogStats"><div class="archive-stat"><strong>—</strong>Messages saved</div></div>
+          <div class="archive-actions"><a class="secondary-button" href="/api/group-logs/export.csv" download>↓ Download CSV</a><a class="secondary-button" href="/api/group-logs/export.jsonl" download>↓ Download JSONL</a></div>
+          <div class="panel-heading" style="margin-top:24px"><div><h3>Group listener and bot membership</h3><p>Only one bot needs to hear your ordinary messages. Replies are routed to one relevant agent and limited to prevent spam.</p></div></div>
+          <div class="access-list" id="groupMessageAccess"><div class="access-row">Waiting for Telegram checks…</div></div>
+          <div class="form-actions"><button class="primary-button" type="submit">Save settings</button><span class="form-feedback" id="settingsFeedback" role="status"></span></div>
+        </form>
+        <div class="panel settings-panel setup-panel"><div class="panel-heading"><div><h3>First-time setup</h3><p>Required before the Telegram network can send live messages.</p></div></div><ol class="setup-list"><li>Create or connect your existing physical Telegram bots with <a href="https://t.me/BotFather" target="_blank" rel="noopener noreferrer">@BotFather</a>. Embedded specialist skills do not need their own Telegram token.</li><li>Enter tokens only for physical agents that run a Telegram listener. The five specialist skills are embedded inside Football Pro and Community President and share those bots' connections.</li><li>Add each <strong>physical Telegram sender</strong> you use to the supergroup and allow it to send messages. Make Community President an administrator or disable Group Privacy for that one listener bot in <code>@BotFather</code>, then remove and re-add it. Embedded skills need no separate Telegram account or group membership.</li><li>Send <code>/id@BotUsername</code> in the intended group. XROB automatically saves the exact chat ID returned by Telegram; you can also paste it in Settings.</li><li>Configure embedded skills from Football Pro and Community President settings. Embedded skills monitor automatically on their own schedules, share structured findings with their host and relevant skills, and use a second search provider if the primary web index is unavailable. Public posts are evidence-gated, deduplicated and rate-limited. Use <strong>Quiet check</strong> to test without posting; use <strong>Send test</strong> only when you intentionally want one Telegram test message. Football Pro fixtures are sourced schedules and results, not guaranteed live scores.</li></ol></div>
+      </section>
+
+      <footer class="main-footer"><span>Built for your own infrastructure.</span><span>XROB COMMUNITY <b>·</b> v__APP_VERSION__</span></footer>
+    </main>
+  </div>
+
+  <div class="modal-backdrop" id="agentModal" aria-hidden="true">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="modal-header"><div><div class="eyebrow" id="modalEyebrow">AGENT SETUP</div><h2 id="modalTitle">Connect an agent</h2><p id="modalDescription">Configure this specialist.</p></div><button class="modal-close" id="modalClose" aria-label="Close dialog">×</button></div>
+      <form id="agentForm">
+        <input type="hidden" id="modalAgentId">
+        <div id="newAgentFields" class="field-group"><label class="field-label" for="newAgentKind">Agent type</label><select class="text-input" id="newAgentKind"></select><label class="field-label" for="newAgentName">Display name</label><input class="text-input" id="newAgentName" maxlength="48" placeholder="Example: News Pro" required></div>
+        <div class="field-group" id="agentTokenFields"><label class="field-label" for="agentToken">Telegram bot token</label><input class="text-input" type="password" id="agentToken" autocomplete="new-password" placeholder="Paste token from @BotFather"><p class="field-help">Physical bots only: the token is validated with Telegram and encrypted before saving. Embedded skills use their host bot and must not have a separate token.</p></div>
+        <div id="agentSettingsFields" class="field-group"></div>
+        <div class="form-actions"><button class="primary-button" id="saveAgentButton" type="submit">Save agent</button><button class="secondary-button" type="button" id="cancelAgentButton">Cancel</button><span class="form-feedback" id="agentFeedback" role="status"></span></div>
+      </form>
+    </div>
+  </div>
+
+  <div class="toast-region" id="toastRegion" aria-live="polite"></div>
+  <script>
+(() => {
+  "use strict";
+
+  const state = { agents: [], agentTypes: [], events: [], overview: null, settings: {}, filter: "all", eventFilter: "all", eventQuery: "", modalMode: "create" };
+  const $ = (id) => document.getElementById(id);
+  let refreshInFlight = false;
+  let settingsDirty = false;
+  let lastFocusedElement = null;
+  const api = async (path, options = {}) => {
+    const apiPath = new URL(String(path).replace(/^\/+/, ""), document.baseURI).toString();
+    const response = await fetch(apiPath, {
+      ...options,
+      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload.detail || `Request failed (${response.status})`);
+    return payload;
+  };
+
+  function toast(message, isError = false) {
+    const node = document.createElement("div");
+    node.className = `toast${isError ? " error" : ""}`;
+    node.textContent = message;
+    $("toastRegion").appendChild(node);
+    window.setTimeout(() => node.remove(), 4200);
+  }
+
+  function agentType(kind) { return state.agentTypes.find((item) => item.kind === kind) || {}; }
+  function agentIcon(kind) { return agentType(kind).icon || ({ weather: "☀", football: "⚽", community: "✣", solar: "☀️" })[kind] || "✧"; }
+  function agentDescription(agent) { return agentType(agent.kind).description || "Independent specialist in your XROB Community."; }
+  function groupAccessInfo(agent) {
+    const access = agent.group_access || state.settings.group_message_access?.[agent.id] || "unknown";
+    const labels = {
+      all_messages: { label: "Can read group messages", note: "Telegram confirms ordinary group-message access.", className: "good" },
+      admin: { label: "Group admin access", note: "This bot is an administrator and can receive ordinary group messages.", className: "good" },
+      observed: { label: "King's message received", note: "Telegram delivered a normal message from the configured King to this bot.", className: "good" },
+      send_only: { label: "Ready to send messages", note: "This bot is in the group and can send messages. Only the President needs ordinary-message access.", className: "good" },
+      not_in_group: { label: "Bot is not in the group", note: "Add this bot to the configured Telegram group.", className: "warning" },
+      privacy_mode: { label: "Not a group listener", note: "This bot can still send messages through XROB. Make Community President the listener by granting admin rights or disabling its Group Privacy.", className: "" },
+      no_group: { label: "Group not configured", note: "Set the Telegram group ID in Settings to check access.", className: "warning" },
+    };
+    return labels[access] || { label: "Group access not verified", note: "The bot will be checked again when Telegram polling starts.", className: "" };
+  }
+  function agentStatus(agent) {
+    if (!agent.configured) return { label: "Needs token", className: "", title: "Connect a Telegram bot token in Configure." };
+    if (!agent.enabled) return { label: "Stopped", className: "disabled", title: "Press Start bot to begin Telegram polling." };
+    if (agent.poll_error) return { label: "Needs attention", className: "error", title: agent.poll_error };
+    const access = agent.group_access || state.settings.group_message_access?.[agent.id] || "unknown";
+    if (agent.online && access === "privacy_mode" && agent.id === "community") return { label: "Needs listener access", className: "error", title: groupAccessInfo(agent).note };
+    if (agent.online && access === "no_group") return { label: "No group ID", className: "error", title: groupAccessInfo(agent).note };
+    if (agent.online && access === "not_in_group") return { label: "Not in group", className: "error", title: groupAccessInfo(agent).note };
+    if (agent.online) return { label: "Online", className: "online", title: "Telegram polling is active." };
+    return { label: "Starting…", className: "", title: "Telegram polling is starting." };
+  }
+
+  function safeText(value) { return String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]); }
+  function cardTemplate(agent) {
+    const status = agentStatus(agent);
+    const time = agent.config.daily_time || "Manual only";
+    const next = agentType(agent.kind).scheduled === false ? "Team coordinator" : (agent.config.send_daily_summary === false ? "Daily updates off" : (agent.config.daily_time ? `Daily at ${safeText(time)}` : "Manual schedule"));
+    return `<article class="agent-card" style="--glow:${agent.kind === "weather" ? "rgba(255,191,105,.12)" : agent.kind === "football" ? "rgba(97,185,255,.12)" : agent.kind === "solar" ? "rgba(255,210,95,.12)" : "rgba(145,111,255,.13)"}">
+      <div class="agent-top"><div class="agent-identity"><div class="agent-avatar ${safeText(agent.kind)}">${safeText(agentIcon(agent.kind))}</div><div><h3>${safeText(agent.name)}</h3><p>${safeText(agent.telegram_username ? "@" + agent.telegram_username : agent.kind + " specialist")}</p></div></div><span class="agent-status ${status.className}" title="${safeText(status.title)}">${status.label}</span></div>
+      <p class="agent-desc">${safeText(agentDescription(agent))}</p><div class="agent-skill-list">${(agent.internal_skills || []).map(skill => `<button type="button" class="subtle-pill skill-test" data-action="skill-check" data-id="${safeText(agent.id)}" data-kind="${safeText(skill.kind)}" title="Run a quiet capability check for ${safeText(skill.name)}">${safeText(skill.name)} · test</button>`).join("")}</div>
+      <div class="agent-meta"><span>${safeText(next)}</span><span>${agent.configured ? (agent.enabled ? "Bot enabled" : "Token saved") : "Not connected"} · <span class="agent-version">v${safeText(agent.agent_version || "1.0.0")}</span></span></div>
+      <div class="agent-actions"><button class="small-button" data-action="start-stop" data-id="${safeText(agent.id)}" ${!agent.configured && !agent.enabled ? 'disabled title="Connect a bot token first"' : ''}>${agent.enabled ? "■ Stop bot" : "▶ Start bot"}</button><button class="small-button run" data-action="run" data-id="${safeText(agent.id)}">Run report</button><button class="small-button" data-action="capability-test" data-id="${safeText(agent.id)}" ${!agent.configured ? 'disabled title="Connect an existing bot token first"' : ''}>Quiet check</button><button class="small-button" data-action="send-test-message" data-id="${safeText(agent.id)}" ${!agent.configured || !(agent.config?.group_id || state.overview?.group_configured) ? 'disabled title="Connect a sender and set a group ID first"' : ''}>Send test</button><button class="small-button" data-action="edit" data-id="${safeText(agent.id)}">Configure</button></div>
+      
+      <div class="group-access-note ${groupAccessInfo(agent).className}">${safeText(groupAccessInfo(agent).label)} · ${safeText(groupAccessInfo(agent).note)}</div>
+    </article>`;
+  }
+
+  function eventTemplate(event) {
+    const time = event.created_at ? new Date(event.created_at).toLocaleString() : "";
+    return `<div class="event-row"><span class="event-marker ${safeText(event.level)}"></span><div class="event-copy"><strong>${safeText(event.agent_name || "Community system")} · ${safeText(event.message)}</strong><small>${safeText(event.event_type || "event")}</small></div><span class="event-time">${safeText(time)}</span></div>`;
+  }
+
+  function renderAgentFilters() {
+    const root = $("agentFilters");
+    const kinds = state.agentTypes.map((item) => `<button class="filter-tab ${state.filter === item.kind ? "selected" : ""}" data-filter="${safeText(item.kind)}">${safeText(item.name.replace(/ Pro$/, ""))}</button>`).join("");
+    root.innerHTML = `<button class="filter-tab ${state.filter === "all" ? "selected" : ""}" data-filter="all">All agents</button>${kinds}`;
+    root.querySelectorAll(".filter-tab").forEach((button) => button.addEventListener("click", () => {
+      state.filter = button.dataset.filter;
+      renderAgentFilters();
+      renderAgents();
+    }));
+  }
+
+  function renderAgentTypeOptions() {
+    const select = $("newAgentKind");
+    const current = select.value;
+    select.innerHTML = state.agentTypes.map((item) => `<option value="${safeText(item.kind)}">${safeText(item.name)}</option>`).join("");
+    if (state.agentTypes.some((item) => item.kind === current)) select.value = current;
+    else if (state.agentTypes.length) select.value = state.agentTypes[0].kind;
+  }
+
+  function renderAgentSettings(kind, config = {}) {
+    const type = agentType(kind);
+    const fields = type.settings_fields || [];
+    $("agentSettingsFields").innerHTML = fields.map((field) => {
+      const key = safeText(field.key);
+      const id = `agent-setting-${key}`;
+      const value = field.key.split(".").reduce((current, part) => current && current[part], config) ?? field.default ?? "";
+      const safeValue = Array.isArray(value) ? value.join("\n") : String(value);
+      const common = `class="text-input" id="${id}" data-setting-key="${key}"`;
+      const help = field.help ? `<small class="field-help">${safeText(field.help)}</small>` : "";
+      if (field.type === "list" || field.type === "textarea") return `<label class="field-label" for="${id}">${safeText(field.label)}</label><textarea ${common} rows="3" placeholder="${safeText(field.placeholder || "One item per line")}">${safeText(safeValue)}</textarea>${help}`;
+      if (field.type === "checkbox") return `<label class="field-label" for="${id}"><input ${common} type="checkbox" ${value ? "checked" : ""}> ${safeText(field.label)}</label>${help}`;
+      if (field.type === "select") {
+        const options = (field.options || []).map((option) => `<option value="${safeText(option.value)}" ${String(value) === String(option.value) ? "selected" : ""}>${safeText(option.label ?? option.value)}</option>`).join("");
+        return `<label class="field-label" for="${id}">${safeText(field.label)}</label><select ${common}>${options}</select>${help}`;
+      }
+      const typeName = ["text", "time", "number", "email", "url"].includes(field.type) ? field.type : "text";
+      const attrs = `${field.min !== undefined ? ` min="${safeText(field.min)}"` : ""}${field.max !== undefined ? ` max="${safeText(field.max)}"` : ""}${field.step ? ` step="${safeText(field.step)}"` : ""}`;
+      return `<label class="field-label" for="${id}">${safeText(field.label)}</label><input ${common} type="${typeName}" value="${safeText(safeValue)}" placeholder="${safeText(field.placeholder || "")}"${attrs}>${help}`;
+    }).join("") || '<p class="field-help">This specialist has no additional settings.</p>';
+    if (kind === "solar") {
+      $("agentSettingsFields").insertAdjacentHTML("beforeend", `<div class="solar-discovery" style="margin-top:18px;padding:14px;border:1px solid rgba(156,130,255,.25);border-radius:12px;background:rgba(156,130,255,.06)"><strong style="font-size:11px">Find your inverter and battery sensors</strong><p class="field-help">Scan Home Assistant for likely PV, energy, battery and load sensors. Choose “Use” to fill the matching field, then save.</p><button type="button" class="secondary-button" id="discoverSolarEntities">Discover Home Assistant sensors</button><div id="solarEntityResults" style="margin-top:10px"></div></div>`);
+      $("discoverSolarEntities").addEventListener("click", discoverSolarEntities);
+    }
+  }
+
+  async function discoverSolarEntities() {
+    const button = $("discoverSolarEntities");
+    const output = $("solarEntityResults");
+    if (!button || !output) return;
+    button.disabled = true;
+    output.textContent = "Reading Home Assistant sensor list…";
+    try {
+      const result = await api("/api/homeassistant/solar-entities");
+      if (!result.entities?.length) {
+        output.innerHTML = '<p class="field-help">No likely solar/battery sensors were detected. You can still enter entity IDs manually from Developer Tools → States.</p>';
+        return;
+      }
+      const labels = { pv_power_entity: "PV power", pv_energy_today_entity: "PV energy today", battery_soc_entity: "Battery charge", battery_power_entity: "Battery power", load_power_entity: "Home load" };
+      output.innerHTML = result.entities.map((entity) => `<div style="display:flex;gap:9px;align-items:center;justify-content:space-between;padding:8px 0;border-top:1px solid rgba(160,180,218,.12)"><div style="min-width:0"><strong style="display:block;font-size:10px">${safeText(labels[entity.role] || entity.role)} · ${safeText(entity.name)}</strong><small style="display:block;color:#8294b2;font-size:9px;overflow-wrap:anywhere">${safeText(entity.entity_id)} · ${safeText(entity.state)} ${safeText(entity.unit)}</small></div><button type="button" class="small-button" data-solar-role="${safeText(entity.role)}" data-solar-entity="${safeText(entity.entity_id)}">Use</button></div>`).join("");
+      output.querySelectorAll("[data-solar-role]").forEach((useButton) => useButton.addEventListener("click", () => {
+        const field = $("agent-setting-" + useButton.dataset.solarRole);
+        if (field) {
+          field.value = useButton.dataset.solarEntity;
+          toast(`Selected ${useButton.dataset.solarEntity}. Save the SolarBot settings to keep it.`);
+        }
+      }));
+    } catch (error) {
+      output.textContent = error.message;
+      toast(error.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  function renderAgents() {
+    const overview = state.agents.slice(0, 3);
+    $("overviewAgents").innerHTML = overview.length ? overview.map(cardTemplate).join("") : '<div class="empty-state">No agents yet.</div>';
+    const filtered = state.filter === "all" ? state.agents : state.agents.filter((agent) => agent.kind === state.filter);
+    $("allAgents").innerHTML = filtered.length ? filtered.map(cardTemplate).join("") : '<div class="empty-state"><strong>No matching specialists</strong>Choose another filter or add an agent.</div>';
+    $("navAgentCount").textContent = String(state.agents.length);
+    $("agentCountLabel").textContent = `${filtered.length} agent${filtered.length === 1 ? "" : "s"}`;
+  }
+
+  function renderSchedules() {
+    const scheduled = state.agents.filter((agent) => agentType(agent.kind).scheduled !== false);
+    const html = scheduled.map((agent) => `<div class="schedule-row"><div class="schedule-icon">${safeText(agentIcon(agent.kind))}</div><div class="schedule-row-main"><strong>${safeText(agent.name)}</strong><small>${agent.enabled ? (agent.configured ? "Active daily job" : "Waiting for Telegram token") : "Agent disabled"}</small></div><span class="schedule-time">${safeText(agent.config.daily_time || "—")}</span></div>`).join("");
+    $("overviewSchedules").innerHTML = html || '<div class="empty-state">No scheduled agents.</div>';
+    $("scheduleRows").innerHTML = html || '<div class="empty-state">No scheduled agents.</div>';
+    $("scheduleTimezone").textContent = state.settings.timezone || "Africa/Casablanca";
+  }
+
+  function renderEvents() {
+    const events = state.events.length ? state.events : (state.overview?.events || []);
+    const html = events.slice(0, 8).map(eventTemplate).join("");
+    $("overviewEvents").innerHTML = html || '<div class="empty-state">Your community events will appear here.</div>';
+    const query = state.eventQuery.trim().toLocaleLowerCase();
+    const filtered = events.filter((event) => {
+      const level = String(event.level || "info").toLowerCase();
+      if (state.eventFilter !== "all" && level !== state.eventFilter) return false;
+      const haystack = `${event.agent_name || ""} ${event.event_type || ""} ${event.message || ""}`.toLocaleLowerCase();
+      return !query || haystack.includes(query);
+    });
+    $("eventCount").textContent = `${filtered.length} of ${events.length} events`;
+    $("allEvents").innerHTML = filtered.map(eventTemplate).join("") || '<div class="empty-state">No events match this filter.</div>';
+  }
+
+  function renderCommunity() {
+    const ownerName = state.settings.owner_display_name || "The King";
+    const configured = Boolean(String(state.settings.owner_user_id || "").trim());
+    $("communityKingName").textContent = ownerName;
+    $("communityKingStatus").textContent = configured ? `Telegram user ID ${state.settings.owner_user_id} is linked to the King role.` : "Set your Telegram user ID in Settings to activate owner recognition.";
+    $("communityKingBadge").textContent = configured ? "Identity linked" : "Setup needed";
+    $("communityKingBadge").classList.toggle("connected", configured);
+    $("communityBotCount").textContent = `${state.agents.length} specialist${state.agents.length === 1 ? "" : "s"}`;
+    const president = state.agents.find((agent) => agent.kind === "community");
+    $("communityPresidentStatus").textContent = president ? (president.online ? "Online · greeting on hello and welcoming new human members." : president.configured ? "Token connected · start the bot to enable group welcomes and King greetings." : "Connect the President token, start it, and allow the bot to read group member joins.") : "Community President module not installed.";
+  }
+
+  function renderOverview() {
+    const data = state.overview || {};
+    $("statTotal").textContent = String(data.agents_total ?? state.agents.length);
+    $("statOnline").textContent = String(data.agents_online ?? 0);
+    $("statEnabled").textContent = String(data.agents_enabled ?? 0);
+    $("statOnlineFoot").textContent = data.agents_online ? "Connected to Telegram" : "Waiting for Telegram setup";
+    $("statGroup").textContent = data.group_configured ? "Connected" : "Not linked";
+    $("statGroupFoot").textContent = data.group_configured ? `Group ${data.group_chat_id}` : "Add your group chat ID in Settings";
+    $("sidebarGroupStatus").textContent = data.group_configured ? "Connected" : "Not connected";
+    $("sidebarGroupDot").className = `status-dot ${data.group_configured ? "online" : "idle"}`;
+    $("footballProviderState").textContent = data.providers?.football?.configured ? "Available · Free" : "Unavailable";
+    $("footballProviderState").classList.toggle("connected", Boolean(data.providers?.football?.configured));
+    $("telegramProviderState").textContent = state.agents.some((a) => a.configured) ? "Bot tokens saved" : "No bot tokens";
+    $("telegramProviderState").classList.toggle("connected", state.agents.some((a) => a.configured));
+    const appBrain = data.providers?.app_brain || {};
+    $("appBrainProviderState").textContent = appBrain.enabled ? `Built in · v${appBrain.version || "1.1.0"}` : "Unavailable";
+    $("appBrainProviderState").classList.toggle("connected", Boolean(appBrain.enabled));
+  }
+
+  function renderGroupLogStats(stats = {}) {
+    const root = $("groupLogStats");
+    const latest = stats.latest ? new Date(stats.latest).toLocaleString() : "No messages yet";
+    root.innerHTML = `
+      <div class="archive-stat"><strong>${Number(stats.total || 0).toLocaleString()}</strong>Messages saved</div>
+      <div class="archive-stat"><strong>${stats.enabled ? "ON" : "OFF"}</strong>Recording status</div>
+      <div class="archive-stat"><strong>${safeText(latest)}</strong>Most recent message</div>`;
+  }
+
+  function renderGroupMessageAccess(accessMap = {}) {
+    const root = $("groupMessageAccess");
+    const rows = state.agents.map((agent) => {
+      const access = agent.group_access || accessMap[agent.id] || "unknown";
+      const info = groupAccessInfo({ ...agent, group_access: access });
+      const stateLabel = access === "all_messages" ? "Can listen" : access === "admin" ? "Admin listener" : access === "observed" ? "Message received" : access === "send_only" ? "Can greet" : access === "not_in_group" ? "Not in group" : access === "privacy_mode" ? "Not a listener" : access === "no_group" ? "No group" : "Checking";
+      return `<div class="access-row"><span>${safeText(agent.name)}</span><span class="access-state ${info.className}">${safeText(stateLabel)}</span></div>`;
+    });
+    root.innerHTML = rows.join("") || '<div class="access-row">No bots installed.</div>';
+  }
+
+  async function refreshAll() {
+    if (refreshInFlight) return;
+    refreshInFlight = true;
+    try {
+      const [overview, agents, settings, agentTypes, events] = await Promise.all([
+        api("/api/overview"),
+        api("/api/agents"),
+        api("/api/settings"),
+        api("/api/agent-types"),
+        api("/api/events?limit=100"),
+      ]);
+      state.overview = overview;
+      state.agents = Array.isArray(agents) ? agents : [];
+      state.settings = settings || {};
+      state.agentTypes = Array.isArray(agentTypes) ? agentTypes : [];
+      state.events = Array.isArray(events) ? events : [];
+      renderAgentTypeOptions();
+      renderAgentFilters();
+      renderOverview(); renderCommunity(); renderAgents(); renderSchedules(); renderEvents();
+      // Never overwrite a setting while the owner is editing the form.
+      if (!settingsDirty) {
+        $("groupChatId").value = settings.telegram_group_id || "";
+        $("timezoneInput").value = settings.timezone || "Africa/Casablanca";
+        $("ownerDisplayName").value = settings.owner_display_name || "The King";
+        $("ownerUserId").value = settings.owner_user_id || "";
+        $("recordGroupMessages").checked = settings.record_group_messages !== false;
+      }
+      renderGroupLogStats(settings.group_log_stats || {});
+      renderGroupMessageAccess(settings.group_message_access || {});
+    } catch (error) {
+      toast(error.message || "The dashboard could not refresh. Check the connection and try again.", true);
+    } finally {
+      refreshInFlight = false;
+    }
+  }
+
+  function showView(name) {
+    const allowed = new Set(["overview", "community", "schedules", "activity", "integrations", "settings"]);
+    const viewName = allowed.has(name) ? name : "overview";
+    document.querySelectorAll(".view").forEach((view) => view.classList.toggle("active", view.id === `view-${viewName}`));
+    document.querySelectorAll(".nav-item[data-view]").forEach((item) => item.classList.toggle("active", item.dataset.view === viewName));
+    const label = ({ overview: "Overview", community: "Community & Bots", schedules: "Schedules", activity: "Activity", integrations: "Integrations", settings: "Settings" })[viewName];
+    $("currentSection").textContent = label;
+    $("sidebar").classList.remove("open");
+    $("mobileMenu").setAttribute("aria-expanded", "false");
+    const overlay = $("mobileOverlay");
+    if (overlay) overlay.remove();
+  }
+
+  function openModal(mode, agent = null) {
+    lastFocusedElement = document.activeElement;
+    state.modalMode = mode;
+    $("agentFeedback").textContent = "";
+    $("agentForm").reset();
+    $("modalAgentId").value = agent?.id || "";
+    $("newAgentFields").classList.toggle("hidden", mode !== "create");
+    $("newAgentName").required = mode === "create";
+    $("newAgentKind").disabled = mode !== "create";
+    $("modalTitle").textContent = mode === "create" ? "Add a specialist" : `Configure ${agent?.name || "agent"}`;
+    $("modalDescription").textContent = mode === "create" ? "Create an independent agent profile and connect its Telegram identity." : "Update this agent's token and operating preferences.";
+    $("modalEyebrow").textContent = mode === "create" ? "ADD TO YOUR NETWORK" : "AGENT SETTINGS";
+    const kind = agent?.kind || $("newAgentKind").value;
+    if (agent) {
+      $("newAgentName").value = agent.name;
+      $("newAgentKind").value = agent.kind;
+    }
+    $("agentTokenFields").classList.remove("hidden");
+    $("modalDescription").textContent = mode === "create"
+      ? "Create a real Telegram bot profile and connect its bot identity. Embedded specialist skills are configured inside their host bot."
+      : "Update this bot's token and operating preferences, including its embedded specialist skills.";
+    renderAgentSettings(kind, agent?.config || {});
+    $("agentModal").classList.add("open");
+    $("agentModal").setAttribute("aria-hidden", "false");
+    window.setTimeout(() => {
+      const target = $("agentToken") || $("agentSettingsFields").querySelector("input,select,textarea");
+      target?.focus();
+    }, 60);
+  }
+
+  function closeModal() {
+    $("agentModal").classList.remove("open");
+    $("agentModal").setAttribute("aria-hidden", "true");
+    if (lastFocusedElement && typeof lastFocusedElement.focus === "function") lastFocusedElement.focus();
+    lastFocusedElement = null;
+  }
+
+  function toggleKindFields(kind) {
+    $("agentTokenFields").classList.remove("hidden");
+    $("modalDescription").textContent = "Create a real Telegram bot profile and connect its bot identity.";
+    renderAgentSettings(kind, {});
+  }
+
+  async function handleAgentSubmit(event) {
+    event.preventDefault();
+    const button = $("saveAgentButton");
+    button.disabled = true;
+    $("agentFeedback").textContent = "Saving…";
+    try {
+      let agentId = $("modalAgentId").value;
+      let kind = $("newAgentKind").value;
+      if (state.modalMode === "create") {
+        const name = $("newAgentName").value.trim();
+        const created = await api("/api/agents", { method: "POST", body: JSON.stringify({ kind, name }) });
+        agentId = created.id;
+      } else {
+        const current = state.agents.find((item) => item.id === agentId);
+        kind = current?.kind || kind;
+      }
+      const config = {};
+      $("agentSettingsFields").querySelectorAll("[data-setting-key]").forEach((field) => {
+        const key = field.dataset.settingKey;
+        let value = field.type === "checkbox" ? field.checked : field.value;
+        const schema = (agentType(kind).settings_fields || []).find((item) => item.key === key) || {};
+        if (schema.type === "number") value = Number(value);
+        if (schema.type === "list") value = value.split("\n").map((item) => item.trim()).filter(Boolean);
+        const parts = key.split(".");
+        let target = config;
+        for (const part of parts.slice(0, -1)) {
+          if (!target[part] || typeof target[part] !== "object" || Array.isArray(target[part])) target[part] = {};
+          target = target[part];
+        }
+        target[parts[parts.length - 1]] = value;
+      });
+      await api(`/api/agents/${encodeURIComponent(agentId)}`, { method: "PATCH", body: JSON.stringify({ config }) });
+      const token = $("agentToken").value.trim();
+      if (token) {
+        const connected = await api(`/api/agents/${encodeURIComponent(agentId)}/token`, { method: "POST", body: JSON.stringify({ token }) });
+        toast(`Connected @${connected.telegram_username || "Telegram bot"}`);
+      } else if (state.modalMode === "create") {
+        toast("Bot profile created. Add its Telegram token to bring it online.");
+      } else {
+        toast("Agent settings saved.");
+      }
+      closeModal();
+      await refreshAll();
+    } catch (error) {
+      $("agentFeedback").textContent = error.message;
+      toast(error.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function handleCardAction(action, agentId, skillKind = "") {
+    const agent = state.agents.find((item) => item.id === agentId);
+    if (!agent) return;
+    try {
+      if (action === "edit") openModal("edit", agent);
+      if (action === "skill-check") {
+        const skill = (agent.internal_skills || []).find((item) => item.kind === skillKind);
+        if (!skill) throw new Error("Embedded skill not found on this host bot.");
+        toast(`Quietly checking ${skill.name}…`);
+        const result = await api(`/api/agents/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(skillKind)}/capability-test`, { method: "POST", body: "{}" });
+        toast(`${skill.name} check passed. Nothing was posted to Telegram.`);
+        showCapabilityTest(result);
+      }
+      if (action === "start-stop") {
+        const verb = agent.enabled ? "stop" : "start";
+        await api(`/api/agents/${encodeURIComponent(agentId)}/${verb}`, { method: "POST", body: "{}" });
+        toast(`${agent.name} ${agent.enabled ? "stopped" : "starting"}.`);
+        await refreshAll();
+      }
+      if (action === "run") {
+        toast(`Running ${agent.name}…`);
+        const result = await api(`/api/agents/${encodeURIComponent(agentId)}/run`, { method: "POST", body: "{}" });
+        if (result.posted) toast(`${agent.name} report sent to the group.`);
+        else toast(result.not_posted_reason || `${agent.name} report generated but not sent.`);
+        showReport(result.report);
+      }
+      if (action === "capability-test" || action === "send-test-message") {
+        const sendTestMessage = action === "send-test-message";
+        if (sendTestMessage && !window.confirm(`Send one short test message from ${agent.name} to your Telegram group?`)) return;
+        toast(sendTestMessage ? `Checking ${agent.name} and sending one test ping…` : `Quietly checking ${agent.name}…`);
+        const result = await api(`/api/agents/${encodeURIComponent(agentId)}/capability-test`, {
+          method: "POST", body: JSON.stringify({ send_test_message: sendTestMessage }),
+        });
+        toast(sendTestMessage ? `${agent.name} test message sent.` : `${agent.name} checked. Nothing was posted to Telegram.`);
+        showCapabilityTest(result);
+        await refreshAll();
+      }
+    } catch (error) { toast(error.message, true); }
+  }
+
+  function showReport(report) {
+    const dialog = document.createElement("div");
+    dialog.className = "modal-backdrop open";
+    dialog.innerHTML = `<div class="modal" role="dialog" aria-modal="true"><div class="modal-header"><div><div class="eyebrow">AGENT REPORT</div><h2>Latest result</h2></div><button class="modal-close" aria-label="Close report">×</button></div><pre class="report-preview"></pre></div>`;
+    dialog.querySelector("pre").textContent = report || "No report content.";
+    const closeButton = dialog.querySelector("button");
+    closeButton.type = "button";
+    closeButton.addEventListener("click", () => dialog.remove());
+    dialog.addEventListener("click", (event) => { if (event.target === dialog) dialog.remove(); });
+    document.body.appendChild(dialog);
+    closeButton.focus();
+  }
+
+  function showCapabilityTest(result) {
+    const dialog = document.createElement("div");
+    dialog.className = "modal-backdrop open";
+    const checks = (result.checks || []).map((check) => {
+      const status = check.status === "pass" ? "PASS" : check.status === "warning" ? "CHECK" : "FAIL";
+      return `<div class="capability-check"><span class="capability-status ${safeText(check.status)}">${status}</span><div><strong>${safeText(check.name)}</strong><small>${safeText(check.detail)}</small></div></div>`;
+    }).join("");
+    dialog.innerHTML = `<div class="modal" role="dialog" aria-modal="true"><div class="modal-header"><div><div class="eyebrow">LIVE CAPABILITY CHECK</div><h2>${safeText(result.agent_name)} · results</h2><p>Real feature execution. Telegram is only messaged when you choose Send test.</p></div><button class="modal-close" aria-label="Close capability check">×</button></div><div class="capability-checks">${checks}</div><div class="eyebrow capability-preview-label">REAL FEATURE OUTPUT</div><pre class="report-preview"></pre></div>`;
+    dialog.querySelector("pre").textContent = result.report || "No report content.";
+    const closeButton = dialog.querySelector("button");
+    closeButton.type = "button";
+    closeButton.addEventListener("click", () => dialog.remove());
+    dialog.addEventListener("click", (event) => { if (event.target === dialog) dialog.remove(); });
+    document.body.appendChild(dialog);
+    closeButton.focus();
+  }
+
+  function bindEvents() {
+    document.querySelectorAll(".nav-item[data-view]").forEach((button) => button.addEventListener("click", () => showView(button.dataset.view)));
+    document.querySelectorAll("[data-go]").forEach((button) => button.addEventListener("click", () => showView(button.dataset.go)));
+    $("addAgentButton").addEventListener("click", () => openModal("create"));
+    $("addAgentButton2").addEventListener("click", () => openModal("create"));
+    $("modalClose").addEventListener("click", closeModal);
+    $("cancelAgentButton").addEventListener("click", closeModal);
+    $("agentModal").addEventListener("click", (event) => { if (event.target === $("agentModal")) closeModal(); });
+    $("agentForm").addEventListener("submit", handleAgentSubmit);
+    $("newAgentKind").addEventListener("change", (event) => toggleKindFields(event.target.value));
+    $("refreshButton").addEventListener("click", refreshAll);
+    $("refreshEvents").addEventListener("click", refreshAll);
+    $("eventSearch").addEventListener("input", (event) => { state.eventQuery = event.target.value || ""; renderEvents(); });
+    $("eventLevel").addEventListener("change", (event) => { state.eventFilter = event.target.value || "all"; renderEvents(); });
+    $("mobileMenu").addEventListener("click", () => {
+      const isOpen = $("sidebar").classList.toggle("open");
+      $("mobileMenu").setAttribute("aria-expanded", String(isOpen));
+      if (!$("mobileOverlay")) {
+        const overlay = document.createElement("div");
+        overlay.id = "mobileOverlay";
+        overlay.className = "mobile-overlay";
+        overlay.setAttribute("aria-hidden", "true");
+        overlay.addEventListener("click", () => {
+          $("sidebar").classList.remove("open");
+          $("mobileMenu").setAttribute("aria-expanded", "false");
+          overlay.remove();
+        });
+        document.body.appendChild(overlay);
+      }
+      const overlay = $("mobileOverlay");
+      if (overlay) overlay.classList.toggle("show", isOpen);
+    });
+    document.querySelectorAll(".filter-tab").forEach((button) => button.addEventListener("click", () => {
+      document.querySelectorAll(".filter-tab").forEach((item) => item.classList.remove("selected"));
+      button.classList.add("selected"); state.filter = button.dataset.filter; renderAgents();
+    }));
+    document.body.addEventListener("click", (event) => {
+      const target = event.target.closest("[data-action]");
+      if (target) handleCardAction(target.dataset.action, target.dataset.id, target.dataset.kind || "");
+    });
+    $("settingsForm").addEventListener("input", () => {
+      settingsDirty = true;
+      $("settingsFeedback").textContent = "Unsaved changes";
+    });
+    $("settingsForm").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const saveButton = event.submitter || $("settingsForm").querySelector('button[type="submit"]');
+      if (saveButton) saveButton.disabled = true;
+      $("settingsFeedback").textContent = "Saving…";
+      try {
+        await api("/api/settings", { method: "PUT", body: JSON.stringify({ telegram_group_id: $("groupChatId").value.trim(), timezone: $("timezoneInput").value.trim(), owner_user_id: $("ownerUserId").value.trim(), owner_display_name: $("ownerDisplayName").value.trim() || "The King", record_group_messages: $("recordGroupMessages").checked }) });
+        settingsDirty = false;
+        $("settingsFeedback").textContent = "Saved successfully.";
+        toast("Community settings saved.");
+        await refreshAll();
+      } catch (error) {
+        $("settingsFeedback").textContent = error.message || "Settings could not be saved.";
+        toast($("settingsFeedback").textContent, true);
+      } finally {
+        if (saveButton) saveButton.disabled = false;
+      }
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        const openDialogs = [...document.querySelectorAll(".modal-backdrop.open")];
+        const topDialog = openDialogs[openDialogs.length - 1];
+        if (topDialog) {
+          if (topDialog.id === "agentModal") closeModal();
+          else topDialog.remove();
+          return;
+        }
+        if ($("sidebar").classList.contains("open")) {
+          $("sidebar").classList.remove("open");
+          $("mobileMenu").setAttribute("aria-expanded", "false");
+          const overlay = $("mobileOverlay"); if (overlay) overlay.remove();
+        }
+        return;
+      }
+      if (event.key === "Tab" && $("agentModal").classList.contains("open")) {
+        const focusable = [...$("agentModal").querySelectorAll('button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),a[href],[tabindex]:not([tabindex="-1"])')]
+          .filter((item) => item.getClientRects().length > 0);
+        if (!focusable.length) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+      }
+    });
+  }
+
+  document.addEventListener("DOMContentLoaded", () => {
+    bindEvents();
+    refreshAll();
+    window.setInterval(() => {
+      if (!document.hidden) refreshAll();
+    }, 30000);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) refreshAll();
+    });
+  });
+})();
+
+  </script>
+</body>
+</html>
