@@ -1,6 +1,6 @@
 name: XROB Community
-description: "Cross-device XROB Community control centre with responsive full-width cards, independent Telegram specialists and safer dashboard refresh."
-version: "1.0.3"
+description: "XROB Community with coordinated King greetings, independent Telegram specialists, automatic Barça vs Real supporter rivalry and automatic result-based club rivalry."
+version: "1.0.6"
 slug: xrob_community
 init: false
 startup: services
