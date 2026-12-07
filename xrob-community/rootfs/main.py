@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import ast
+import csv
 import hashlib
+import io
 import re
 import tempfile
 import importlib.util
@@ -15,7 +17,7 @@ import sys
 import uuid
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
@@ -23,7 +25,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import Depends, FastAPI, HTTPException, Request, status
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel, Field
 from urllib.parse import quote, urlsplit
@@ -138,6 +140,23 @@ def init_db() -> None:
                 FOREIGN KEY(agent_id) REFERENCES agents(id) ON DELETE SET NULL
             );
             CREATE INDEX IF NOT EXISTS idx_events_created ON events(created_at DESC);
+            CREATE TABLE IF NOT EXISTS group_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_id TEXT NOT NULL,
+                message_id INTEGER,
+                direction TEXT NOT NULL CHECK(direction IN ('incoming','outgoing')),
+                agent_id TEXT,
+                sender_id TEXT,
+                sender_name TEXT NOT NULL DEFAULT '',
+                sender_username TEXT NOT NULL DEFAULT '',
+                message_type TEXT NOT NULL DEFAULT 'text',
+                message_text TEXT NOT NULL DEFAULT '',
+                telegram_date TEXT NOT NULL,
+                recorded_at TEXT NOT NULL,
+                FOREIGN KEY(agent_id) REFERENCES agents(id) ON DELETE SET NULL,
+                UNIQUE(chat_id, message_id, direction)
+            );
+            CREATE INDEX IF NOT EXISTS idx_group_messages_date ON group_messages(telegram_date DESC, id DESC);
             """
         )
         defaults = [
@@ -212,6 +231,18 @@ def init_db() -> None:
         conn.execute(
             "INSERT OR IGNORE INTO app_settings(key,value,updated_at) VALUES(?,?,?)",
             ("owner_display_name", "The King", utc_now()),
+        )
+        # Group conversation archiving is enabled by default for this requested
+        # release, but remains visible and switchable from Settings.
+        conn.execute(
+            "INSERT OR IGNORE INTO app_settings(key,value,updated_at) VALUES(?,?,?)",
+            ("record_group_messages", "1", utc_now()),
+        )
+        log_cutoff = (datetime.now(timezone.utc) - timedelta(days=180)).isoformat(timespec="seconds")
+        conn.execute("DELETE FROM group_messages WHERE telegram_date < ?", (log_cutoff,))
+        conn.execute(
+            "DELETE FROM group_messages WHERE id NOT IN "
+            "(SELECT id FROM group_messages ORDER BY id DESC LIMIT 50000)"
         )
 
 
@@ -320,6 +351,79 @@ def list_events(limit: int = 30) -> list[dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
+def record_group_message(
+    *, chat_id: str | int, message_id: int | None, direction: str, agent_id: str | None,
+    sender_id: str | int | None = None, sender_name: str = "", sender_username: str = "",
+    message_type: str = "text", message_text: str = "", telegram_date: int | str | None = None,
+) -> bool:
+    """Store one copy of a configured-group message; never archive private chats."""
+    if get_setting("record_group_messages", "1") != "1":
+        return False
+    target_group = str(get_setting("telegram_group_id", settings.telegram_group_id) or "").strip()
+    actual_chat = str(chat_id).strip()
+    if not target_group or actual_chat != target_group or direction not in {"incoming", "outgoing"}:
+        return False
+    try:
+        if isinstance(telegram_date, (int, float)):
+            stamp = datetime.fromtimestamp(float(telegram_date), timezone.utc).isoformat(timespec="seconds")
+        elif isinstance(telegram_date, str) and telegram_date.strip():
+            stamp = telegram_date.strip()[:64]
+        else:
+            stamp = utc_now()
+    except (OverflowError, OSError, ValueError):
+        stamp = utc_now()
+    with connection() as conn:
+        cur = conn.execute(
+            """INSERT OR IGNORE INTO group_messages
+               (chat_id,message_id,direction,agent_id,sender_id,sender_name,sender_username,
+                message_type,message_text,telegram_date,recorded_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+            (actual_chat, int(message_id) if message_id is not None else None, direction, agent_id,
+             str(sender_id or "")[:64], str(sender_name or "")[:160], str(sender_username or "")[:80],
+             str(message_type or "text")[:32], str(message_text or "")[:12000], stamp, utc_now()),
+        )
+        inserted = cur.rowcount > 0
+        # Keep the archive useful without allowing an unattended group to grow
+        # the Home Assistant database forever. The export remains complete for
+        # the retained period (180 days, at most 50,000 records).
+        if inserted and int(cur.lastrowid or 0) % 500 == 0:
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=180)).isoformat(timespec="seconds")
+            conn.execute("DELETE FROM group_messages WHERE telegram_date < ?", (cutoff,))
+            conn.execute(
+                "DELETE FROM group_messages WHERE id NOT IN "
+                "(SELECT id FROM group_messages ORDER BY id DESC LIMIT 50000)"
+            )
+        return inserted
+
+
+def group_log_stats() -> dict[str, Any]:
+    with connection() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS total, MAX(telegram_date) AS latest FROM group_messages"
+        ).fetchone()
+    return {
+        "enabled": get_setting("record_group_messages", "1") == "1",
+        "total": int(row["total"] or 0),
+        "latest": row["latest"] or "",
+        "group_id": get_setting("telegram_group_id", settings.telegram_group_id),
+    }
+
+
+def _group_message_rows():
+    with connection() as conn:
+        cursor = conn.execute(
+            """SELECT gm.*, CASE WHEN gm.agent_id IS NULL THEN 'Group member' ELSE COALESCE(a.name, 'Removed bot') END AS agent_name
+               FROM group_messages gm LEFT JOIN agents a ON a.id=gm.agent_id
+               ORDER BY gm.id ASC"""
+        )
+        while True:
+            batch = cursor.fetchmany(500)
+            if not batch:
+                break
+            for row in batch:
+                yield dict(row)
+
+
 def update_offset(agent_id: str, offset: int) -> None:
     update_agent(agent_id, poll_offset=offset)
 
@@ -345,6 +449,7 @@ class TelegramHub:
         self._started = False
         self.poll_errors: dict[str, str] = {}
         self.last_poll_success: dict[str, str] = {}
+        self.group_access: dict[str, str] = {}
 
     async def start(self) -> None:
         if self._started:
@@ -455,7 +560,57 @@ class TelegramHub:
         except RuntimeError as exc:
             raise ValueError(str(exc)) from None
         result = payload.get("result") or {}
-        return {"id": result.get("id"), "username": result.get("username"), "first_name": result.get("first_name")}
+        return {
+            "id": result.get("id"),
+            "username": result.get("username"),
+            "first_name": result.get("first_name"),
+            "can_read_all_group_messages": result.get("can_read_all_group_messages"),
+            "can_join_groups": result.get("can_join_groups"),
+        }
+
+    async def _check_group_access(self, client: httpx.AsyncClient, token: str, agent_id: str) -> None:
+        """Check whether Telegram will deliver ordinary group messages to this bot."""
+        try:
+            group_id = resolve_group_chat_id()
+            if not group_id:
+                self.group_access[agent_id] = "no_group"
+                return
+            me_response = await client.get(f"https://api.telegram.org/bot{token}/getMe")
+            me_payload = self._telegram_payload(me_response, token)
+            me = me_payload.get("result") or {}
+            can_read_all = me.get("can_read_all_group_messages") is True
+            member_status = ""
+            if me.get("id"):
+                try:
+                    member_response = await client.get(
+                        f"https://api.telegram.org/bot{token}/getChatMember",
+                        params={"chat_id": group_id, "user_id": me["id"]},
+                    )
+                    member_payload = self._telegram_payload(member_response, token)
+                    member = member_payload.get("result") or {}
+                    member_status = str(member.get("status") or "")
+                    if member_status in {"left", "kicked"} or (member_status == "restricted" and member.get("is_member") is False):
+                        self.group_access[agent_id] = "not_in_group"
+                        return
+                    if member_status in {"administrator", "creator"}:
+                        self.group_access[agent_id] = "admin"
+                        return
+                except Exception:
+                    # Telegram may limit getChatMember for non-admin bots.
+                    # The getMe privacy capability still provides useful data.
+                    pass
+            if can_read_all:
+                self.group_access[agent_id] = "all_messages"
+                return
+            self.group_access[agent_id] = "privacy_mode"
+            db.add_event(
+                agent_id, "telegram",
+                "Telegram may hide ordinary group messages from this bot. Disable Group Privacy in @BotFather or make the bot a group admin, then remove and re-add it.",
+                "warning",
+            )
+        except Exception as exc:
+            self.group_access[agent_id] = "unknown"
+            db.add_event(agent_id, "telegram", f"Could not verify group-message access ({type(exc).__name__}).", "warning")
 
     @staticmethod
     def _split_telegram_text(text: str, limit: int = 4096) -> list[str]:
@@ -489,7 +644,14 @@ class TelegramHub:
                     if reply_to and index == 0:
                         payload["reply_parameters"] = {"message_id": reply_to, "allow_sending_without_reply": True}
                     response = await client.post(f"https://api.telegram.org/bot{token}/sendMessage", json=payload)
-                    self._telegram_payload(response, token)
+                    telegram_result = self._telegram_payload(response, token).get("result") or {}
+                    db.record_group_message(
+                        chat_id=chat_id, message_id=telegram_result.get("message_id"), direction="outgoing",
+                        agent_id=agent_id, sender_id=(telegram_result.get("from") or {}).get("id"),
+                        sender_name=agent.get("name", "XROB bot"),
+                        sender_username=agent.get("telegram_username") or "", message_type="text",
+                        message_text=chunk, telegram_date=telegram_result.get("date"),
+                    )
         except httpx.HTTPError as exc:
             # Never persist raw request URLs: they contain the bot token.
             raise RuntimeError(f"Telegram network request failed ({type(exc).__name__}).") from None
@@ -522,7 +684,15 @@ class TelegramHub:
                             data=data,
                             files={"photo": ("football-pro-matchday.png", card, "image/png")},
                         )
-                        self._telegram_payload(response, token)
+                        telegram_result = self._telegram_payload(response, token).get("result") or {}
+                    db.record_group_message(
+                        chat_id=chat_id, message_id=telegram_result.get("message_id"), direction="outgoing",
+                        agent_id=agent_id, sender_id=(telegram_result.get("from") or {}).get("id"),
+                        sender_name=agent.get("name", "Football Pro"),
+                        sender_username=agent.get("telegram_username") or "", message_type="photo",
+                        message_text=(str(caption or "") + " [Football Pro match card]").strip(),
+                        telegram_date=telegram_result.get("date"),
+                    )
                     db.add_event(agent_id, "media", "Delivered one combined Football Pro match card with each club crest beside its team name.")
                     return 1
                 except RuntimeError as exc:
@@ -542,6 +712,7 @@ class TelegramHub:
         timeout = httpx.Timeout(connect=10, read=40, write=15, pool=10)
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
+                await self._check_group_access(client, token, agent_id)
                 try:
                     await self._discard_pending_updates(client, token)
                 except Exception as exc:
@@ -634,6 +805,30 @@ class TelegramHub:
             return
         db.mark_seen(agent_id)
 
+        is_group = chat_type in {"group", "supergroup"}
+        configured_group = str(db.get_setting("telegram_group_id", settings.telegram_group_id) or "").strip()
+        owner_id = str(db.get_setting("owner_user_id", "") or "").strip()
+        sender_id = str(sender.get("id", "") or "").strip()
+        # If the owner is configured but the group ID is still blank, bind the
+        # first group in which the owner speaks. Later greetings remain scoped
+        # to that one community group.
+        if is_group and not configured_group and owner_id and sender_id and secrets.compare_digest(owner_id, sender_id):
+            configured_group = str(chat_id).strip()
+            db.set_setting("telegram_group_id", configured_group)
+            db.add_event(agent_id, "settings", "Automatically linked the community group when the King spoke.")
+
+        if is_group and sender.get("is_bot") is not True:
+            media_keys = ("photo", "video", "voice", "video_note", "document", "sticker", "animation", "audio", "location", "contact", "poll", "venue")
+            message_type = next((key for key in media_keys if message.get(key)), "text" if text else "service")
+            display_name = " ".join(str(sender.get(key) or "").strip() for key in ("first_name", "last_name")).strip()
+            db.record_group_message(
+                chat_id=chat_id, message_id=message_id, direction="incoming", agent_id=None,
+                sender_id=sender_id, sender_name=display_name or str(sender.get("username") or "Group member"),
+                sender_username=str(sender.get("username") or ""), message_type=message_type,
+                message_text=text or (f"[{message_type}]" if message_type != "service" else "[group service event]"),
+                telegram_date=message.get("date"),
+            )
+
         # Service messages contain new_chat_members but often have no text.
         joined = message.get("new_chat_members") or []
         if agent.get("kind") == "community" and chat_type in {"group", "supergroup"} and joined:
@@ -651,14 +846,12 @@ class TelegramHub:
 
         me = agent.get("telegram_username") or ""
         command, argument, addressed = self._parse_message(text, me, agent["kind"])
-        is_group = chat_type in {"group", "supergroup"}
-        configured_group = str(db.get_setting("telegram_group_id", settings.telegram_group_id) or "").strip()
-        owner_id = str(db.get_setting("owner_user_id", "") or "").strip()
-        sender_id = str(sender.get("id", "") or "").strip()
         king_speaking = bool(
             is_group and configured_group and str(chat_id).strip() == configured_group
             and owner_id and sender_id and secrets.compare_digest(owner_id, sender_id)
         )
+        if king_speaking:
+            self.group_access[agent_id] = "observed"
 
         # When Telegram forwards a King's ordinary group message to each bot,
         # each specialist greets him once in its own voice. Addressed commands
@@ -1125,6 +1318,7 @@ class SettingsUpdate(BaseModel):
     timezone: str = Field(default="Africa/Casablanca", min_length=3, max_length=64)
     owner_user_id: str = Field(default="", max_length=40)
     owner_display_name: str = Field(default="The King", min_length=1, max_length=48)
+    record_group_messages: bool = True
 
 
 @asynccontextmanager
@@ -1196,6 +1390,7 @@ def _safe_agent(agent: dict[str, Any]) -> dict[str, Any]:
         "online": bool(task and not task.done()) and not bool(hub.poll_errors.get(agent["id"])),
         "poll_error": hub.poll_errors.get(agent["id"], ""),
         "last_poll_success": hub.last_poll_success.get(agent["id"], ""),
+        "group_access": hub.group_access.get(agent["id"], "unknown"),
         "telegram_username": agent["telegram_username"],
         "config": agent["config"],
         "last_scheduled_date": agent["last_scheduled_date"],
@@ -1316,6 +1511,7 @@ async def overview(_: str = Depends(require_admin)):
         "timezone": db.get_setting("timezone", settings.timezone),
         "king_configured": bool(db.get_setting("owner_user_id", "").strip()),
         "owner_display_name": db.get_setting("owner_display_name", "The King"),
+        "group_logs": db.group_log_stats(),
         "providers": {
             "weather": {"name": "Open-Meteo", "configured": True},
             "football": {"name": "Open-Matchday fixtures rendered in a combined club-crest match card", "configured": True},
@@ -2201,8 +2397,11 @@ async def read_settings(_: str = Depends(require_admin)):
         "timezone": db.get_setting("timezone", settings.timezone),
         "owner_user_id": db.get_setting("owner_user_id", ""),
         "owner_display_name": db.get_setting("owner_display_name", "The King"),
+        "record_group_messages": db.get_setting("record_group_messages", "1") == "1",
+        "group_log_stats": db.group_log_stats(),
+        "group_message_access": {item["id"]: hub.group_access.get(item["id"], "unknown") for item in db.list_agents()},
         "football_provider_configured": True,
-        "football_provider": "Open-Matchday fixtures with one composed match card and inline club crests",
+        "football_provider": "Open-Matchday fixtures with one composed match card, inline club crests and league marks",
     }
 
 
@@ -2224,6 +2423,7 @@ async def write_settings(payload: SettingsUpdate, _: str = Depends(require_admin
     db.set_setting("timezone", timezone_name)
     db.set_setting("owner_user_id", owner_user_id)
     db.set_setting("owner_display_name", owner_display_name[:48])
+    db.set_setting("record_group_messages", "1" if payload.record_group_messages else "0")
     # Keep agents on the global timezone unless an individual agent already has a custom override.
     for agent in db.list_agents():
         config = dict(agent["config"])
@@ -2237,6 +2437,49 @@ async def write_settings(payload: SettingsUpdate, _: str = Depends(require_admin
 @app.get("/api/events")
 async def events(limit: int = 30, _: str = Depends(require_admin)):
     return db.list_events(limit)
+
+
+@app.get("/api/group-logs")
+async def group_logs(_: str = Depends(require_admin)):
+    return db.group_log_stats()
+
+
+@app.get("/api/group-logs/export.csv")
+async def export_group_logs_csv(_: str = Depends(require_admin)):
+    def generate():
+        buffer = io.StringIO()
+        writer = csv.DictWriter(buffer, fieldnames=[
+            "telegram_date", "direction", "sender_name", "sender_username", "sender_id",
+            "agent_name", "message_type", "message_text", "chat_id", "message_id",
+        ])
+        writer.writeheader()
+        yield buffer.getvalue()
+        for row in db._group_message_rows():
+            buffer.seek(0); buffer.truncate(0)
+            values = {}
+            for key in writer.fieldnames:
+                value = str(row.get(key, "") or "")
+                first_content = value.lstrip(" \t\r\n")[:1]
+                if first_content in {"=", "+", "-", "@"}:
+                    value = "'" + value
+                values[key] = value
+            writer.writerow(values)
+            yield buffer.getvalue()
+    return StreamingResponse(
+        generate(), media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="xrob-telegram-group-log.csv"'},
+    )
+
+
+@app.get("/api/group-logs/export.jsonl")
+async def export_group_logs_jsonl(_: str = Depends(require_admin)):
+    def generate():
+        for row in db._group_message_rows():
+            yield json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n"
+    return StreamingResponse(
+        generate(), media_type="application/x-ndjson",
+        headers={"Content-Disposition": 'attachment; filename="xrob-telegram-group-log.jsonl"'},
+    )
 
 
 if __name__ == "__main__":
