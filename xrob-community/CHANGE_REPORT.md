@@ -1,51 +1,51 @@
-# Change report — XROB Community v1.7.1
+# Change report — XROB Community v1.8.0
 
-## Modified files
+## Added
+- `rootfs/init.py` — single production Python entrypoint containing the API, SQLite layer, Telegram transport, Community Brain, six real bot implementations, five embedded skills, routing, autonomous scheduler, event bus and report API.
+- `ROADMAP.md` — report-driven development plan and release gate.
+- `tests/test_embedded_skills.py` — regression coverage for embedded skills, migrations, startup order and the single-file runtime (renamed from `tests/test_virtual_agents.py`).
 
-- `config.yaml`: advanced add-on version to 1.7.1; no port, ingress, architecture, or secret-setting names changed.
-- `rootfs/main.py`: adds idempotent normalized cleanup for retired profiles and their runtime/publication/reply/cooldown records; excludes retired kinds from database list/detail reads; makes unsupported profile serialization fail-safe; adds Telegram token URL redaction and disables HTTPX/HTTPCore request URL INFO logging.
-- `tests/test_virtual_agents.py`: tests stale retired rows against `/api/overview` and `/api/agents`, safe serialization of unknown kinds, and case/whitespace-normalized cleanup.
-- `tests/test_credential_transport.py`: verifies HTTP request logs redact token URLs and HTTPX/HTTPCore request logging is suppressed.
-- `README.md`: documents the v1.7.1 upgrade fixes and security behavior.
-- `RELEASE_NOTES.md`: adds v1.7.1 notes and the required credential rotation warning for previously exposed tokens.
+## Deleted
+- `rootfs/main.py` — replaced by `rootfs/init.py`.
+- `rootfs/agents/__init__.py`
+- `rootfs/agents/_virtual_base.py`
+- `rootfs/agents/barca_fan.py`
+- `rootfs/agents/community.py`
+- `rootfs/agents/footballpro.py`
+- `rootfs/agents/intelligence_keeper.py`
+- `rootfs/agents/league_race.py`
+- `rootfs/agents/madrid_fan.py`
+- `rootfs/agents/quality_guardian.py`
+- `rootfs/agents/solarbot.py`
+- `rootfs/agents/squad_scout.py`
+- `rootfs/agents/transfer_radar.py`
+- `rootfs/agents/weatherpro.py`
+- `tests/test_virtual_agents.py` — renamed to `tests/test_embedded_skills.py`.
+- `IDEAS_BACKLOG.md` — replaced by the architecture-aligned `ROADMAP.md`.
+- Runtime GitHub self-updater endpoints and UI controls (removed from the old `rootfs/main.py` / `rootfs/www/index.html` implementation).
 
-## Added files
+## Modified
+- `Dockerfile` — copies and compiles only `/app/init.py`; no runtime agent folder.
+- `config.yaml` — release version `1.8.0`.
+- `rootfs/run.sh` — starts `/app/init.py`.
+- `rootfs/www/index.html` — removes separate virtual-agent and updater UI, adds embedded-skill settings/test buttons and the Community Brain report download.
+- `README.md` — documents the six-bot/five-skill design, commands, setup and limitations.
+- `RELEASE_NOTES.md` — records the v1.8.0 changes.
+- `tests/test_credential_transport.py` — imports the new single runtime module.
+- `tests/test_fan_agents.py` — imports the new runtime and removes updater-specific test assumptions.
+- `tests/test_local_ai.py` — tests the `CommunityBrain` class.
+- `tests/test_manual_report_delivery.py` — tests the real-bot delivery path without virtual-agent branches.
+- `tests/test_web_research.py` — tests the embedded-skill research base.
 
-- None.
+## Database migration
+- Legacy Transfer Radar, Squad & Injury Scout and League Race profiles are migrated into `Football Pro.config.internal_skills`.
+- Legacy Intelligence Keeper and Quality Guardian profiles are migrated into `Community President.config.internal_skills`.
+- Per-skill options, disabled monitoring preferences, stable runtime state and deduplication identity are retained; non-canonical legacy skill state IDs are consolidated into each skill's stable ID.
+- The five separate specialist profile rows are removed. Their event destinations remain valid and are dispatched through the host bot.
+- The four previously retired specialists and Prediction League data remain retired.
+- General group archive, diagnostic history, six real bot credentials, encryption key and unrelated settings are preserved.
 
-## Deleted files
-
-- None beyond the four specialist files already deleted in v1.7.0.
-
-## Inspected and retained
-
-- All 11 active agent modules, the local-only AI layer, RSS research, Telegram polling/delivery, Home Assistant API integration, dashboard files, requirements, Dockerfile, build config, run script and existing data schema remain in place.
-- No additional dependencies or paid services were added.
-
-## Database migration behavior
-
-- Re-runs removal of the four retired kinds using `lower(trim(kind))`, so mixed-case or padded legacy values are cleaned.
-- Removes associated agent events, runtime state, autonomous publication rows, reply-memory entries and response cooldowns, then removes the stale agent profiles.
-- Drops the retired prediction-only table if it still exists.
-- Preserves unrelated agent profiles and credentials, current configuration, encryption key, general group messages and diagnostic events.
-- Active agent listing/detail queries also hide these retired kinds as a fail-safe if database cleanup is delayed or a partial package is deployed. Unknown non-retired plugin records serialize as inactive/unsupported and do not crash dashboard APIs.
-
-## Security behavior
-
-- HTTPX and HTTPCore request URL INFO logs are suppressed because Telegram embeds bot tokens in URL paths.
-- A log filter redacts Telegram Bot API token URLs if such a URL is included in a propagated log record.
-- Previously exposed bot tokens cannot be revoked by software; the owner must rotate them in BotFather and update the replacement values in the app.
-
-## Verification
-
-- `pytest -q`: **110 passed, 21 subtests passed**.
-- Python compilation passed.
-- YAML validation passed.
-- Dashboard JavaScript, CSS and static HTML checks passed (dashboard assets unchanged from v1.7.0).
-- Regression tests execute the overview and agent-list route functions with a simulated stale `fact_checker` row and confirm no HTTP 500 occurs.
-- ZIP integrity and tests against extracted packaged sources must be confirmed before release.
-- Live Telegram, real Home Assistant deployment and real local-model inference remain untested here.
-
-## Root cause from uploaded log
-
-The log shows `/api/overview` and `/api/agents` failing inside `_safe_agent()` because the database returned `kind='fact_checker'` after that agent type had been removed from the v1.7.0 registry. The API assumed every stored row mapped to an installed plugin and raised `ValueError`, causing HTTP 500. v1.7.1 filters retired profiles at database read time, repeats cleanup during startup and safely handles unsupported records.
+## Preserved / unchanged
+- `build.yaml`, `rootfs/requirements.txt`, `icon.png`, `logo.png`, `rootfs/www/logo.png` and the six real Telegram bot identities.
+- No new paid API, cloud AI account or Python runtime dependency is introduced.
+- Development tests stay separate under `tests/` and are not copied into the Docker runtime image.
