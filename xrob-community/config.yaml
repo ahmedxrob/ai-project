@@ -1,6 +1,6 @@
 name: XROB Community
-description: "XROB Community control centre with verified King greetings, new-member welcomes and Football Pro match cards."
-version: 1.0.1
+description: "XROB Community control centre with group-wide King greetings, downloadable Telegram logs, Football Pro league match cards and a smarter Community President."
+version: 1.0.2
 slug: xrob_community
 init: false
 startup: services
