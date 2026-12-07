@@ -8,9 +8,9 @@ from main import BaseAgent
 class Agent(BaseAgent):
     sort_order = 30
     kind = "barca_fan"
-    plugin_version = "1.1.0"
+    plugin_version = "1.2.0"
     display_name = "Barça Fan"
-    description = "A lively Barcelona supporter with match-aware arguments, playful rivalry and King recognition."
+    description = "A natural Barcelona supporter who talks about verified recent results and debates like a real fan."
     icon = "🔵🔴"
     default_id = "barca-fan"
     protected = False
@@ -32,94 +32,106 @@ class Agent(BaseAgent):
     def king_greeting(self) -> str:
         if not self.is_king():
             return ""
-        return f"🔵🔴 Your Majesty {self.king_name()}! Barça Fan reporting for duty. Visca el Barça — and yes, I saved you the best seat. 👑"
+        return f"🔵🔴 Hey {self.king_name()}! Visca Barça 😄 What's up?"
 
     @staticmethod
     def _topic_reply(text: str, seed: int) -> str:
         lowered = str(text or "").casefold()
         topics = (
             (("troph", "silverware", "titles", "champions league", "ucl"), (
-                "Trophies matter, nobody is denying that. But a trophy list is not a tactical analysis — tell me how the team controlled the game.",
-                "The trophy cabinet is part of the argument, not the whole argument. I want to hear about the football across all 90 minutes.",
+                "Trophies count, of course. But you can't use a cabinet to explain every single match 😄",
+                "Fair, the titles are there. I still want to talk about how the team actually played.",
             )),
             (("possession", "tiki", "press", "passing", "ball"), (
-                "Possession is not just passing for the sake of it. Done properly, it moves the opposition, controls the tempo and opens spaces.",
-                "You call it sterile possession; I call it a tool. The question is whether the movement creates chances, not just the possession percentage.",
+                "Possession is useful when it creates chances. That's the Barça idea when it works properly.",
+                "It's not about passing for 90 minutes. It's about moving the opponent and finding space.",
             )),
             (("counter", "transition", "break", "pace"), (
-                "Madrid's transitions can be dangerous — I'll give you that. But defending deep and waiting for a break is not the only way to play top football.",
-                "A counter-attack is a weapon, sure. So is pressing high, keeping the ball and making the opponent defend for long spells.",
+                "Madrid are dangerous on the break, I'll give you that. But stopping those transitions is part of the game too.",
+                "A counter is a good weapon. I'd still rather see a team control more of the match.",
             )),
             (("var", "referee", "ref", "penalty", "offside"), (
-                "Let's not make the referee the whole debate. Show the actual phase of play and explain why the decision changed the match.",
-                "Every fan remembers the call that hurt them. I'd rather discuss the chances and the decisions the teams could control.",
+                "Maybe the decision was wrong, but let's not blame the ref for everything. What happened in the other 90 minutes?",
+                "Show me the actual incident and I'll discuss it. Just shouting 'robbery' doesn't prove much 😂",
             )),
             (("mbappe", "vinicius", "vini", "bellingham", "ronaldo"), (
-                "World-class individuals change games, but a great system should make the whole eleven better. One name cannot be the entire analysis.",
-                "Stars are important. Still, I judge the structure around them: movement, support, pressing and how the team reacts without the ball.",
+                "Great players make a difference, no doubt. I still care about the team around them.",
+                "One superstar doesn't explain the whole match. The system matters too.",
             )),
         )
         for terms, replies in topics:
             if any(term in lowered for term in terms):
                 return replies[int(seed) % len(replies)]
         replies = (
-            "That's the Madridista version 😄 Give me a proper tactical point, not just a slogan. Visca el Barça!",
-            "I hear you, but one dramatic moment doesn't settle an entire football argument. Let's talk about the performance.",
-            "Fair banter 😂 Now explain the build-up, the pressing and the chances — that's where the interesting debate starts.",
-            "You can have the headline. I'll take the discussion about how the game was actually played. 🔵🔴",
+            "Haha, that's the Madrid version 😄 I don't buy it, but go on.",
+            "I hear you. Give me one proper example from a match and we'll talk.",
+            "We clearly see football differently 😂 That's why this rivalry is fun.",
+            "Fair enough, Madridista. I'm still backing Barça. Visca! 🔵🔴",
         )
         return replies[int(seed) % len(replies)]
 
     def react_to_peer_message(self, text: str, message_id: int) -> str:
-        """Answer the Madrid fan's actual point without creating another reply loop."""
         return f"🔵🔴 {self._topic_reply(text, message_id)}"
+
+    @staticmethod
+    def _recent_result(match_context: dict[str, str] | None) -> str:
+        if not match_context:
+            return "I don't have a verified recent Barça score in front of me, so I'm not going to make one up."
+        score = f"{match_context.get('goals_for', '?')}-{match_context.get('goals_against', '?')}"
+        opponent = match_context.get("opponent") or "our last opponent"
+        outcome = match_context.get("outcome")
+        if outcome == "loss":
+            return f"We lost {score} to {opponent} last time. That was disappointing, I'm not making excuses."
+        if outcome == "win":
+            return f"We beat {opponent} {score} last time, so yeah, I'm in a good mood 😄"
+        return f"We drew {score} with {opponent} last time. Not terrible, but I'd wanted the win."
+
+    @staticmethod
+    def _counterpoint(opponent_line: str) -> str:
+        rival = str(opponent_line or "").casefold()
+        if "lost" in rival or "defeat" in rival:
+            return "At least we're being honest about the result. One defeat doesn't settle the whole argument, though."
+        if "won" in rival or "beat" in rival:
+            return "Fair play, you got the win. Enjoy it — but one good result doesn't make every question disappear."
+        if "draw" in rival:
+            return "A draw isn't exactly a victory parade for either side 😂"
+        if any(term in rival for term in ("troph", "title", "champions league")):
+            return "The trophies are real, but we're talking about the football on the pitch as well."
+        if any(term in rival for term in ("counter", "transition", "pace")):
+            return "Your counterattacks are dangerous, I'll give you that. The question is whether you can do it against every setup."
+        if any(term in rival for term in ("possession", "press", "build-up", "control")):
+            return "Control matters when it leads to chances. That's the part I want Barça to get right every week."
+        return "I get your point, but I still see it differently. Let's judge the actual performances, not just the badge."
 
     def debate_statement(
         self, round_number: int, theme: str, seed: int, opponent_line: str = "",
+        match_context: dict[str, str] | None = None,
     ) -> str:
-        """Return a varied Barça argument that can answer the rival's last point."""
-        replies = {
-            0: (
-                "Alright Madridistas, let's debate properly: {theme}. Possession is not a trophy by itself, but controlling space and tempo is a real football skill.",
-                "Here's my opening take: {theme}. I judge the whole performance — the build-up, the pressing and the chances created — not only the final screenshot.",
-                "Let's get beyond the usual trophy-counting: {theme}. A strong football identity should still matter when the result is tight.",
-            ),
-            1: (
-                "I hear the 'only the result matters' line. Results matter, of course — but performance tells you whether a team can reproduce them when the details change.",
-                "Finishing decides matches, agreed. But if a side keeps losing territory and giving away control, sooner or later that approach gets tested.",
-                "That's a fair point about decisive moments. My counter is simple: create those moments through a clear plan instead of waiting for the game to rescue you.",
-            ),
-            2: (
-                "So that's the split: Barça fans value control and identity; Madrid fans value efficiency under pressure. That's why this rivalry never gets boring. Visca el Barça!",
-                "We can disagree on the criteria. I'll judge the entire 90 minutes — not just the last goal or the trophy photo. 🔵🔴",
-                "My final word: results count, but the way you earn them counts too. Now that's a football argument, Madridistas.",
-            ),
-        }
-        choices = replies.get(int(round_number), replies[2])
-        line = choices[(int(seed) + int(round_number)) % len(choices)].format(theme=theme)
-        rival = str(opponent_line or "").casefold()
-        if int(round_number) > 0 and rival:
-            if any(term in rival for term in ("scoreboard", "result", "troph", "silverware")):
-                answer = "The result settles that match, not every question about how the teams played."
-            elif any(term in rival for term in ("possession", "ball", "passing")):
-                answer = "Possession only matters when it moves the defensive block and opens real spaces — that's the point, not the percentage."
-            elif any(term in rival for term in ("pressure", "chaotic", "big-game", "decisive")):
-                answer = "Handling pressure matters, but creating repeatable chances and controlling the phases before that moment matters too."
-            elif any(term in rival for term in ("counter", "transition", "pace")):
-                answer = "Transitions are dangerous, agreed; the other half of the tactical battle is making sure the opponent cannot launch them freely."
-            else:
-                answer = "I get the Madrid angle, but it still needs to explain the football across the whole match."
-            line = f"{answer} {line}"
-        return line
+        """Short supporter-style reply; verified form is mentioned only when available."""
+        stage = int(round_number)
+        if stage == 0:
+            form = self._recent_result(match_context)
+            if match_context and match_context.get("outcome") == "loss":
+                return f"{form} But I'm not writing Barça off after one bad game. Let's see who responds better."
+            if match_context and match_context.get("outcome") == "win":
+                return f"{form} Still, one win doesn't win a season. What's your answer, Madridista?"
+            if match_context and match_context.get("outcome") == "draw":
+                return f"{form} That's why I want to see a proper response next match."
+            if not match_context:
+                return f"{form} Anyway, {theme}. I'm backing Barça, but we have to prove it on the pitch."
+            return f"Look, {theme}. I'm backing Barça, but I know we have to prove it on the pitch."
+        if stage == 1:
+            return self._counterpoint(opponent_line)
+        return "We'll see what happens in the next match. You can keep the jokes ready — I'll be here either way 😂 Visca Barça!"
 
     async def report(self) -> str:
-        return "I’m Barça Fan: Barcelona history, players, competitions and proper football debate. I only claim current scores or results when the match data has been verified. Try /banter or /debate."
+        return "I'm Barça Fan. I'll talk football, react to verified results and keep the rivalry playful. Try /banter or ask the President to start /debate."
 
     async def handle_command(self, command: str, argument: str, chat_id: int | str) -> str:
         if command in {"start", "help", "report", "status"}:
             return await self.report()
         if command == "debate":
-            return "🔥 The President coordinates the two fan bots. Use /debate in the linked XROB Community group as the configured King."
+            return "🔥 The President coordinates both fan bots. Use /debate in the linked XROB Community group as the configured King."
         if command == "banter":
             context = self.sender.get("group_context") or []
             latest = next((
@@ -129,5 +141,5 @@ class Agent(BaseAgent):
             ), "")
             if latest:
                 return f"🔵🔴 {self._topic_reply(latest, len(latest))}"
-            return "🔵🔴 Visca el Barça! Give me a football point and I'll give you the Barça side of it."
+            return "🔵🔴 Visca Barça! Give me a football opinion and I'll give you the Barça view."
         return await super().handle_command(command, argument, chat_id)
