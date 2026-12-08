@@ -35,7 +35,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 from pydantic import BaseModel, Field
 
 # --- Configuration and secret storage ---
-APP_VERSION = os.getenv("APP_VERSION", "2.0.0").strip() or "2.0.0"
+APP_VERSION = os.getenv("APP_VERSION", "2.1.0").strip() or "2.1.0"
 @dataclass(frozen=True)
 class Settings:
     admin_username: str = os.getenv("ADMIN_USERNAME", "admin")
@@ -1481,7 +1481,7 @@ class TelegramHub:
         self, agent_id: str, chat_id: str | int, text: str, specialist: BaseAgent | None = None,
         reply_to: int | None = None,
     ) -> int:
-        """Deliver a specialist report. Football Pro can replace text with one composed match card."""
+        """Deliver a specialist report; Football Pro can attach a combined fixture or results card."""
         if specialist and specialist.is_king():
             text = specialist.address_king(text)
         text = clean_telegram_text(text)
@@ -1490,7 +1490,7 @@ class TelegramHub:
                 card = await specialist.telegram_report_card()
             except Exception as exc:
                 card = None
-                db.add_event(agent_id, "media", f"Match-card rendering failed ({type(exc).__name__}); using text-only delivery.", "warning")
+                db.add_event(agent_id, "media", f"Football report-card rendering failed ({type(exc).__name__}); using text-only delivery.", "warning")
             if card:
                 agent = db.get_agent(agent_id)
                 if not agent or not agent.get("token_enc"):
@@ -1503,14 +1503,14 @@ class TelegramHub:
                 caption = clean_telegram_text(caption)
                 try:
                     await self.send_agent_photo(agent_id, chat_id, card, caption, reply_to=reply_to,
-                                                filename="football-pro-matchday.png")
-                    db.add_event(agent_id, "media", "Delivered one combined Football Pro match card with each club crest beside its team name.")
+                                                filename="football-pro-report.png")
+                    db.add_event(agent_id, "media", "Delivered one combined Football Pro visual report card.")
                     return 1
                 except RuntimeError as exc:
                     # A clear Telegram API rejection (not a timeout) may be recoverable as text.
                     if not str(exc).startswith("Telegram API error 400:"):
                         raise
-                    db.add_event(agent_id, "media", "Telegram rejected the match card; sent the fixture report as text instead.", "warning")
+                    db.add_event(agent_id, "media", "Telegram rejected the football report card; sent the report as text instead.", "warning")
                 except httpx.HTTPError as exc:
                     # A timeout is ambiguous: do not send a second message that could duplicate a successful upload.
                     raise RuntimeError(f"Telegram match-card upload failed ({type(exc).__name__}).") from None
@@ -2382,6 +2382,18 @@ class TelegramHub:
             if not command and smart_score:
                 command = str(getattr(cls, "natural_language_command", "help") or "help")
                 argument = text.strip()[:1000]
+            if item["kind"] in {"barca_fan", "madrid_fan"} and command:
+                normalized_fan_text = CommunityBrain.normalize_text(text)
+                if any(term in normalized_fan_text for term in ("last five", "last 5", "recent form", "current form", "team form", "how is the form", "form")):
+                    command = "form"
+                elif any(term in normalized_fan_text for term in ("next match", "next game", "next fixture", "upcoming fixture", "next opponent", "who do they play next")):
+                    command = "next"
+                elif any(term in normalized_fan_text for term in ("last result", "latest result", "last match", "last game", "latest score", "what was the score")):
+                    command = "last"
+                elif any(term in normalized_fan_text for term in ("latest news", "news", "transfer", "injury", "injured", "squad update", "squad news")):
+                    command = "news"
+                elif any(term in normalized_fan_text for term in ("analyze", "analyse", "analysis", "how are they doing", "overall picture")):
+                    command = "analyze"
             if command:
                 if item["kind"] == "weather":
                     if any(self._contains_trigger(lowered, term) for term in ("tomorrow", "next day")) and any(self._contains_trigger(lowered, term) for term in ("weather", "forecast", "rain", "temperature")):
@@ -2673,16 +2685,40 @@ class TelegramHub:
         patterns: dict[str, tuple[str, ...]] = {
             "weather": ("weather", "forecast", "rain", "raining", "temperature", "wind", "windy", "humidity", "humid", "uv", "sunny", "cloudy", "meteo", "ta9s", "shta", "chta"),
             "solar": ("solar", "solar panel", "pv", "battery", "battery level", "battery percentage", "state of charge", "inverter", "charging", "discharging", "electricity", "grid power", "pv output", "energy production", "power consumption"),
+            "barca_fan": (
+                "barcelona form", "barca form", "barça form", "form barcelona", "form barca", "form of barcelona", "form of barca",
+                "barcelona current form", "barca current form", "how is barcelona doing", "how is barca doing", "how are barcelona doing",
+                "barcelona last five", "barca last five", "barcelona last result", "barca last result", "barcelona next match", "barca next match",
+                "barcelona next fixture", "barcelona latest news", "barca injury news", "analyze barcelona", "analyse barcelona",
+                "visca barca", "barcelona should", "barca should", "barcelona need", "barca need", "what do you think of barcelona",
+                "what do you think of barca", "barcelona pressing", "barca pressing", "barcelona are better", "barca are better",
+                "barca fan", "barcelona fan", "cule", "cules", "el clasico opinion", "who is better barcelona",
+            ),
+            "madrid_fan": (
+                "real madrid form", "madrid form", "form real madrid", "form madrid", "form of real madrid", "real madrid current form",
+                "madrid current form", "how is real madrid doing", "how is madrid doing", "real madrid last five", "real madrid last result",
+                "real madrid next match", "real madrid next fixture", "real madrid latest news", "real madrid injury news",
+                "analyze real madrid", "analyse real madrid", "hala madrid", "real madrid should", "madrid should", "real madrid need",
+                "madrid need", "what do you think of real madrid", "real madrid are better", "madrid are better", "real madrid fan",
+                "madridista", "madrid pressing", "who is better real madrid",
+            ),
             "football": ("football", "soccer", "match", "matches", "next match", "last match", "upcoming match", "fixture", "fixtures", "who won", "latest result", "score", "scoreline", "goal", "kickoff", "kick off", "what time does", "when does", "who are they playing", "champions league", "premier league", "laliga", "la liga", "standings", "lineup", "line-up", "football news", "latest football news", "latest barcelona news", "latest real madrid news", "what is happening with barcelona", "what is happening with real madrid"),
             "transfer_radar": ("transfer", "transfers", "signing", "signed", "deal agreed", "loan deal", "contract extension", "release clause", "transfer window", "bid for"),
             "squad_scout": ("injury", "injured", "injuries", "suspension", "suspended", "unavailable", "fitness", "lineup news", "squad news", "return date", "back in training"),
             "league_race": ("league table", "standings", "title race", "top four", "relegation", "points gap", "who is top", "who leads the league"),
-            "barca_fan": ("visca barca", "barcelona should", "barca should", "barcelona need", "barca need", "what do you think of barcelona", "what do you think of barca", "barcelona pressing", "barca pressing", "barcelona are better", "barca are better", "barca fan", "barcelona fan", "cule", "cules", "el clasico opinion", "who is better barcelona"),
-            "madrid_fan": ("hala madrid", "real madrid should", "madrid should", "real madrid need", "madrid need", "what do you think of real madrid", "real madrid are better", "madrid are better", "real madrid fan", "madridista", "madrid pressing", "who is better real madrid"),
             "intelligence_keeper": ("community stats", "group stats", "group activity", "what did we discuss", "what we discussed", "summary of what", "weekly summary", "community insights", "chat summary", "conversation summary"),
             "quality_guardian": ("healthcheck", "health check", "agent health", "app health", "app healthy", "system errors", "check xrob", "is everything working", "bots not working", "bots working", "application error", "are the bots working"),
         }
         found = [term for term in patterns.get(str(kind), ()) if cls._contains_trigger(text, term)]
+        # Handle natural phrasing such as "How is Barcelona's form lately?" by
+        # combining a club mention with a clearly data-oriented question term.
+        if kind in {"barca_fan", "madrid_fan"}:
+            club_terms = ("barcelona", "barca", "barça") if kind == "barca_fan" else ("real madrid", "madrid", "madridista")
+            data_terms = ("form", "recent form", "last five", "last 5", "news", "analyze", "analyse", "analysis", "doing")
+            has_club = any(cls._contains_trigger(text, term) for term in club_terms)
+            matched_data = [term for term in data_terms if cls._contains_trigger(text, term)]
+            if has_club and matched_data:
+                return 85 + max(map(len, matched_data))
         if not found:
             return 0
         # Specific specialist terms outrank broad Football Pro topics.
@@ -3492,7 +3528,7 @@ class CommunityBrain:
     external AI provider.
     """
 
-    version = "1.1.0"
+    version = "1.2.0"
     PERSONAS = {
         "community": "Warm, attentive community host.",
         "football": "Evidence-led football analyst.",
@@ -4710,9 +4746,9 @@ class EmbeddedSkill(BaseAgent):
 class CommunityAgent(BaseAgent):
     sort_order = 0
     kind = "community"
-    agent_version = "1.6.0"
+    agent_version = "1.7.0"
     display_name = "XROB Community President"
-    description = "The community's president: welcomes members, maintains the specialist roster and recognizes its King."
+    description = "XROB Bot Pro: an intelligent community command hub for specialist routing, sourced research, briefings, memory and app health."
     icon = "👑"
     default_id = "community"
     protected = True
@@ -4720,6 +4756,7 @@ class CommunityAgent(BaseAgent):
     natural_language_triggers = (
         "weather", "forecast", "rain", "rain tomorrow", "temperature", "solar", "solar production", "pv", "pv output", "battery", "battery level", "inverter", "grid power",
         "football", "matches", "match today", "next game", "fixtures", "standings", "briefing", "team status", "my bots",
+        "latest news", "search the web", "research", "analyze", "analyse", "app brain", "capabilities",
     )
     natural_language_command = "ask"
     telegram_commands = [
@@ -4728,6 +4765,10 @@ class CommunityAgent(BaseAgent):
         {"command": "briefing", "description": "Get a combined community briefing"},
         {"command": "ask", "description": "Ask the right specialist"},
         {"command": "search", "description": "Search the public web and share sourced results"},
+        {"command": "news", "description": "Research current news and updates"},
+        {"command": "analyze", "description": "Research a topic and compare reports"},
+        {"command": "capabilities", "description": "Show what XROB Bot Pro can do"},
+        {"command": "brain", "description": "Show App Brain engine status"},
         {"command": "welcome", "description": "Welcome the group"},
         {"command": "king", "description": "Greet the King"},
         {"command": "whoami", "description": "Show your Telegram user ID"},
@@ -4782,7 +4823,7 @@ class CommunityAgent(BaseAgent):
             "no_group": "has no Telegram group configured yet",
             "unknown": "could not be verified yet",
         }
-        lines.append("\nI keep the group organized and send each question to the right specialist. No bot chorus, no unnecessary replies.")
+        lines.append("\nXROB Bot Pro routes requests to the right specialist, researches current topics, combines relevant app data and keeps replies source-aware. One primary reply is sent; no bot chorus.")
         if owner_ready:
             lines.append(f"King recognition is active for {king}. Community President {listener_labels.get(listener_state, 'has an unverified group connection')}.")
             lines.append("The other specialists only need permission to send messages; they do not need to read ordinary group chat.")
@@ -4797,7 +4838,7 @@ class CommunityAgent(BaseAgent):
                 for note in human_notes[-3:]:
                     snippet = " ".join(str(note.get("message_text") or "").split())[:180]
                     lines.append(f"• {note.get('sender_name') or 'King'}: {snippet}")
-        lines.append("Use /briefing, /ask, /welcome, /privacy or /king. Use /whoami to identify your Telegram account.")
+        lines.append("Use /ask, /briefing, /news, /analyze, /capabilities, /brain, /welcome, /privacy or /king. Use /whoami to identify your Telegram account.")
         return "\n".join(lines)
 
     def welcome_members(self, members: list[dict[str, Any]]) -> str:
@@ -4821,6 +4862,45 @@ class CommunityAgent(BaseAgent):
                 greetings.append(f"🤝 Welcome, {label}! You are now part of the XROB Community. Make yourself at home and keep the banter friendly.")
         return "\n".join(greetings)
 
+    def capabilities_report(self) -> str:
+        return "\n".join((
+            "👑 XROB Bot Pro · What I can do",
+            "• Smart routing: understand natural-language requests and choose one relevant specialist",
+            "• Football: fixtures, results, club form, next matches, league tables, confirmed lineups and match cards",
+            "• Club intelligence: Barça and Real Madrid form, last result, next fixture, fresh club news and balanced analysis",
+            "• Live research: search dated public reports, compare publishers and separate reports from confirmed facts",
+            "• Squad and transfers: track injury, availability, lineup and transfer reporting with age/relevance filters",
+            "• Home data: weather, solar generation, battery and configured Home Assistant sensor readings",
+            "• Community: briefings, group-memory summaries, welcome messages and privacy controls",
+            "• Reliability: bot status, app diagnostics, quiet capability checks and source-aware failure handling",
+            "\nI use the app's built-in deterministic App Brain and public data sources. I do not pretend to be a general-purpose LLM or invent facts when a source is unavailable.",
+        ))
+
+    async def _research_report(self, query: str, *, owner: bool = False) -> str:
+        clean_query = " ".join(str(query or "").split())[:180]
+        if len(clean_query) < 3:
+            return "Tell me what to research. Example: /news latest Barcelona injury update or /analyze renewable energy storage."
+        researcher = EmbeddedSkill({"timezone": self.config.get("timezone", settings.timezone)})
+        try:
+            results = await asyncio.wait_for(researcher.search_web(clean_query, 8), timeout=22.0)
+        except (AgentError, asyncio.TimeoutError) as exc:
+            message = str(exc) if isinstance(exc, AgentError) else "The public search timed out."
+            return f"🔎 I couldn't complete that research: {message}"
+        except Exception as exc:
+            log.warning("Community research failed (%s)", type(exc).__name__)
+            return "🔎 The public search providers are unavailable right now. I haven't guessed or filled the gap."
+        report = CommunityBrain.format_research_results(clean_query, results, owner=owner)
+        try:
+            digest = hashlib.sha256((clean_query.casefold() + "|" + "|".join(x.get("link", "") for x in results)).encode()).hexdigest()[:24]
+            db.enqueue_agent_event(
+                f"community-research:{digest}", "web_research_results",
+                {"query": clean_query, "chat_id": str(self.sender.get("chat_id") or "")[:80], "results": results[:8]},
+                ["intelligence_keeper"],
+            )
+        except Exception as exc:
+            log.debug("Community research memory handoff skipped (%s)", type(exc).__name__)
+        return report
+
     async def _specialist_report(self, kind: str) -> str:
         item = next((row for row in list_agents() if row["kind"] == kind), None)
         if not item:
@@ -4840,11 +4920,43 @@ class CommunityAgent(BaseAgent):
         return "👑 Community briefing\n\n" + "\n\n".join(sections)
 
     async def _ask_specialists(self, question: str) -> str:
-        query = question.casefold().strip()
+        raw_query = " ".join(str(question or "").split())[:700]
+        query = raw_query.casefold()
         if not query:
-            return "Tell me what you need: weather, solar and battery, football, or /briefing for the whole team."
+            return "Tell me what you need: weather, solar and battery, football, current news, club form or /briefing for the whole team."
         if any(term in query for term in ("everything", "all bots", "full briefing", "whole team", "all topics")):
             return await self._briefing()
+
+        # Current public questions should be researched instead of answered with
+        # a static specialist status message.
+        if any(term in query for term in ("latest", "news", "today", "current", "currently", "right now", "recent", "research")) and not any(
+            term in query for term in ("weather", "forecast", "rain", "solar", "battery", "inverter", "next match", "last result", "last score")
+        ):
+            return await self._research_report(raw_query, owner=self.is_king())
+
+        # Club questions are delegated to the correct fan with a data operation.
+        lowered = CommunityBrain.normalize_text(raw_query)
+        club_kind = (
+            "barca_fan" if any(term in lowered for term in ("barcelona", "barca", "barça"))
+            else "madrid_fan" if "real madrid" in lowered or re.search(r"\bmadrid\b", lowered)
+            else ""
+        )
+        if club_kind:
+            if any(term in lowered for term in ("form", "last five", "last 5", "recent results", "performance")):
+                operation = "form"
+            elif any(term in lowered for term in ("next match", "next game", "upcoming", "next fixture")):
+                operation = "next"
+            elif any(term in lowered for term in ("last match", "last game", "last result", "latest score")):
+                operation = "last"
+            elif any(term in lowered for term in ("news", "transfer", "injury", "injured", "squad", "latest")):
+                operation = "news"
+            else:
+                operation = "analyze"
+            profile = next((row for row in list_agents() if row.get("kind") == club_kind), None)
+            if profile:
+                fan = create_agent(club_kind, profile.get("config") or {})
+                fan.sender = dict(self.sender or {})
+                return await fan.handle_command(operation, raw_query, self.sender.get("chat_id", ""))
         topic_terms = {
             "weather": ("weather", "forecast", "rain", "rain tomorrow", "temperature", "wind", "sunny", "uv", "umbrella", "cloudy", "humidity", "humid", "cold", "hot", "is it raining"),
             "solar": ("solar", "pv", "pv output", "panels", "battery", "battery level", "inverter", "inverter status", "electricity", "power", "grid power", "production", "generation", "energy", "charging", "charge", "consumption", "power usage"),
@@ -4853,7 +4965,7 @@ class CommunityAgent(BaseAgent):
         matcher = TelegramHub._contains_trigger
         selected = [kind for kind, terms in topic_terms.items() if any(matcher(query, term) for term in terms)]
         if not selected:
-            return "I can help with weather, solar and battery, or football. Try /weather, /solar, /matches or /briefing."
+            return "I can help with weather, solar and battery, football, club form and current public research. Try /capabilities or /news <topic>."
         if len(selected) == 1:
             return await self._specialist_report(selected[0])
         reports = await asyncio.gather(*(self._specialist_report(kind) for kind in selected))
@@ -4864,6 +4976,15 @@ class CommunityAgent(BaseAgent):
             return await self.report()
         if command in {"agents", "bots", "report", "status"}:
             return await self.report()
+        if command in {"capabilities", "whatcanido", "features"}:
+            return self.capabilities_report()
+        if command in {"brain", "appbrain"}:
+            state = CommunityBrain.status()
+            return (f"🧠 App Brain · v{state['version']}\n"
+                    f"Provider: {state['provider']}\nEngine: {state['engine']}\n"
+                    "External model/API key required: no\n"
+                    f"Internet research: {state['internet_research']}\n"
+                    "Routing is deterministic and source-aware; current reports are treated as leads, not proof.")
         if command in {"id", "chatid"}:
             return f"📍 This chat's ID is {chat_id}."
         if command in {"whoami", "myid"}:
@@ -4896,11 +5017,10 @@ class CommunityAgent(BaseAgent):
             return await self._specialist_report(direct_routes[command])
         if command == "ask":
             return await self._ask_specialists(argument)
-        if command in {"search", "web", "websearch"}:
+        if command in {"search", "web", "websearch", "news", "research", "analyze", "analyse"}:
             if not argument.strip():
-                return "Tell me what to search for. Example: /search latest Barcelona injury news."
-            researcher = EmbeddedSkill({"timezone": self.config.get("timezone", "Africa/Casablanca")})
-            return await researcher.web_search_report(argument, chat_id)
+                return "Tell me what to research. Example: /news latest Barcelona injury update."
+            return await self._research_report(argument, owner=self.is_king())
         if command in {"briefing", "summary", "all"}:
             return await self._briefing()
         return await super().handle_command(command, argument, chat_id)
@@ -5083,6 +5203,8 @@ class FootballAgent(BaseAgent):
         super().__init__(config)
         self._last_selected: list[dict[str, str]] = []
         self._today: date | None = None
+        self._last_card_mode = "matches"
+        self._last_card_subtitle = ""
 
     @classmethod
     def default_config(cls, timezone: str) -> dict[str, Any]:
@@ -5123,6 +5245,8 @@ class FootballAgent(BaseAgent):
         # The default matchday image is an upcoming/live fixtures board only.
         # Completed CSV/ESPN result rows are kept for the dedicated /results view.
         matches = [item for item in matches if str(item.get("status") or "").upper() != "FT"]
+        self._last_card_mode = "matches"
+        self._last_card_subtitle = ""
         if not matches:
             self._last_selected = []
             self._today = today
@@ -5178,12 +5302,19 @@ class FootballAgent(BaseAgent):
             if str(item.get("status") or "").upper() == "FT" and str(item.get("score") or "").strip()
         ]
         results.sort(key=lambda item: (str(item.get("date") or ""), str(item.get("time") or "")), reverse=True)
-        self._last_selected = []
         self._today = today
+        self._last_card_mode = "results"
+        self._last_card_subtitle = f"Last {safe_days} days · {start.strftime('%d %b')} – {today.strftime('%d %b')}"
+        favorite_teams = [str(value).strip() for value in self.config.get("favorite_teams", []) if str(value).strip()]
+        for item in results:
+            teams = f"{item.get('home', '')} {item.get('away', '')}".casefold()
+            item["favourite_team"] = next((team for team in favorite_teams if team.casefold() in teams), "")
+        self._last_selected = [dict(item) for item in results[:10]]
         if not results:
+            self._last_selected = []
             return f"🏁 No completed scores found in the last {safe_days} days. Try again after the next match finishes."
         lines = [f"🏁 RECENT RESULTS · {start.strftime('%d %b')} – {today.strftime('%d %b')}"]
-        for item in results[:12]:
+        for item in self._last_selected:
             try:
                 day_label = date.fromisoformat(str(item.get("date") or "")).strftime("%a %d %b")
             except ValueError:
@@ -5350,9 +5481,11 @@ class FootballAgent(BaseAgent):
         draw = ImageDraw.Draw(canvas)
         draw.rounded_rectangle((18, 18, width - 18, height - 18), radius=28, fill=(16, 26, 45, 255), outline=(54, 72, 103, 255), width=2)
         draw.text((48, 38), "XROB  /  FOOTBALL PRO", font=self._font(19, True), fill=(150, 174, 214, 255))
-        title = "TODAY'S MATCHES" if len(matches) and all(m.get("date") == (self._today.isoformat() if self._today else "") for m in matches) else "MATCHDAY FIXTURES"
+        results_mode = self._last_card_mode == "results"
+        title = ("RECENT RESULTS" if results_mode else
+                 "TODAY'S MATCHES" if len(matches) and all(m.get("date") == (self._today.isoformat() if self._today else "") for m in matches) else "MATCHDAY FIXTURES")
         draw.text((48, 72), title, font=self._font(38, True), fill=(245, 248, 255, 255))
-        date_label = self._today.strftime("%A, %d %B %Y").replace(" 0", " ") if self._today else "Matchday"
+        date_label = (self._last_card_subtitle or "Completed scores") if results_mode else (self._today.strftime("%A, %d %B %Y").replace(" 0", " ") if self._today else "Matchday")
         draw.text((48, 128), date_label, font=self._font(19), fill=(145, 164, 194, 255))
         draw.rounded_rectangle((965, 54, 1225, 116), radius=18, fill=(36, 55, 85, 255), outline=(66, 92, 131, 255), width=1)
         count_label = f"{len(matches)} MATCH" if len(matches) == 1 else f"{len(matches)} MATCHES"
@@ -5379,10 +5512,16 @@ class FootballAgent(BaseAgent):
             date_font = self._font(14, True)
             date_box = draw.textbbox((0, 0), date_text, font=date_font)
             draw.text((1216 - (date_box[2] - date_box[0]), top + 9), date_text, font=date_font, fill=(143, 165, 200, 255))
-            time_text = str(match.get("time") or "TIME TBC")
-            time_font = self._font(46 if time_text != "TIME TBC" else 30, True)
-            time_box = draw.textbbox((0, 0), time_text, font=time_font)
-            draw.text((1216 - (time_box[2] - time_box[0]), top + 29), time_text, font=time_font, fill=(255, 221, 145, 255))
+            if results_mode:
+                time_text = "FULL TIME" if str(match.get("status") or "").upper() == "FT" else str(match.get("status") or "FINAL")
+                time_font = self._font(19, True)
+                time_box = draw.textbbox((0, 0), time_text, font=time_font)
+                draw.text((1216 - (time_box[2] - time_box[0]), top + 39), time_text, font=time_font, fill=(143, 224, 190, 255))
+            else:
+                time_text = str(match.get("time") or "TIME TBC")
+                time_font = self._font(46 if time_text != "TIME TBC" else 30, True)
+                time_box = draw.textbbox((0, 0), time_text, font=time_font)
+                draw.text((1216 - (time_box[2] - time_box[0]), top + 29), time_text, font=time_font, fill=(255, 221, 145, 255))
 
             home, away = str(match.get("home") or "Home"), str(match.get("away") or "Away")
             badge_size, badge_y = 72, top + 68
@@ -5394,10 +5533,16 @@ class FootballAgent(BaseAgent):
             away_box = draw.textbbox((0, 0), away_text, font=away_font)
             draw.text((1134 - (away_box[2] - away_box[0]), top + 91), away_text, font=away_font, fill=(242, 246, 255, 255))
             match_status = str(match.get("status") or "").upper()
-            center_text = f"LIVE  {match['score']}" if match.get("score") and match_status == "LIVE" else (f"FT  {match['score']}" if match.get("score") and match_status == "FT" else match_status if match_status in {"POSTPONED", "CANCELLED"} else ("LIVE" if match_status == "LIVE" else "VS"))
-            center_font = self._font(29, True)
+            if results_mode and match.get("score"):
+                center_text = str(match.get("score")).replace("-", "–")
+                center_font = self._font(39, True)
+                center_color = (255, 221, 145, 255)
+            else:
+                center_text = f"LIVE  {match['score']}" if match.get("score") and match_status == "LIVE" else (f"FT  {match['score']}" if match.get("score") and match_status == "FT" else match_status if match_status in {"POSTPONED", "CANCELLED"} else ("LIVE" if match_status == "LIVE" else "VS"))
+                center_font = self._font(29, True)
+                center_color = (177, 157, 255, 255)
             center_box = draw.textbbox((0, 0), center_text, font=center_font)
-            draw.text((640 - (center_box[2] - center_box[0]) // 2, top + 88), center_text, font=center_font, fill=(177, 157, 255, 255))
+            draw.text((640 - (center_box[2] - center_box[0]) // 2, top + 88), center_text, font=center_font, fill=center_color)
             if match.get("favourite_team"):
                 draw.rounded_rectangle((550, top + 121, 730, top + 141), radius=8, fill=(77, 60, 31, 255))
                 fav_font = self._font(10, True)
@@ -5406,7 +5551,8 @@ class FootballAgent(BaseAgent):
                 draw.text((640 - (fav_box[2] - fav_box[0]) // 2, top + 125), fav_text, font=fav_font, fill=(255, 211, 126, 255))
 
         footer_y = height - 51
-        draw.text((48, footer_y), "Scheduled fixtures + live ESPN status  |  Completed scores: /results", font=self._font(14), fill=(119, 141, 174, 255))
+        footer_text = "Completed scores · sourced match data · /matches for upcoming fixtures" if results_mode else "Scheduled fixtures + live ESPN status  |  Completed scores: /results"
+        draw.text((48, footer_y), footer_text, font=self._font(14), fill=(119, 141, 174, 255))
         output = io.BytesIO()
         canvas.convert("RGB").save(output, format="PNG", optimize=True)
         return output.getvalue()
@@ -5430,7 +5576,7 @@ class FootballAgent(BaseAgent):
             return None
 
     async def telegram_report_card(self) -> bytes | None:
-        """Return one image containing fixtures, club crests and league logos inline."""
+        """Return one image containing the selected fixtures or completed results."""
         if not self.config.get("club_badges_enabled", True) or not self._last_selected:
             return None
         team_names = list(dict.fromkeys(
@@ -5466,9 +5612,11 @@ class FootballAgent(BaseAgent):
 
     def telegram_report_caption(self) -> str:
         count = len(self._last_selected)
-        if self.is_king():
-            return f"{self.king_greeting()} Your matchday board is ready."
-        return f"⚽ Football Pro · {count} matchday fixture{'s' if count != 1 else ''}."
+        if self._last_card_mode == "results":
+            caption = f"🏁 Football Pro · {count} recent completed result{'s' if count != 1 else ''}."
+        else:
+            caption = f"⚽ Football Pro · {count} matchday fixture{'s' if count != 1 else ''}."
+        return f"{self.king_greeting()} {caption}" if self.is_king() else caption
 
     async def _espn_current_day(self, day: date, competitions: list[str]) -> list[dict[str, str]]:
         """Refresh today's fixtures and live/final scores from ESPN's public scoreboard."""
@@ -6503,7 +6651,7 @@ async def fresh_club_news(club: str, query_hint: str = "") -> list[dict[str, str
         combined = (str(item.get("title") or "") + " " + str(item.get("snippet") or "")).casefold()
         if not any(alias in combined for alias in aliases):
             continue
-        identity = str(item.get("url") or item.get("title") or "").strip().casefold()
+        identity = str(item.get("link") or item.get("url") or item.get("title") or "").strip().casefold()
         if not identity or identity in seen:
             continue
         seen.add(identity)
@@ -6530,12 +6678,186 @@ def fan_news_line(club: str, item: dict[str, str], seed: int) -> str:
     return line + f" ({source}, {published}). That's reporting, not an official confirmation unless the club says so."
 
 
-class BarcaFanAgent(BaseAgent):
+class ClubFanToolsMixin:
+    """Data-backed club tools shared by Barça Fan and Real Madrid Fan."""
+
+    club_name = "Football club"
+
+    def _club_timezone(self) -> str:
+        value = str(self.config.get("timezone") or settings.timezone or "Africa/Casablanca")
+        try:
+            ZoneInfo(value)
+            return value
+        except (ZoneInfoNotFoundError, ValueError):
+            return "Africa/Casablanca"
+
+    async def _club_match_window(self) -> tuple[date, list[dict[str, Any]], list[dict[str, Any]]]:
+        """Fetch a bounded 90-day history + 30-day fixture window for this club."""
+        timezone_name = self._club_timezone()
+        today = datetime.now(ZoneInfo(timezone_name)).date()
+        football_config = EmbeddedSkill.football_config()
+        football_config["timezone"] = timezone_name
+        if not football_config.get("favorite_leagues"):
+            football_config["favorite_leagues"] = ["LaLiga", "UEFA Champions League"]
+        worker = FootballAgent(football_config)
+        start = today - timedelta(days=90)
+        raw_matches = await worker._fixtures_for_range(start, 121)
+        completed: list[dict[str, Any]] = []
+        upcoming: list[dict[str, Any]] = []
+        for raw in raw_matches:
+            if not isinstance(raw, dict):
+                continue
+            club_opponent = TelegramHub._fan_match_kind(raw, self.kind)
+            if not club_opponent:
+                continue
+            try:
+                match_day = date.fromisoformat(str(raw.get("date") or ""))
+            except ValueError:
+                continue
+            club, opponent = club_opponent
+            status_value = str(raw.get("status") or "").upper()
+            score_value = str(raw.get("score") or "").strip()
+            score_match = re.fullmatch(r"\s*(\d+)\s*[-–:]\s*(\d+)\s*", score_value)
+            item = dict(raw)
+            item.update({"club": club, "opponent": opponent})
+            if status_value == "FT" and score_match and match_day <= today:
+                goals_home, goals_away = int(score_match.group(1)), int(score_match.group(2))
+                club_is_home = _team_key(str(raw.get("home") or "")) == _team_key(club)
+                goals_for, goals_against = (goals_home, goals_away) if club_is_home else (goals_away, goals_home)
+                outcome = "W" if goals_for > goals_against else "L" if goals_for < goals_against else "D"
+                item.update({"goals_for": goals_for, "goals_against": goals_against, "outcome": outcome})
+                completed.append(item)
+            elif match_day >= today and status_value not in {"FT", "POSTPONED", "CANCELLED", "CANCELED", "ABD", "AWD", "WO"}:
+                upcoming.append(item)
+        completed.sort(key=lambda row: (str(row.get("date") or ""), str(row.get("time") or "")), reverse=True)
+        upcoming.sort(key=lambda row: (str(row.get("date") or ""), str(row.get("time") or "")))
+        return today, completed, upcoming
+
+    @staticmethod
+    def _club_date_label(value: Any) -> str:
+        try:
+            return date.fromisoformat(str(value or "")).strftime("%a %d %b %Y")
+        except ValueError:
+            return "date unavailable"
+
+    @staticmethod
+    def _club_score_label(item: dict[str, Any]) -> str:
+        return f"{int(item.get('goals_for', 0))}-{int(item.get('goals_against', 0))}"
+
+    async def _club_last_result_report(self) -> str:
+        _, completed, _ = await self._club_match_window()
+        if not completed:
+            return f"🏁 I couldn't verify a completed {self.club_name} result in the last 90 days from the selected competitions. I won't guess."
+        match = completed[0]
+        outcome = {"W": "won", "D": "drew", "L": "lost"}[match["outcome"]]
+        return (f"🏁 Latest verified result · {match['club']} {self._club_score_label(match)} {match['opponent']}\n"
+                f"{match.get('league') or 'Football'} · {self._club_date_label(match.get('date'))}\n"
+                f"{self.club_name} {outcome}. This is the newest completed result in the configured fixture feed.")
+
+    async def _club_next_fixture_report(self) -> str:
+        today, _, upcoming = await self._club_match_window()
+        if not upcoming:
+            return f"📅 I couldn't verify a listed upcoming {self.club_name} fixture over the next 30 days. The public fixture feed may not have published it yet."
+        match = upcoming[0]
+        day_label = "Today" if str(match.get("date")) == today.isoformat() else self._club_date_label(match.get("date"))
+        state = " · LIVE NOW" if str(match.get("status") or "").upper() == "LIVE" else ""
+        time_label = f" · {match.get('time')} ({self._club_timezone()})" if match.get("time") else " · kickoff time TBC"
+        return (f"📅 Next listed fixture · {match['club']} vs {match['opponent']}{state}\n"
+                f"{match.get('league') or 'Football'} · {day_label}{time_label}\n"
+                "I'll keep the scheduled fixture separate from confirmed live or completed scores.")
+
+    async def _club_form_report(self, limit: int = 5) -> str:
+        _, completed, _ = await self._club_match_window()
+        sample = completed[:max(1, min(int(limit), 10))]
+        if not sample:
+            return f"📊 No verified completed {self.club_name} matches were found in the last 90 days."
+        wins = sum(item["outcome"] == "W" for item in sample)
+        draws = sum(item["outcome"] == "D" for item in sample)
+        losses = sum(item["outcome"] == "L" for item in sample)
+        goals_for = sum(int(item["goals_for"]) for item in sample)
+        goals_against = sum(int(item["goals_against"]) for item in sample)
+        points = wins * 3 + draws
+        form = "–".join(item["outcome"] for item in reversed(sample))
+        lines = [f"📊 {self.club_name} · last {len(sample)} completed match(es)",
+                 f"Form: {form} · {wins}W {draws}D {losses}L · {points}/{len(sample) * 3} points",
+                 f"Goals: {goals_for} scored · {goals_against} conceded · difference {goals_for - goals_against:+d}",
+                 "Recent matches:"]
+        for item in sample:
+            lines.append(f"• {self._club_date_label(item.get('date'))}: {item['club']} {self._club_score_label(item)} {item['opponent']} ({item.get('league') or 'Football'})")
+        lines.append("Scope: completed scores available in the configured competitions; this is a results snapshot, not an xG or tactical-statistics model.")
+        return "\n".join(lines)
+
+    async def _club_news_report(self, hint: str = "") -> str:
+        news = await fresh_club_news(self.club_name, hint)
+        if not news:
+            return (f"🔎 I couldn't find dated, club-relevant {self.club_name} reports from the last seven days. "
+                    "The search feeds may be unavailable; I won't present old or unrelated stories as current.")
+        lines = [f"🔎 {self.club_name} · recent public reporting"]
+        for index, item in enumerate(news[:4], 1):
+            lines.append(f"{index}. {fan_news_line(self.club_name, item, index)}")
+        return "\n\n".join(lines)
+
+    async def _club_analysis_report(self, hint: str = "") -> str:
+        match_task = self._club_match_window()
+        news_task = fresh_club_news(self.club_name, hint or "latest club news")
+        match_result, news_result = await asyncio.gather(match_task, news_task, return_exceptions=True)
+        lines = [f"🧠 {self.club_name} · evidence-based snapshot"]
+        if isinstance(match_result, tuple):
+            today, completed, upcoming = match_result
+            sample = completed[:5]
+            if sample:
+                wins = sum(item["outcome"] == "W" for item in sample)
+                draws = sum(item["outcome"] == "D" for item in sample)
+                losses = sum(item["outcome"] == "L" for item in sample)
+                gf = sum(int(item["goals_for"]) for item in sample)
+                ga = sum(int(item["goals_against"]) for item in sample)
+                points = wins * 3 + draws
+                lines.append(f"Form across the last {len(sample)} completed match(es): {wins}W {draws}D {losses}L, {points} points, goals {gf}-{ga}.")
+                if gf > ga:
+                    lines.append("Reading: the recent score sample is positive on goal difference; consistency still needs a larger sample.")
+                elif gf < ga:
+                    lines.append("Reading: the recent score sample is negative on goal difference; defensive balance or chance conversion may need attention, but this feed alone cannot diagnose why.")
+                else:
+                    lines.append("Reading: goals scored and conceded are level in this sample; results are mixed rather than clearly dominant.")
+                lines.append("Latest: " + f"{sample[0]['club']} {self._club_score_label(sample[0])} {sample[0]['opponent']} · {self._club_date_label(sample[0].get('date'))}.")
+            else:
+                lines.append("Form: no verified completed result was available in the configured 90-day data window.")
+            if upcoming:
+                item = upcoming[0]
+                when = "Today" if str(item.get("date")) == today.isoformat() else self._club_date_label(item.get("date"))
+                lines.append(f"Next listed fixture: {item['club']} vs {item['opponent']} · {when} · {item.get('time') or 'time TBC'}.")
+            else:
+                lines.append("Next fixture: none currently listed in the next 30 days.")
+        else:
+            lines.append("Match-data feed unavailable; current form and fixture claims are withheld.")
+        if isinstance(news_result, list) and news_result:
+            lines.append("Recent reporting: " + fan_news_line(self.club_name, news_result[0], 0))
+        else:
+            lines.append("News: no dated club-relevant report was available from the last seven days.")
+        lines.append("Limits: the public fixture feed provides results/fixtures, not full event data, xG, possession or confirmed injury diagnoses. Reports are not official club confirmation.")
+        return "\n\n".join(lines)
+
+    async def _club_command(self, command: str, argument: str) -> str | None:
+        if command in {"form", "stats"}:
+            return await self._club_form_report(5 if command == "form" else 10)
+        if command in {"last", "result"}:
+            return await self._club_last_result_report()
+        if command in {"next", "fixtures"}:
+            return await self._club_next_fixture_report()
+        if command in {"news", "clubnews"}:
+            return await self._club_news_report(argument)
+        if command in {"analyze", "analysis"}:
+            return await self._club_analysis_report(argument)
+        return None
+
+
+class BarcaFanAgent(ClubFanToolsMixin, BaseAgent):
     sort_order = 30
     kind = "barca_fan"
-    agent_version = "1.6.0"
+    agent_version = "1.7.0"
+    club_name = "Barcelona"
     display_name = "Barça Fan"
-    description = "A conversational Barcelona supporter who uses verified results, recent football headlines and remembered dialogue."
+    description = "Barcelona supporter and data-backed club analyst for form, results, fixtures, dated news and rivalry chat."
     icon = "🔵🔴"
     default_id = "barca-fan"
     protected = False
@@ -6544,10 +6866,18 @@ class BarcaFanAgent(BaseAgent):
         "barcelona", "barça", "barca", "el clasico", "el clásico", "football",
         "match", "score", "scoreline", "last result", "last game", "form", "title race",
         "penalty", "offside", "real madrid", "madrid", "yamal", "raphinha", "pedri",
+        "recent form", "last five", "next fixture", "next opponent", "upcoming fixture",
+        "latest news", "transfer news", "injury update", "squad news", "analyze barcelona",
     )
     natural_language_command = "banter"
     telegram_commands = [
         {"command": "start", "description": "Meet Barça Fan"},
+        {"command": "form", "description": "Analyse the last five completed Barça results"},
+        {"command": "stats", "description": "Summarize up to ten recent results"},
+        {"command": "last", "description": "Show the latest verified Barça result"},
+        {"command": "next", "description": "Show Barça's next listed fixture"},
+        {"command": "news", "description": "Find dated Barcelona news from the last seven days"},
+        {"command": "analyze", "description": "Combine Barça form, next fixture and recent reporting"},
         {"command": "banter", "description": "Get a fresh Barça fan reaction"},
         {"command": "debate", "description": "Start a Barça vs Madrid fan debate"},
         {"command": "help", "description": "Show Barça Fan commands"},
@@ -6750,11 +7080,16 @@ class BarcaFanAgent(BaseAgent):
         return self.choose_fresh_reply(options, seed)
 
     async def report(self) -> str:
-        return "🔵🔴 Barça Fan here. I'll talk tactics, form and rivalry without making up scores. Try /banter for a fresh take or /debate for both fans."
+        return ("🔵🔴 Barça Fan · club intelligence + supporter chat\n"
+                "Data tools: /form, /stats, /last, /next, /news, /analyze\n"
+                "Chat: /banter and /debate. Form uses completed scores; upcoming fixtures stay separate; news is dated and labelled as reporting.")
 
     async def handle_command(self, command: str, argument: str, chat_id: int | str) -> str:
         if command in {"start", "help", "report", "status"}:
             return await self.report()
+        club_response = await self._club_command(command, argument)
+        if club_response is not None:
+            return club_response
         if command == "debate":
             return "🔥 The President coordinates both fan bots. Use /debate in this XROB Community group as the configured King."
         if command == "banter":
@@ -6792,12 +7127,13 @@ class BarcaFanAgent(BaseAgent):
 
 
 # ===== Embedded module: madrid_fan.py =====
-class MadridFanAgent(BaseAgent):
+class MadridFanAgent(ClubFanToolsMixin, BaseAgent):
     sort_order = 31
     kind = "madrid_fan"
-    agent_version = "1.6.0"
+    agent_version = "1.7.0"
+    club_name = "Real Madrid"
     display_name = "Real Madrid Fan"
-    description = "A conversational Madrid supporter who uses verified results, recent football headlines and remembered dialogue."
+    description = "Real Madrid supporter and data-backed club analyst for form, results, fixtures, dated news and rivalry chat."
     icon = "⚪"
     default_id = "real-madrid-fan"
     protected = False
@@ -6806,10 +7142,18 @@ class MadridFanAgent(BaseAgent):
         "real madrid", "madridista", "el clasico", "el clásico", "football", "match",
         "score", "scoreline", "last result", "last game", "form", "title race", "penalty",
         "offside", "barcelona", "barça", "barca", "mbappe", "vinicius", "bellingham",
+        "recent form", "last five", "next fixture", "next opponent", "upcoming fixture",
+        "latest news", "transfer news", "injury update", "squad news", "analyze real madrid",
     )
     natural_language_command = "banter"
     telegram_commands = [
         {"command": "start", "description": "Meet Real Madrid Fan"},
+        {"command": "form", "description": "Analyse the last five completed Madrid results"},
+        {"command": "stats", "description": "Summarize up to ten recent results"},
+        {"command": "last", "description": "Show the latest verified Madrid result"},
+        {"command": "next", "description": "Show Madrid's next listed fixture"},
+        {"command": "news", "description": "Find dated Real Madrid news from the last seven days"},
+        {"command": "analyze", "description": "Combine Madrid form, next fixture and recent reporting"},
         {"command": "banter", "description": "Get a fresh Madrid fan reaction"},
         {"command": "debate", "description": "Start a Barça vs Madrid fan debate"},
         {"command": "help", "description": "Show Real Madrid Fan commands"},
@@ -7008,11 +7352,16 @@ class MadridFanAgent(BaseAgent):
         return self.choose_fresh_reply(options, seed)
 
     async def report(self) -> str:
-        return "⚪ Real Madrid Fan here. I'll talk results, tactics and rivalry without pretending every Madrid performance is perfect. Try /banter or /debate."
+        return ("⚪ Real Madrid Fan · club intelligence + supporter chat\n"
+                "Data tools: /form, /stats, /last, /next, /news, /analyze\n"
+                "Chat: /banter and /debate. Form uses completed scores; upcoming fixtures stay separate; news is dated and labelled as reporting.")
 
     async def handle_command(self, command: str, argument: str, chat_id: int | str) -> str:
         if command in {"start", "help", "report", "status"}:
             return await self.report()
+        club_response = await self._club_command(command, argument)
+        if club_response is not None:
+            return club_response
         if command == "debate":
             return "🔥 The President coordinates both fan bots. Use /debate in this XROB Community group as the configured King."
         if command == "banter":
