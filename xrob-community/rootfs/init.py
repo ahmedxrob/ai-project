@@ -35,7 +35,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 from pydantic import BaseModel, Field
 
 # --- Configuration and secret storage ---
-APP_VERSION = os.getenv("APP_VERSION", "2.1.0").strip() or "2.1.0"
+APP_VERSION = os.getenv("APP_VERSION", "2.1.2").strip() or "2.1.2"
 @dataclass(frozen=True)
 class Settings:
     admin_username: str = os.getenv("ADMIN_USERNAME", "admin")
@@ -507,6 +507,25 @@ def init_db() -> None:
                 "INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?)",
                 (migration_key, "1", utc_now()),
             )
+
+        # Restore the user's requested 08:00 daily Telegram briefings after the
+        # earlier opt-in migration silently disabled Weather Pro. Existing agent
+        # credentials/group settings are untouched; delivery still requires an enabled
+        # agent, a configured group and a valid Telegram token.
+        schedule_migration_key = "daily_briefings_0800_v2_1_1"
+        if not conn.execute("SELECT 1 FROM app_settings WHERE key=?", (schedule_migration_key,)).fetchone():
+            for kind in ("weather", "solar", "football"):
+                row = conn.execute("SELECT id,config_json FROM agents WHERE kind=? ORDER BY id LIMIT 1", (kind,)).fetchone()
+                if not row:
+                    continue
+                try:
+                    cfg = json.loads(row["config_json"] or "{}")
+                except (TypeError, ValueError):
+                    cfg = {}
+                cfg["send_daily_summary"] = True
+                cfg["daily_time"] = "08:00"
+                conn.execute("UPDATE agents SET config_json=?,updated_at=? WHERE id=?", (json.dumps(cfg), utc_now(), row["id"]))
+            conn.execute("INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?)", (schedule_migration_key, "1", utc_now()))
 
         if settings.telegram_group_id:
             conn.execute(
@@ -2024,7 +2043,7 @@ class TelegramHub:
                         signoff = "Visca Barça!" if kind == "barca_fan" else "Hala Madrid!"
                         await self.send_message(
                             profile["id"], chat_id,
-                            f"{emoji} MATCHDAY · {club} play today\nOpponent: {opponent}\nKick-off: {local_time} · {timezone_name}\nI'll be watching for the confirmed starting XI and will send it when it is published. {signoff}",
+                            f"{emoji} MATCHDAY · {club} play today vs : {opponent} at {local_time} {signoff}",
                             allow_peer_reaction=False,
                         )
                         finish_club_fan_stage(kind, key, "morning")
@@ -2817,8 +2836,8 @@ class DailyScheduler:
             await asyncio.sleep(20)
 
     @staticmethod
-    def _within_schedule_window(now: datetime, schedule_time: str, grace_seconds: int = 120) -> bool:
-        """Run near the configured time, not hours later when a bot is enabled/restarted."""
+    def _within_schedule_window(now: datetime, schedule_time: str, grace_seconds: int = 4 * 60 * 60) -> bool:
+        """Allow a bounded four-hour catch-up after a restart or brief outage."""
         hour, minute = (int(part) for part in schedule_time.split(":", 1))
         if not (0 <= hour <= 23 and 0 <= minute <= 59):
             raise ValueError("daily_time must use HH:MM (24-hour) format")
@@ -5167,7 +5186,7 @@ def _safe_league_logo_url(value: Any) -> str:
 class FootballAgent(BaseAgent):
     sort_order = 20
     kind = "football"
-    agent_version = "2.1.0"
+    agent_version = "2.1.2"
     display_name = "Football Pro"
     description = "Football fixtures in one matchday card with club crests, league badges and prominent kickoff times."
     icon = "⚽"
@@ -5188,8 +5207,8 @@ class FootballAgent(BaseAgent):
     ]
     config_fields = {"internal_skills", "timezone", "daily_time", "send_daily_summary", "favorite_teams", "favorite_leagues", "max_recommendations", "group_id", "club_badges_enabled"}
     settings_fields = [
-        {"key": "daily_time", "label": "Daily match picks time", "type": "time", "default": "09:00"},
-        {"key": "send_daily_summary", "label": "Send one daily match update", "type": "checkbox", "default": False},
+        {"key": "daily_time", "label": "Daily match picks time", "type": "time", "default": "08:00"},
+        {"key": "send_daily_summary", "label": "Send one daily match update", "type": "checkbox", "default": True},
         {"key": "favorite_teams", "label": "Favourite teams (one per line)", "type": "list", "placeholder": "e.g. Real Madrid, Barcelona, Arsenal, Liverpool"},
         {"key": "favorite_leagues", "label": "Favourite leagues / competitions (one per line)", "type": "list", "default": list(DEFAULT_COMPETITIONS), "placeholder": "Premier League\nLaLiga\nUEFA Champions League"},
         {"key": "max_recommendations", "label": "Maximum recommendations", "type": "number", "min": 1, "max": 10, "default": 7},
@@ -5206,12 +5225,67 @@ class FootballAgent(BaseAgent):
         self._last_card_mode = "matches"
         self._last_card_subtitle = ""
 
+    @staticmethod
+    def deduplicate_fixtures(matches: list[dict[str, Any]]) -> list[dict[str, str]]:
+        """Collapse provider aliases into one event, preferring the richest live/score state.
+
+        Team order remains significant (home/away); date plus normalized clubs is the
+        stable identity. League text is deliberately excluded because providers often
+        label the same cup fixture differently.
+        """
+        status_rank = {"FT": 9, "AET": 9, "PEN": 9, "LIVE": 8, "POSTPONED": 6, "CANCELLED": 6, "SCHEDULED": 2, "": 0}
+        selected: dict[tuple[str, str, str], dict[str, str]] = {}
+        def canonical_team(name: str) -> str:
+            key = _team_key(name)
+            key = _team_key(_TEAM_SEARCH_ALIASES.get(key, name))
+            for prefix in ("fc ", "cf ", "afc ", "sc "):
+                if key.startswith(prefix):
+                    key = key[len(prefix):]
+                    break
+            for suffix in (" fc", " cf", " afc", " sc"):
+                if key.endswith(suffix):
+                    key = key[:-len(suffix)]
+                    break
+            return key
+        for raw in matches:
+            if not isinstance(raw, dict):
+                continue
+            item = {str(k): str(v or "").strip() for k, v in raw.items() if v is not None}
+            try:
+                date.fromisoformat(item.get("date", ""))
+            except ValueError:
+                continue
+            home, away = item.get("home", ""), item.get("away", "")
+            home_key, away_key = canonical_team(home), canonical_team(away)
+            if not home or not away or home_key == away_key:
+                continue
+            key = (item["date"], home_key, away_key)
+            status = item.get("status", "").upper()
+            item["status"] = status
+            current = selected.get(key)
+            def quality(row: dict[str, str]) -> tuple[int, int, int, int]:
+                state = row.get("status", "").upper()
+                return (
+                    status_rank.get(state, 1),
+                    int(bool(row.get("score"))),
+                    int(bool(row.get("time"))),
+                    int(bool(row.get("event_id"))),
+                )
+            if current is None or quality(item) > quality(current):
+                if current:
+                    item.setdefault("favourite_team", current.get("favourite_team", ""))
+                selected[key] = item
+            else:
+                if not current.get("favourite_team") and item.get("favourite_team"):
+                    current["favourite_team"] = item["favourite_team"]
+        return sorted(selected.values(), key=lambda row: (row.get("date", ""), row.get("time", "23:59"), row.get("league", ""), row.get("home", "")))
+
     @classmethod
     def default_config(cls, timezone: str) -> dict[str, Any]:
         return {
             "timezone": timezone,
-            "daily_time": "09:00",
-            "send_daily_summary": False,
+            "daily_time": "08:00",
+            "send_daily_summary": True,
             "favorite_teams": ["Real Madrid", "Barcelona", "Arsenal", "Manchester City", "Chelsea", "Liverpool", "Manchester United", "Tottenham Hotspur"],
             "favorite_leagues": list(DEFAULT_COMPETITIONS),
             "max_recommendations": 7,
@@ -5241,7 +5315,7 @@ class FootballAgent(BaseAgent):
             today = datetime.now(ZoneInfo(timezone)).date()
         except Exception as exc:
             raise AgentError(f"Football Pro has an invalid timezone: {timezone}") from exc
-        matches = await self._fixtures_for_range(today, max(1, min(days, 7)))
+        matches = self.deduplicate_fixtures(await self._fixtures_for_range(today, max(1, min(days, 7))))
         # The default matchday image is an upcoming/live fixtures board only.
         # Completed CSV/ESPN result rows are kept for the dedicated /results view.
         matches = [item for item in matches if str(item.get("status") or "").upper() != "FT"]
@@ -5296,7 +5370,7 @@ class FootballAgent(BaseAgent):
             today = datetime.now(ZoneInfo("Africa/Casablanca")).date()
         safe_days = max(1, min(int(days), 14))
         start = today - timedelta(days=safe_days - 1)
-        matches = await self._fixtures_for_range(start, (today - start).days + 1)
+        matches = self.deduplicate_fixtures(await self._fixtures_for_range(start, (today - start).days + 1))
         results = [
             item for item in matches
             if str(item.get("status") or "").upper() == "FT" and str(item.get("score") or "").strip()
@@ -5475,11 +5549,12 @@ class FootballAgent(BaseAgent):
         matches = self._last_selected[:10]
         # Keep the Telegram image at a readable 1280 px width, and give kickoff
         # times their own prominent line instead of tiny metadata text.
-        width, header_height, row_height, footer_height = 1280, 190, 146, 70
-        height = header_height + row_height * len(matches) + footer_height
-        canvas = Image.new("RGBA", (width, height), (10, 16, 29, 255))
+        width, header_height, row_height, footer_height = 1280, 190, 124, 76
+        height = max(330, header_height + row_height * len(matches) + footer_height)
+        canvas = Image.new("RGBA", (width, height), (7, 13, 25, 255))
         draw = ImageDraw.Draw(canvas)
-        draw.rounded_rectangle((18, 18, width - 18, height - 18), radius=28, fill=(16, 26, 45, 255), outline=(54, 72, 103, 255), width=2)
+        draw.rounded_rectangle((18, 18, width - 18, height - 18), radius=30, fill=(13, 23, 41, 255), outline=(42, 62, 91, 255), width=2)
+        draw.rounded_rectangle((34, 34, 40, header_height - 20), radius=3, fill=(49, 130, 246, 255))
         draw.text((48, 38), "XROB  /  FOOTBALL PRO", font=self._font(19, True), fill=(150, 174, 214, 255))
         results_mode = self._last_card_mode == "results"
         title = ("RECENT RESULTS" if results_mode else
@@ -5495,11 +5570,13 @@ class FootballAgent(BaseAgent):
         for index, match in enumerate(matches):
             top = header_height + index * row_height
             bottom = top + row_height - 8
-            fill = (23, 36, 59, 255) if index % 2 == 0 else (19, 31, 52, 255)
-            draw.rounded_rectangle((34, top, width - 34, bottom), radius=18, fill=fill, outline=(42, 60, 88, 255), width=1)
+            fill = (20, 34, 56, 255) if index % 2 == 0 else (17, 29, 49, 255)
+            draw.rounded_rectangle((34, top, width - 34, bottom), radius=20, fill=fill, outline=(39, 58, 85, 255), width=1)
+            draw.rounded_rectangle((34, top + 12, 39, bottom - 12), radius=2, fill=(52, 116, 205, 255))
             league = str(match.get("league", "Football"))
-            self._paste_league_mark(canvas, draw, league_images.get(league), league, 52, top + 7, 64)
-            league_text, league_font = self._fit_text(draw, league.upper(), 570, 18, True)
+            self._paste_league_mark(canvas, draw, league_images.get(league), league, 52, top + 8, 54)
+            league_label = league.upper() + ("  ★ FAVOURITE" if match.get("favourite_team") else "")
+            league_text, league_font = self._fit_text(draw, league_label, 720, 17, True)
             draw.text((126, top + 27), league_text, font=league_font, fill=(194, 210, 237, 255))
             raw_date = str(match.get("date", ""))
             if self._today and raw_date == self._today.isoformat():
@@ -5519,19 +5596,19 @@ class FootballAgent(BaseAgent):
                 draw.text((1216 - (time_box[2] - time_box[0]), top + 39), time_text, font=time_font, fill=(143, 224, 190, 255))
             else:
                 time_text = str(match.get("time") or "TIME TBC")
-                time_font = self._font(46 if time_text != "TIME TBC" else 30, True)
+                time_font = self._font(34 if time_text != "TIME TBC" else 25, True)
                 time_box = draw.textbbox((0, 0), time_text, font=time_font)
-                draw.text((1216 - (time_box[2] - time_box[0]), top + 29), time_text, font=time_font, fill=(255, 221, 145, 255))
+                draw.text((1216 - (time_box[2] - time_box[0]), top + 22), time_text, font=time_font, fill=(255, 221, 145, 255))
 
             home, away = str(match.get("home") or "Home"), str(match.get("away") or "Away")
-            badge_size, badge_y = 72, top + 68
+            badge_size, badge_y = 50, top + 68
             self._paste_badge(canvas, draw, badge_images.get(home), home, 56, badge_y, badge_size)
             self._paste_badge(canvas, draw, badge_images.get(away), away, 1152, badge_y, badge_size)
-            home_text, home_font = self._fit_text(draw, home, 390, 27, True)
-            away_text, away_font = self._fit_text(draw, away, 390, 27, True)
-            draw.text((145, top + 91), home_text, font=home_font, fill=(242, 246, 255, 255))
+            home_text, home_font = self._fit_text(draw, home, 390, 25, True)
+            away_text, away_font = self._fit_text(draw, away, 390, 25, True)
+            draw.text((145, top + 81), home_text, font=home_font, fill=(242, 246, 255, 255))
             away_box = draw.textbbox((0, 0), away_text, font=away_font)
-            draw.text((1134 - (away_box[2] - away_box[0]), top + 91), away_text, font=away_font, fill=(242, 246, 255, 255))
+            draw.text((1134 - (away_box[2] - away_box[0]), top + 81), away_text, font=away_font, fill=(242, 246, 255, 255))
             match_status = str(match.get("status") or "").upper()
             if results_mode and match.get("score"):
                 center_text = str(match.get("score")).replace("-", "–")
@@ -5542,16 +5619,10 @@ class FootballAgent(BaseAgent):
                 center_font = self._font(29, True)
                 center_color = (177, 157, 255, 255)
             center_box = draw.textbbox((0, 0), center_text, font=center_font)
-            draw.text((640 - (center_box[2] - center_box[0]) // 2, top + 88), center_text, font=center_font, fill=center_color)
-            if match.get("favourite_team"):
-                draw.rounded_rectangle((550, top + 121, 730, top + 141), radius=8, fill=(77, 60, 31, 255))
-                fav_font = self._font(10, True)
-                fav_text = "YOUR TEAM"
-                fav_box = draw.textbbox((0, 0), fav_text, font=fav_font)
-                draw.text((640 - (fav_box[2] - fav_box[0]) // 2, top + 125), fav_text, font=fav_font, fill=(255, 211, 126, 255))
+            draw.text((640 - (center_box[2] - center_box[0]) // 2, top + 79), center_text, font=center_font, fill=center_color)
 
         footer_y = height - 51
-        footer_text = "Completed scores · sourced match data · /matches for upcoming fixtures" if results_mode else "Scheduled fixtures + live ESPN status  |  Completed scores: /results"
+        footer_text = "FULL-TIME RESULTS  ·  VERIFIED FIXTURE FEEDS  ·  /matches for upcoming games" if results_mode else "FIXTURES + LIVE STATUS  ·  DUPLICATES FILTERED  ·  /results for full-time scores"
         draw.text((48, footer_y), footer_text, font=self._font(14), fill=(119, 141, 174, 255))
         output = io.BytesIO()
         canvas.convert("RGB").save(output, format="PNG", optimize=True)
@@ -5935,29 +6006,18 @@ class FootballAgent(BaseAgent):
                 if fallback:
                     return fallback
             raise AgentError("Free football fixture sources are temporarily unavailable; today's ESPN fallback also returned no fixtures.") from None
-        merged: dict[tuple[str, str, str], dict[str, str]] = {}
-        for batch in available:
-            for match in batch:
-                key = (match["date"], match["league"], match["home"] + "|" + match["away"])
-                if key not in merged or match.get("score"):
-                    merged[key] = match
+        merged_rows: list[dict[str, str]] = [match for batch in available for match in batch]
 
         # Open-Matchday is a daily dataset, not an in-play feed. Refresh today's
-        # events from ESPN so the match card can show postponed/live/final state.
+        # events from ESPN. Canonical de-duplication below handles provider aliases,
+        # competition-label differences and changed display names.
         try:
             local_today = datetime.now(ZoneInfo(str(self.config.get("timezone") or "Africa/Casablanca"))).date()
         except Exception:
             local_today = date.today()
         if start <= local_today <= end:
-            for live_match in await self._espn_current_day(local_today, competitions):
-                identity = (live_match["league"], _team_key(live_match["home"]), _team_key(live_match["away"]))
-                existing_key = next((key for key, value in merged.items() if (value.get("league"), _team_key(value.get("home", "")), _team_key(value.get("away", ""))) == identity), None)
-                if existing_key:
-                    prior = merged.pop(existing_key)
-                    live_match["favourite_team"] = prior.get("favourite_team", "")
-                key = (live_match["date"], live_match["league"], live_match["home"] + "|" + live_match["away"])
-                merged[key] = live_match
-        return list(merged.values())
+            merged_rows.extend(await self._espn_current_day(local_today, competitions))
+        return self.deduplicate_fixtures(merged_rows)
 
     @staticmethod
     def parse_csv(
@@ -6057,8 +6117,8 @@ class WeatherAgent(BaseAgent):
 
     settings_fields = [
         {"key": "city", "label": "City", "type": "text", "default": "Oujda"},
-        {"key": "daily_time", "label": "Daily report time", "type": "time", "default": "07:00"},
-        {"key": "send_daily_summary", "label": "Send me one daily weather update", "type": "checkbox", "default": False, "help": "Off by default. Turn this on only if you want an automatic Telegram forecast."},
+        {"key": "daily_time", "label": "Daily report time", "type": "time", "default": "08:00"},
+        {"key": "send_daily_summary", "label": "Send one daily weather update", "type": "checkbox", "default": True, "help": "Send the daily forecast to your configured Telegram group at 08:00."},
         {"key": "latitude", "label": "Latitude", "type": "number", "step": "any", "default": 34.6814},
         {"key": "longitude", "label": "Longitude", "type": "number", "step": "any", "default": -1.9086},
         {"key": "rain_alert_percent", "label": "Rain alert threshold (%)", "type": "number", "min": 0, "max": 100, "default": 60},
@@ -6066,7 +6126,7 @@ class WeatherAgent(BaseAgent):
 
     @classmethod
     def default_config(cls, timezone: str) -> dict[str, Any]:
-        return {"city": "Oujda", "latitude": 34.6814, "longitude": -1.9086, "timezone": timezone, "daily_time": "07:00", "rain_alert_percent": 60, "send_daily_summary": False}
+        return {"city": "Oujda", "latitude": 34.6814, "longitude": -1.9086, "timezone": timezone, "daily_time": "08:00", "rain_alert_percent": 60, "send_daily_summary": True}
 
     async def handle_command(self, command: str, argument: str, chat_id: int | str) -> str:
         if command in {"start", "help"}:
@@ -6294,8 +6354,8 @@ class SolarAgent(BaseAgent):
         {"key": "panel_tilt", "label": "Panel tilt from horizontal (degrees)", "type": "number", "min": 0, "max": 90, "default": 30},
         {"key": "panel_azimuth", "label": "Panel direction (Open-Meteo azimuth: S=0, E=-90, W=90, N=±180)", "type": "number", "min": -180, "max": 180, "default": 0, "help": "Use the documented Open-Meteo convention. For example, South-facing panels = 0°, East = -90°, West = +90°, North = ±180°."},
         {"key": "performance_ratio", "label": "System performance ratio (0.50–1.00)", "type": "number", "min": 0.5, "max": 1, "step": "0.01", "default": 0.80, "help": "0.80 is a reasonable starting assumption for inverter, heat, wiring and system losses; adjust if you know your system's value."},
-        {"key": "daily_time", "label": "Daily solar update time", "type": "time", "default": "07:00"},
-        {"key": "send_daily_summary", "label": "Send one daily solar update", "type": "checkbox", "default": False, "help": "Off by default. Turn this on only if you want a scheduled solar message in your group."},
+        {"key": "daily_time", "label": "Daily solar update time", "type": "time", "default": "08:00"},
+        {"key": "send_daily_summary", "label": "Send one daily solar update", "type": "checkbox", "default": True, "help": "Send the daily solar outlook to your configured Telegram group at 08:00."},
         {"key": "pv_power_entity", "label": "Home Assistant PV power entity (optional)", "type": "text", "placeholder": "sensor.inverter_pv_power", "help": "Choose a live PV output power sensor (W or kW)."},
         {"key": "pv_energy_today_entity", "label": "Home Assistant PV energy today entity (optional)", "type": "text", "placeholder": "sensor.inverter_pv_energy_today", "help": "Choose a daily-reset energy sensor (Wh or kWh), not a lifetime total."},
         {"key": "battery_soc_entity", "label": "Home Assistant battery state-of-charge entity (optional)", "type": "text", "placeholder": "sensor.battery_soc", "help": "A battery percentage sensor."},
@@ -6314,8 +6374,8 @@ class SolarAgent(BaseAgent):
             "panel_tilt": 30,
             "panel_azimuth": 0,
             "performance_ratio": 0.80,
-            "daily_time": "07:00",
-            "send_daily_summary": False,
+            "daily_time": "08:00",
+            "send_daily_summary": True,
             "pv_power_entity": "",
             "pv_energy_today_entity": "",
             "battery_soc_entity": "",
@@ -7402,6 +7462,56 @@ class MadridFanAgent(ClubFanToolsMixin, BaseAgent):
 TRANSFER_TERMS = ("transfer", "signing", "signed", "deal agreed", "bid", "loan", "contract extension", "contract talks", "agrees terms", "medical", "release clause", "transfer window")
 
 
+TRANSFER_TRUSTED_DOMAINS = {
+    "fcbarcelona.com", "realmadrid.com", "manutd.com", "mancity.com",
+    "liverpoolfc.com", "arsenal.com", "chelseafc.com", "tottenhamhotspur.com", "fifa.com",
+    "bbc.com", "bbc.co.uk", "theguardian.com", "skysports.com", "espn.com",
+    "theathletic.com", "reuters.com", "apnews.com", "relevo.com", "marca.com",
+    "as.com", "mundodeportivo.com", "sport.es", "gianlucadimarzio.com",
+    "diariodesevilla.es", "kicker.de", "bild.de", "rmcsport.bfmtv.com",
+    "livescore.com", "uefa.com", "laliga.com", "premierleague.com",
+}
+TRANSFER_OFFICIAL_DOMAINS = {
+    "fcbarcelona.com", "realmadrid.com", "manutd.com", "mancity.com",
+    "liverpoolfc.com", "arsenal.com", "chelseafc.com", "tottenhamhotspur.com",
+    "uefa.com", "laliga.com", "premierleague.com", "fifa.com",
+}
+
+
+def transfer_assessment(item: dict[str, Any]) -> dict[str, str] | None:
+    """Classify a transfer article conservatively; a headline alone never proves a deal."""
+    title = " ".join(str(item.get("title") or "").split())
+    body = " ".join(str(item.get("snippet") or "").split())
+    text = (title + " " + body).casefold()
+    link = str(item.get("link") or "")
+    try:
+        host = (urlsplit(link).hostname or "").casefold().removeprefix("www.")
+    except ValueError:
+        return None
+    trusted = any(host == domain or host.endswith("." + domain) for domain in TRANSFER_TRUSTED_DOMAINS)
+    if not trusted:
+        return None
+    # Opinion/prediction pieces are not actionable transfer reporting.
+    if any(term in text for term in ("names .* as", "predicts", "could be", "dream destination", "next club")) and not any(term in text for term in ("bid", "talks", "agreement", "signed", "officially", "medical")):
+        return None
+    official_domain = any(host == domain or host.endswith("." + domain) for domain in TRANSFER_OFFICIAL_DOMAINS)
+    official_words = ("officially signed", "official announcement", "club confirm", "club confirms", "has signed", "have signed", "joins officially", "transfer completed", "deal completed", "announced the signing")
+    agreement_words = ("here we go", "agreement reached", "deal agreed", "agreed terms", "personal terms agreed", "fee agreed", "medical booked")
+    talks_words = ("in talks", "negotiations", "opening bid", "bid submitted", "bid rejected", "offer made", "contact made", "talks opened")
+    interest_words = ("interested in", "monitoring", "tracking", "considering", "target", "linked with", "eyes", "wants to sign", "keen on")
+    if official_domain and any(word in text for word in official_words):
+        stage, confidence = "OFFICIAL · club/league announcement", "Confirmed by an official source"
+    elif any(word in text for word in agreement_words):
+        stage, confidence = "AGREEMENT REPORTED · not yet official", "Strong report; await club announcement"
+    elif any(word in text for word in talks_words):
+        stage, confidence = "TALKS / BID REPORTED", "Negotiations reported; no completed deal"
+    elif any(word in text for word in interest_words):
+        stage, confidence = "INTEREST / RUMOUR", "Early-stage link; low certainty"
+    else:
+        stage, confidence = "TRANSFER REPORT · status unclear", "Unverified stage; do not treat as a done deal"
+    return {"stage": stage, "confidence": confidence, "domain": host}
+
+
 class TransferRadarSkill(EmbeddedSkill):
     sort_order = 41
     kind = "transfer_radar"
@@ -7441,18 +7551,23 @@ class TransferRadarSkill(EmbeddedSkill):
         for item in items:
             age = self.headline_age_hours(item)
             title = str(item.get("title") or "").casefold()
-            if age is None or age < -1 or age > max_age or not any(term in title for term in TRANSFER_TERMS):
+            assessment = transfer_assessment(item)
+            if age is None or age < -1 or age > max_age or not any(term in title for term in TRANSFER_TERMS) or not assessment:
                 continue
             if favorites and not any(team in title for team in favorites):
                 continue
-            result.append(item)
+            result.append({**item, **assessment})
         if not result:
             teams = ", ".join(str(value) for value in self.config.get("favorite_teams", [])[:8])
             query = "latest football transfer and contract news" + (f" for {teams}" if teams else "")
             for item in await self.search_web(query, 6):
                 title = str(item.get("title") or "").casefold()
                 combined = title + " " + str(item.get("snippet") or "").casefold()
-                if not any(term in combined for term in TRANSFER_TERMS):
+                assessment = transfer_assessment(item)
+                age = self.headline_age_hours(item)
+                if age is None or age < -1 or age > max_age:
+                    continue
+                if not any(term in combined for term in TRANSFER_TERMS) or not assessment:
                     continue
                 if favorites and not any(team in combined for team in favorites):
                     continue
@@ -7460,19 +7575,35 @@ class TransferRadarSkill(EmbeddedSkill):
                     "title": item.get("title", ""), "link": item.get("link", ""),
                     "source": item.get("source", "web search"),
                     "published_at": item.get("published_at", ""),
-                    "snippet": item.get("snippet", ""),
+                    "snippet": item.get("snippet", ""), **assessment,
                 })
         return result
 
     async def report(self, query: str = "") -> str:
         if query.strip():
             items = await self.search_web(f"{query.strip()[:120]} latest transfer news reports", 6)
-            items = [item for item in items if any(term in (str(item.get("title") or "") + " " + str(item.get("snippet") or "")).casefold() for term in TRANSFER_TERMS)]
+            max_age = max(1, min(96, int(self.config.get("max_age_hours", 36))))
+            items = [
+                {**item, **(transfer_assessment(item) or {})}
+                for item in items
+                if self.headline_age_hours(item) is not None
+                and -1 <= self.headline_age_hours(item) <= max_age
+                and transfer_assessment(item)
+                and any(term in (str(item.get("title") or "") + " " + str(item.get("snippet") or "")).casefold() for term in TRANSFER_TERMS)
+            ]
         else:
             items = await self.stories()
         if not items:
             return "🔁 No recent transfer report passed the source and relevance checks. I'll stay quiet rather than recycle an old rumour."
-        return "🔁 Recent transfer watch\n\n" + "\n\n".join(self.format_article(item) for item in items[:4]) + "\n\nRumours are not confirmations; check the source wording before treating a deal as complete."
+        cards = []
+        for item in items[:4]:
+            assessment = transfer_assessment(item) or {"stage": "REPORT · unverified", "confidence": "Not confirmed"}
+            cards.append(
+                f"{assessment['stage']}\n{item.get('title', 'Untitled report')}\n"
+                f"{item.get('source', 'Unknown source')} · {str(item.get('published_at') or 'date unavailable')[:16]}\n"
+                f"Assessment: {assessment['confidence']}"
+            )
+        return "🔁 TRANSFER RADAR · filtered reports\n\n" + "\n\n".join(cards) + "\n\nOnly an official club/league announcement is labelled confirmed. Repeated copies of one story are not independent confirmation."
 
     async def handle_command(self, command: str, argument: str, chat_id: int | str) -> str:
         if command in {"help", "start"}:
@@ -7491,8 +7622,11 @@ class TransferRadarSkill(EmbeddedSkill):
             key = str(item.get("link") or item.get("title") or "").strip()
             if not key or self.already_published("transfer-news:" + key):
                 continue
+            assessment = transfer_assessment(item) or {"stage": "REPORT · unverified", "confidence": "Not confirmed"}
             return self.envelope(
-                "🔁 Transfer Radar · fresh report\n" + self.format_article(item) + "\n\nThis is a report, not a confirmed transfer unless the source explicitly says it is completed.",
+                "🔁 TRANSFER RADAR · " + assessment["stage"] + "\n" + self.format_article(item)
+                + "\nAssessment: " + assessment["confidence"]
+                + "\nI will only call a move confirmed when an official club or league source announces it.",
                 "transfer-news:" + key,
                 event_type="football_news",
                 payload={"article": item, "category": "transfer"},
