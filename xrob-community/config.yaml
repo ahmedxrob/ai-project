@@ -1,6 +1,6 @@
 name: XROB Community
 description: "Local-first Telegram community with XROB Bot Pro, data-backed Barça and Real Madrid agents, football result cards, public web research, and solar/weather specialists."
-version: "2.1.0"
+version: "2.1.2"
 slug: xrob_community
 init: false
 startup: services
