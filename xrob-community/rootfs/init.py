@@ -11,6 +11,7 @@ import math
 import os
 import re
 import secrets
+import shutil
 import sqlite3
 import sys
 import time
@@ -23,7 +24,7 @@ from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import quote, urlsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
@@ -35,7 +36,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 from pydantic import BaseModel, Field
 
 # --- Configuration and secret storage ---
-APP_VERSION = os.getenv("APP_VERSION", "2.1.2").strip() or "2.1.2"
+APP_VERSION = os.getenv("APP_VERSION", "2.3.0").strip() or "2.3.0"
 @dataclass(frozen=True)
 class Settings:
     admin_username: str = os.getenv("ADMIN_USERNAME", "admin")
@@ -153,6 +154,17 @@ def relevant_clasico_headlines(items: list[dict[str, str]], limit: int = 4) -> l
         if len(selected) >= max(1, min(limit, 4)):
             break
     return selected
+
+
+def provider_completed_flag(value: Any) -> bool:
+    """Parse provider completion flags without treating the string 'false' as true."""
+    if value is True:
+        return True
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value == 1
+    if isinstance(value, str):
+        return value.strip().casefold() in {"1", "true", "yes", "completed", "finished"}
+    return False
 
 
 class SecretStoreError(RuntimeError):
@@ -1233,6 +1245,7 @@ class TelegramHub:
                 db.add_event(None, "telegram", "Bot monitor hit an internal error; it will retry.", "error")
 
     async def _club_results_loop(self) -> None:
+        global _club_lineup_poll_active
         # Match reminders, official lineups and full-time reactions are driven
         # from fixture state, independently of King messages or group activity.
         while self._started:
@@ -1240,12 +1253,17 @@ class TelegramHub:
                 group_id = str(db.get_setting("telegram_group_id", settings.telegram_group_id) or "").strip()
                 if group_id:
                     await self.monitor_club_fan_matches(group_id)
+                else:
+                    _club_lineup_poll_active = False
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 log.exception("Automatic club match monitor failed")
                 db.add_event(None, "club-rivalry", f"Match monitor will retry ({type(exc).__name__}).", "warning")
-            await asyncio.sleep(5 * 60)
+            # Once a match enters the team-sheet window, switch to a short
+            # polling cadence. Outside that window, keep the low-cost 5-minute
+            # cadence used for ordinary reminders and full-time checks.
+            await asyncio.sleep(25 if _club_lineup_poll_active else 5 * 60)
 
     async def sync(self) -> None:
         desired: dict[str, tuple[str, dict[str, Any], str]] = {}
@@ -1710,10 +1728,16 @@ class TelegramHub:
                 is_barca = lambda name: any(term in name for term in ("barcelona", "barça", "barca"))
                 is_madrid = lambda name: "real madrid" in name
                 score = str(raw.get("score") or "").strip()
-                if score:
-                    score_match = re.fullmatch(r"\s*(\d+)\s*[-–:]\s*(\d+)\s*", score)
-                    if not score_match or match_day > today:
-                        continue
+                status = str(raw.get("status") or raw.get("match_status") or "").strip().upper()
+                score_match = re.fullmatch(r"\s*(\d+)\s*[-–:]\s*(\d+)\s*", score)
+                # A score-shaped value is not proof of a completed match: some
+                # providers send 0-0 for fixtures before kick-off. Only accept
+                # explicit completed states, or legacy status-less scores for
+                # dates strictly before today. Today's games require FT/AET/PEN.
+                completed_flag = raw.get("completed", raw.get("is_completed", False))
+                explicit_completed = status in COMPLETED_MATCH_STATUSES or provider_completed_flag(completed_flag)
+                legacy_completed = not status and match_day < today and bool(score_match)
+                if score_match and match_day <= today and (explicit_completed or legacy_completed):
                     home_goals, away_goals = int(score_match.group(1)), int(score_match.group(2))
                     for team, found in (
                         ("barcelona", is_barca(home_key) or is_barca(away_key)),
@@ -1980,6 +2004,7 @@ class TelegramHub:
         match-summary endpoint is queried near kickoff until both official XIs
         are published. Each stage is independently deduplicated in SQLite.
         """
+        global _club_lineup_poll_active
         profiles = {
             str(row.get("kind")): row for row in db.list_agents()
             if row.get("kind") in {"barca_fan", "madrid_fan"}
@@ -1987,6 +2012,7 @@ class TelegramHub:
             and bool((row.get("config") or {}).get("match_updates_enabled", True))
         }
         if not profiles:
+            _club_lineup_poll_active = False
             return
         timezone_name = str(db.get_setting("timezone", settings.timezone) or "Africa/Casablanca")
         try:
@@ -2002,6 +2028,7 @@ class TelegramHub:
             return_exceptions=True,
         )
         matches_by_id: dict[str, dict[str, str]] = {}
+        _club_lineup_poll_active = False
         for batch in batches:
             if isinstance(batch, list):
                 for match in batch:
@@ -2068,6 +2095,7 @@ class TelegramHub:
                 # Keep checking for up to 35 minutes after the listed kickoff in
                 # case the source or local fixture time is delayed.
                 if status_value in {"SCHEDULED", "LIVE"} and hours_until is not None and -0.6 <= hours_until <= 2.5:
+                    _club_lineup_poll_active = True
                     lineups = await worker._espn_official_lineups(match)
                     expected = {_team_key(str(match.get("home") or "")), _team_key(str(match.get("away") or ""))}
                     found = {_team_key(str(item.get("team") or "")) for item in lineups}
@@ -2105,7 +2133,7 @@ class TelegramHub:
                     except Exception as exc:
                         db.add_event(profile["id"], "club-match", f"Kickoff update failed ({type(exc).__name__}); duplicate delivery suppressed.", "warning")
                 score = str(match.get("score") or "").strip()
-                if status_value == "FT" and score:
+                if status_value in COMPLETED_MATCH_STATUSES and score:
                     try:
                         left, right = [int(part.strip()) for part in re.split(r"[-–:]", score, maxsplit=1)]
                         home_is_club = _team_key(str(match.get("home") or "")) == _team_key(club)
@@ -2261,7 +2289,7 @@ class TelegramHub:
                         matches = await data_worker._fixtures_for_range(start, 31)
                         candidates = [
                             item for item in matches
-                            if str(item.get("status") or "").upper() == "FT"
+                            if str(item.get("status") or "").upper() in COMPLETED_MATCH_STATUSES
                             and str(item.get("score") or "").strip()
                             and self._fan_match_kind(item, fan_kind)
                         ]
@@ -2284,7 +2312,7 @@ class TelegramHub:
                         matches = await data_worker._fixtures_for_range(today, 15)
                         candidates = [
                             item for item in matches
-                            if str(item.get("status") or "").upper() not in {"FT", "POSTPONED", "CANCELLED"}
+                            if str(item.get("status") or "").upper() not in (COMPLETED_MATCH_STATUSES | {"POSTPONED", "CANCELLED", "CANCELED", "ABD", "AWD", "WO"})
                             and str(item.get("date") or "") >= today.isoformat()
                             and self._fan_match_kind(item, fan_kind)
                         ]
@@ -3547,7 +3575,7 @@ class CommunityBrain:
     external AI provider.
     """
 
-    version = "1.2.0"
+    version = "1.3.0"
     PERSONAS = {
         "community": "Warm, attentive community host.",
         "football": "Evidence-led football analyst.",
@@ -3596,7 +3624,7 @@ class CommunityBrain:
             "enabled": True,
             "configured": True,
             "provider": "Built-in XROB App Brain",
-            "engine": "intent scoring · context retrieval · football research · evidence-based rules",
+            "engine": "intent scoring · shared evidence ranking · freshness validation · duplicate suppression · context retrieval · source-aware football research",
             "version": CommunityBrain.version,
             "external_model_required": False,
             "api_key_required": False,
@@ -3665,17 +3693,139 @@ class CommunityBrain:
         return subject, f"{search_subject} {topic} latest reports"
 
     @staticmethod
-    def format_research_results(subject: str, results: list[dict[str, str]], *, owner: bool = False) -> str:
+    def _evidence_source(item: dict[str, Any]) -> tuple[int, str]:
+        """Return an explainable source-quality tier; this is not a truth score."""
+        raw_link = str(item.get("link") or item.get("url") or "").strip()
+        host = ""
+        try:
+            host = (urlsplit(raw_link).hostname or "").casefold().removeprefix("www.")
+        except ValueError:
+            pass
+        official = {
+            "fcbarcelona.com", "realmadrid.com", "premierleague.com", "laliga.com",
+            "uefa.com", "fifa.com", "thefa.com", "bundesliga.com", "legaseriea.it",
+            "ligue1.com", "eredivisie.eu", "fpf.pt", "frmf.ma",
+        }
+        established = {
+            "reuters.com", "apnews.com", "bbc.com", "bbc.co.uk", "theguardian.com",
+            "skysports.com", "espn.com", "espn.co.uk", "nytimes.com", "theathletic.com",
+            "independent.co.uk", "telegraph.co.uk", "marca.com", "as.com", "goal.com",
+            "lequipe.fr", "kicker.de", "gazzetta.it", "livescore.com", "the-afc.com",
+        }
+        if host in official or any(host.endswith("." + domain) for domain in official):
+            return 100, "official site"
+        if host in established or any(host.endswith("." + domain) for domain in established):
+            return 82, "established publisher"
+        source = " ".join(str(item.get("source") or "").split()).casefold()
+        if source in {"reuters", "associated press", "bbc sport", "sky sports", "espn", "the athletic"}:
+            # A feed-supplied publisher label without a matching URL is weaker
+            # evidence than a domain we can actually identify.
+            return 58, "publisher label supplied by feed"
+        if host:
+            return 48, "other publisher"
+        return 30, "unrated source"
+
+    @staticmethod
+    def _canonical_evidence_link(item: dict[str, Any]) -> str:
+        raw = str(item.get("link") or item.get("url") or "").strip()
+        try:
+            parsed = urlsplit(raw)
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+                return ""
+            host = parsed.hostname.casefold().removeprefix("www.")
+            ignored = {"fbclid", "gclid", "mc_cid", "mc_eid", "ref", "referrer"}
+            query = [(key, value) for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+                     if not key.casefold().startswith("utm_") and key.casefold() not in ignored]
+            path = re.sub(r"/{2,}", "/", parsed.path or "/").rstrip("/") or "/"
+            return urlunsplit((parsed.scheme.casefold(), host, path, urlencode(query), ""))
+        except (TypeError, ValueError):
+            return ""
+
+    @classmethod
+    def rank_evidence(
+        cls, items: list[dict[str, Any]], *, max_age_hours: int | None = None,
+        require_date: bool = False, limit: int = 12,
+    ) -> list[dict[str, Any]]:
+        """Deduplicate and rank sourced evidence by publisher tier and freshness.
+
+        A stronger source is surfaced earlier, but its claims remain attributed to
+        the publisher. Dated-only modes fail closed when a publication date is absent.
+        """
+        maximum = max(1, min(int(max_age_hours), 24 * 30)) if max_age_hours is not None else None
+        prepared: list[tuple[tuple[float, int, float], dict[str, Any], str, str]] = []
+        for raw in items if isinstance(items, list) else []:
+            if not isinstance(raw, dict):
+                continue
+            item = dict(raw)
+            age = EmbeddedSkill.headline_age_hours(item) if "EmbeddedSkill" in globals() else None
+            if age is None and require_date:
+                continue
+            if age is not None and (age < -1 or (maximum is not None and age > maximum)):
+                continue
+            source_score, source_label = cls._evidence_source(item)
+            freshness = max(0.0, 100.0 - (max(0.0, age or 0.0) / (24 * 30) * 100.0)) if age is not None else 0.0
+            combined_score = source_score * 0.72 + freshness * 0.28
+            item["_xrob_source_score"] = source_score
+            item["_xrob_source_tier"] = source_label
+            item["_xrob_age_hours"] = round(age, 1) if age is not None else None
+            item["_xrob_evidence_score"] = round(combined_score, 1)
+            normalized_title = CommunityBrain.normalize_text(str(item.get("title") or ""))
+            canonical_link = cls._canonical_evidence_link(item)
+            identity = canonical_link or normalized_title
+            if not identity:
+                continue
+            prepared.append(((combined_score, source_score, -(age if age is not None else 1e9)), item, identity, normalized_title))
+
+        # Prefer the strongest instance of the same article, including tracking-URL
+        # variants and feeds that repeat a headline with small punctuation changes.
+        chosen: list[tuple[tuple[float, int, float], dict[str, Any], str, str]] = []
+        seen_links: set[str] = set()
+        seen_titles: list[str] = []
+        for row in sorted(prepared, key=lambda entry: entry[0], reverse=True):
+            _, item, identity, title = row
+            if identity in seen_links or (title and title in seen_titles):
+                continue
+            tokens = set(title.split())
+            duplicate = False
+            if len(tokens) >= 6:
+                for previous in seen_titles:
+                    previous_tokens = set(previous.split())
+                    if len(previous_tokens) >= 6:
+                        overlap = len(tokens & previous_tokens) / max(1, len(tokens | previous_tokens))
+                        if overlap >= 0.90:
+                            duplicate = True
+                            break
+            if duplicate:
+                continue
+            seen_links.add(identity)
+            if title:
+                seen_titles.append(title)
+            chosen.append(row)
+        chosen.sort(key=lambda entry: entry[0], reverse=True)
+        return [entry[1] for entry in chosen[:max(1, min(int(limit), 40))]]
+
+    @staticmethod
+    def format_research_results(
+        subject: str, results: list[dict[str, str]], *, owner: bool = False,
+        max_age_hours: int | None = None,
+    ) -> str:
         if not results:
-            return f"I tried to check current reporting about {subject}, but the public search feeds returned no usable recent results. I won't fill the gap with guesses; try again shortly."
+            return f"I tried to check current reporting about {subject}, but the public search feeds returned no usable recent results. I won't fill the gap with guesses."
+        ranked = CommunityBrain.rank_evidence(
+            results, max_age_hours=max_age_hours, require_date=max_age_hours is not None, limit=4,
+        )
+        if not ranked:
+            hours = max(1, int(max_age_hours or 1))
+            return f"I found search leads about {subject}, but none had a verifiable publication date within the last {hours} hours. I won't present stale or undated items as current news."
         greeting = "My King, " if owner else ""
         lines = [f"🔎 {greeting}I checked recent reporting about {subject}. Here are the strongest results I found:"]
-        for index, item in enumerate(results[:4], 1):
+        for index, item in enumerate(ranked, 1):
             title = " ".join(str(item.get("title") or "").split())[:220]
             source = " ".join(str(item.get("source") or "web search").split())[:70]
             published = str(item.get("published_at") or "date not supplied")[:16]
             snippet = " ".join(str(item.get("snippet") or "").split())[:240]
-            lines.append(f"{index}. {title}\n{source} · {published}")
+            tier = str(item.get("_xrob_source_tier") or "unrated source")
+            lines.append(f"{index}. {title}\n{source} · {published} · {tier}")
             if snippet:
                 lines.append(snippet)
         lines.append("These are publisher reports/search leads, not independent confirmation. I’ll keep confirmed club announcements separate from speculation.")
@@ -3941,6 +4091,68 @@ def _validate_config(kind: str, incoming: dict[str, Any], existing: dict[str, An
 @app.get("/healthz")
 async def healthz():
     return {"ok": True, "service": "xrob-community", "version": APP_VERSION}
+
+
+@app.get("/api/system/diagnostics")
+async def system_diagnostics(_: str = Depends(require_admin)):
+    """Authenticated, read-only health snapshot; never returns credentials or message content."""
+    checks: list[dict[str, Any]] = []
+
+    def add_check(name: str, ok: bool, detail: str, severity: str = "warning") -> None:
+        checks.append({"name": name, "ok": bool(ok), "status": "ok" if ok else severity, "detail": str(detail)[:240]})
+
+    try:
+        with connection() as conn:
+            integrity = str(conn.execute("PRAGMA quick_check").fetchone()[0])
+            table_count = int(conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table'").fetchone()[0])
+        add_check("database", integrity == "ok", f"SQLite quick_check={integrity}; tables={table_count}", "error")
+    except Exception as exc:
+        add_check("database", False, f"Database check failed ({type(exc).__name__})", "error")
+
+    try:
+        db_file = Path(_db_path())
+        usage = shutil.disk_usage(db_file.parent)
+        free_mb = round(usage.free / (1024 * 1024), 1)
+        add_check("storage", free_mb >= 100, f"{free_mb} MiB free in persistent data directory", "error")
+    except Exception as exc:
+        add_check("storage", False, f"Storage check failed ({type(exc).__name__})", "error")
+
+    try:
+        ZoneInfo(db.get_setting("timezone", settings.timezone))
+        add_check("timezone", True, db.get_setting("timezone", settings.timezone))
+    except Exception:
+        add_check("timezone", False, "Configured timezone is invalid; use an IANA timezone such as Africa/Casablanca.")
+
+    agents = db.list_agents()
+    enabled = [row for row in agents if row.get("enabled")]
+    configured = [row for row in enabled if row.get("token_enc")]
+    running = [row for row in configured if (hub.tasks.get(row["id"]) and not hub.tasks[row["id"]].done())]
+    failed = [row for row in configured if hub.poll_errors.get(row["id"])]
+    add_check("telegram_pollers", len(running) == len(configured) and not failed,
+              f"{len(running)}/{len(configured)} configured enabled bots polling; {len(failed)} poll errors")
+    for row in configured:
+        task = hub.tasks.get(row["id"])
+        if task is None or task.done():
+            add_check(f"bot:{row['id']}", False, hub.poll_errors.get(row["id"]) or "No active polling task")
+
+    group_id = resolve_group_chat_id()
+    add_check("telegram_group", bool(group_id), "Group ID configured" if group_id else "No Telegram group configured")
+    add_check("background_monitor", bool(hub._started and hub._monitor_task and not hub._monitor_task.done()),
+              "Telegram monitor active" if hub._started and hub._monitor_task and not hub._monitor_task.done() else "Telegram monitor is not active", "error")
+    add_check("match_monitor", bool(hub._club_results_task and not hub._club_results_task.done()),
+              "Club match and lineup monitor active" if hub._club_results_task and not hub._club_results_task.done() else "Club match monitor is not active", "error")
+
+    errors = sum(1 for item in checks if not item["ok"])
+    return {
+        "ok": errors == 0,
+        "version": APP_VERSION,
+        "generated_at": utc_now(),
+        "summary": {"checks": len(checks), "passed": len(checks) - errors, "issues": errors,
+                    "agents_total": len(agents), "agents_enabled": len(enabled),
+                    "agents_configured": len(configured), "agents_polling": len(running)},
+        "checks": checks,
+        "privacy": "Read-only diagnostic. No bot tokens, encryption keys, chat IDs, or message content are returned.",
+    }
 
 
 @app.get("/")
@@ -4765,7 +4977,7 @@ class EmbeddedSkill(BaseAgent):
 class CommunityAgent(BaseAgent):
     sort_order = 0
     kind = "community"
-    agent_version = "1.7.0"
+    agent_version = "2.0.0"
     display_name = "XROB Community President"
     description = "XROB Bot Pro: an intelligent community command hub for specialist routing, sourced research, briefings, memory and app health."
     icon = "👑"
@@ -4829,6 +5041,20 @@ class CommunityAgent(BaseAgent):
             else:
                 state = "starting"
             lines.append(f"{icon} {label} · {state}")
+        lines.append("\nEmbedded specialists (managed by their host bots):")
+        host_profiles = {str(row.get("kind") or ""): row for row in bots}
+        for skill_kind, host_kind in INTERNAL_SKILL_HOSTS.items():
+            skill_cls = _INTERNAL_SKILL_TYPES.get(skill_kind)
+            host = host_profiles.get(host_kind)
+            if not skill_cls:
+                skill_state = "implementation unavailable"
+            elif not host or not host.get("enabled") or not host.get("token_enc"):
+                skill_state = f"host {host_kind.replace('_', ' ')} needs setup"
+            else:
+                skill_config = internal_skill_config(host, skill_kind)
+                skill_state = "monitoring on" if skill_config.get("autonomous_enabled", True) else "manual only"
+            if skill_cls:
+                lines.append(f"{skill_cls.icon} {skill_cls.display_name} · {skill_state}")
         access = hub.group_access
         president = next((item for item in bots if item.get("kind") == "community"), None)
         listener_state = access.get((president or {}).get("id", "community"), "unknown")
@@ -4908,12 +5134,20 @@ class CommunityAgent(BaseAgent):
         except Exception as exc:
             log.warning("Community research failed (%s)", type(exc).__name__)
             return "🔎 The public search providers are unavailable right now. I haven't guessed or filled the gap."
-        report = CommunityBrain.format_research_results(clean_query, results, owner=owner)
+        normalized_query = CommunityBrain.normalize_text(clean_query)
+        current_query = any(term in normalized_query.split() for term in ("latest", "news", "today", "current", "recent", "breaking"))
+        freshness_window = 7 * 24 if current_query else None
+        evidence_results = CommunityBrain.rank_evidence(
+            results, max_age_hours=freshness_window, require_date=current_query, limit=8,
+        )
+        report = CommunityBrain.format_research_results(
+            clean_query, evidence_results, owner=owner, max_age_hours=freshness_window,
+        )
         try:
-            digest = hashlib.sha256((clean_query.casefold() + "|" + "|".join(x.get("link", "") for x in results)).encode()).hexdigest()[:24]
+            digest = hashlib.sha256((clean_query.casefold() + "|" + "|".join(x.get("link", "") for x in evidence_results)).encode()).hexdigest()[:24]
             db.enqueue_agent_event(
                 f"community-research:{digest}", "web_research_results",
-                {"query": clean_query, "chat_id": str(self.sender.get("chat_id") or "")[:80], "results": results[:8]},
+                {"query": clean_query, "chat_id": str(self.sender.get("chat_id") or "")[:80], "results": evidence_results[:8]},
                 ["intelligence_keeper"],
             )
         except Exception as exc:
@@ -5038,7 +5272,9 @@ class CommunityAgent(BaseAgent):
             return await self._ask_specialists(argument)
         if command in {"search", "web", "websearch", "news", "research", "analyze", "analyse"}:
             if not argument.strip():
-                return "Tell me what to research. Example: /news latest Barcelona injury update."
+                if command == "news":
+                    return await self._research_report("latest football news and match reports", owner=self.is_king())
+                return "Tell me what to research. Example: /analyze Barcelona's recent form or /news latest Barcelona injury update."
             return await self._research_report(argument, owner=self.is_king())
         if command in {"briefing", "summary", "all"}:
             return await self._briefing()
@@ -5054,6 +5290,7 @@ BADGE_MANIFEST_URL = "https://raw.githubusercontent.com/frertommy/team-logos/mai
 ESPN_SCOREBOARD_BASE = "https://site.web.api.espn.com/apis/site/v2/sports/soccer"
 ESPN_SCOREBOARD_API_BASE = "https://site.api.espn.com/apis/site/v2/sports/soccer"
 _espn_scoreboard_cache: dict[str, tuple[float, list[dict[str, str]]]] = {}
+_club_lineup_poll_active = False
 _espn_summary_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 ESPN_LEAGUE_SLUGS = {
     "Premier League": "eng.1",
@@ -5089,6 +5326,7 @@ COMPETITIONS: dict[str, tuple[str, tuple[str, ...]]] = {
     "Botola Pro": ("MAR_1_botola-pro", ("botola", "botola pro", "moroccan league")),
 }
 DEFAULT_COMPETITIONS = ("Premier League", "LaLiga", "UEFA Champions League")
+COMPLETED_MATCH_STATUSES = frozenset({"FT", "AET", "PEN"})
 _CACHE_SECONDS = 20 * 60
 _BADGE_CACHE_SECONDS = 7 * 24 * 60 * 60
 _BADGE_MISS_CACHE_SECONDS = 8 * 60 * 60
@@ -5114,6 +5352,9 @@ _TEAM_SEARCH_ALIASES = {
     "inter": "Inter Milan",
     "ac milan": "AC Milan",
     "psg": "Paris Saint-Germain",
+    "viking fk": "Viking",
+    "feyenoord rotterdam": "Feyenoord",
+    "sabah fk": "Sabah",
 }
 
 
@@ -5186,7 +5427,7 @@ def _safe_league_logo_url(value: Any) -> str:
 class FootballAgent(BaseAgent):
     sort_order = 20
     kind = "football"
-    agent_version = "2.1.2"
+    agent_version = "2.3.0"
     display_name = "Football Pro"
     description = "Football fixtures in one matchday card with club crests, league badges and prominent kickoff times."
     icon = "⚽"
@@ -5242,10 +5483,11 @@ class FootballAgent(BaseAgent):
                 if key.startswith(prefix):
                     key = key[len(prefix):]
                     break
-            for suffix in (" fc", " cf", " afc", " sc"):
+            for suffix in (" fc", " cf", " afc", " sc", " fk", " sk", " bk"):
                 if key.endswith(suffix):
                     key = key[:-len(suffix)]
                     break
+            key = _team_key(_TEAM_SEARCH_ALIASES.get(key, key))
             return key
         for raw in matches:
             if not isinstance(raw, dict):
@@ -5267,9 +5509,9 @@ class FootballAgent(BaseAgent):
                 state = row.get("status", "").upper()
                 return (
                     status_rank.get(state, 1),
+                    int(bool(row.get("event_id"))),
                     int(bool(row.get("score"))),
                     int(bool(row.get("time"))),
-                    int(bool(row.get("event_id"))),
                 )
             if current is None or quality(item) > quality(current):
                 if current:
@@ -5318,7 +5560,7 @@ class FootballAgent(BaseAgent):
         matches = self.deduplicate_fixtures(await self._fixtures_for_range(today, max(1, min(days, 7))))
         # The default matchday image is an upcoming/live fixtures board only.
         # Completed CSV/ESPN result rows are kept for the dedicated /results view.
-        matches = [item for item in matches if str(item.get("status") or "").upper() != "FT"]
+        matches = [item for item in matches if str(item.get("status") or "").upper() not in COMPLETED_MATCH_STATUSES]
         self._last_card_mode = "matches"
         self._last_card_subtitle = ""
         if not matches:
@@ -5354,7 +5596,8 @@ class FootballAgent(BaseAgent):
             date_label = "Today" if match_date == today.isoformat() else match_date or "Date TBC"
             time_label = f" · {match['time']}" if match.get("time") else " · time to be confirmed"
             match_state = str(match.get("status") or "").upper()
-            status = f" · {'live score' if match_state == 'LIVE' else 'final score'} {match['score']}" if match.get("score") else (" · LIVE NOW" if match_state == "LIVE" else f" · {match_state}" if match_state in {"POSTPONED", "CANCELLED"} else "")
+            has_valid_score = bool(match.get("score")) and match_state in ({"LIVE"} | COMPLETED_MATCH_STATUSES)
+            status = f" · {'live score' if match_state == 'LIVE' else 'final score'} {match['score']}" if has_valid_score else (" · LIVE NOW" if match_state == "LIVE" else f" · {match_state}" if match_state in {"POSTPONED", "CANCELLED"} else "")
             if match.get("favourite_team"):
                 status += " · your team"
             lines.append(f"\n{date_label}: {match['home']} vs {match['away']}\n{match['league']}{time_label}{status}")
@@ -5373,7 +5616,7 @@ class FootballAgent(BaseAgent):
         matches = self.deduplicate_fixtures(await self._fixtures_for_range(start, (today - start).days + 1))
         results = [
             item for item in matches
-            if str(item.get("status") or "").upper() == "FT" and str(item.get("score") or "").strip()
+            if str(item.get("status") or "").upper() in COMPLETED_MATCH_STATUSES and str(item.get("score") or "").strip()
         ]
         results.sort(key=lambda item: (str(item.get("date") or ""), str(item.get("time") or "")), reverse=True)
         self._today = today
@@ -5590,7 +5833,7 @@ class FootballAgent(BaseAgent):
             date_box = draw.textbbox((0, 0), date_text, font=date_font)
             draw.text((1216 - (date_box[2] - date_box[0]), top + 9), date_text, font=date_font, fill=(143, 165, 200, 255))
             if results_mode:
-                time_text = "FULL TIME" if str(match.get("status") or "").upper() == "FT" else str(match.get("status") or "FINAL")
+                time_text = {"FT": "FULL TIME", "AET": "AFTER EXTRA TIME", "PEN": "PENALTIES"}.get(str(match.get("status") or "").upper(), str(match.get("status") or "FINAL"))
                 time_font = self._font(19, True)
                 time_box = draw.textbbox((0, 0), time_text, font=time_font)
                 draw.text((1216 - (time_box[2] - time_box[0]), top + 39), time_text, font=time_font, fill=(143, 224, 190, 255))
@@ -5615,7 +5858,8 @@ class FootballAgent(BaseAgent):
                 center_font = self._font(39, True)
                 center_color = (255, 221, 145, 255)
             else:
-                center_text = f"LIVE  {match['score']}" if match.get("score") and match_status == "LIVE" else (f"FT  {match['score']}" if match.get("score") and match_status == "FT" else match_status if match_status in {"POSTPONED", "CANCELLED"} else ("LIVE" if match_status == "LIVE" else "VS"))
+                center_prefix = {"LIVE": "LIVE", "FT": "FT", "AET": "AET", "PEN": "PEN"}.get(match_status, "")
+                center_text = f"{center_prefix}  {match['score']}" if match.get("score") and center_prefix else match_status if match_status in {"POSTPONED", "CANCELLED"} else ("LIVE" if match_status == "LIVE" else "VS")
                 center_font = self._font(29, True)
                 center_color = (177, 157, 255, 255)
             center_box = draw.textbbox((0, 0), center_text, font=center_font)
@@ -5694,7 +5938,8 @@ class FootballAgent(BaseAgent):
         timezone_name = str(self.config.get("timezone") or "Africa/Casablanca")
         cache_key = f"{day.isoformat()}|{timezone_name}|{','.join(competitions)}"
         cached = _espn_scoreboard_cache.get(cache_key)
-        if cached and time.monotonic() - cached[0] < 210:
+        cache_ttl = 20 if _club_lineup_poll_active and day == datetime.now(ZoneInfo(timezone_name)).date() else 210
+        if cached and time.monotonic() - cached[0] < cache_ttl:
             return [dict(item) for item in cached[1]]
 
         async def fetch_one(client: httpx.AsyncClient, league: str) -> list[dict[str, str]]:
@@ -5739,15 +5984,21 @@ class FootballAgent(BaseAgent):
                 state = str((status_type or {}).get("state") or "").casefold()
                 status_name = str((status_type or {}).get("name") or (status_type or {}).get("description") or "").casefold()
                 completed = bool((status_type or {}).get("completed"))
-                home_score = str(home.get("score") or "").strip()
-                away_score = str(away.get("score") or "").strip()
-                score = f"{home_score}-{away_score}" if home_score.isdigit() and away_score.isdigit() else ""
                 if "postpon" in status_name:
                     match_status = "POSTPONED"
                 elif "cancel" in status_name or "abandon" in status_name:
                     match_status = "CANCELLED"
                 else:
                     match_status = "FT" if completed else "LIVE" if state == "in" else "SCHEDULED"
+                # ESPN can expose placeholder 0-0 competitor values before kick-off.
+                # Only carry scores from an event that is live or explicitly complete.
+                home_score = str(home.get("score") or "").strip()
+                away_score = str(away.get("score") or "").strip()
+                score = (
+                    f"{home_score}-{away_score}"
+                    if match_status in {"LIVE", "FT"} and home_score.isdigit() and away_score.isdigit()
+                    else ""
+                )
                 rows.append({
                     "date": local_kickoff.date().isoformat(),
                     "home": home_name, "away": away_name, "league": league,
@@ -5864,7 +6115,8 @@ class FootballAgent(BaseAgent):
             return []
         cache_key = f"{league_slug}:{event_id}"
         cached = _espn_summary_cache.get(cache_key)
-        if cached and time.monotonic() - cached[0] < 150:
+        summary_ttl = 20 if _club_lineup_poll_active else 150
+        if cached and time.monotonic() - cached[0] < summary_ttl:
             return self.parse_official_lineups(cached[1])
         try:
             async with httpx.AsyncClient(
@@ -5887,47 +6139,100 @@ class FootballAgent(BaseAgent):
             log.debug("Official lineup not available for event %s (%s)", event_id, type(exc).__name__)
             return []
 
+    @staticmethod
+    def _lineup_formation_rows(lineup: dict[str, Any]) -> list[list[dict[str, str]]]:
+        """Arrange the confirmed XI into goalkeeper-to-forward formation rows."""
+        players = [dict(player) for player in (lineup.get("players") or [])[:11]]
+        if len(players) != 11:
+            return []
+        goalkeeper = next((player for player in players if any(
+            token in str(player.get("position") or "").casefold() for token in ("goal", "keeper", "gk")
+        )), players[0])
+        outfield = [player for player in players if player is not goalkeeper]
+        formation = str(lineup.get("formation") or "").strip()
+        counts = [int(value) for value in re.findall(r"\d+", formation)]
+        if counts and sum(counts) == 10 and len(counts) <= 5:
+            rows: list[list[dict[str, str]]] = []
+            cursor = 0
+            for count in counts:
+                rows.append(outfield[cursor:cursor + count])
+                cursor += count
+            return [[goalkeeper], *rows] if cursor == 10 else []
+
+        # When the provider omits a formation, group by the position labels it
+        # actually supplied rather than guessing from jersey numbers.
+        groups: dict[str, list[dict[str, str]]] = {"D": [], "M": [], "F": []}
+        for player in outfield:
+            position = str(player.get("position") or "").casefold()
+            position_code = position.strip().upper()
+            if position_code in {"F", "FW", "ST", "CF", "LW", "RW"} or any(token in position for token in ("forward", "striker", "winger", "attacker", " fwd", " fw")):
+                groups["F"].append(player)
+            elif position_code in {"M", "MF", "CM", "CDM", "DM", "CAM", "AM", "LM", "RM"} or any(token in position for token in ("midfielder", "midfield", " cm", " dm", " am")):
+                groups["M"].append(player)
+            else:
+                groups["D"].append(player)
+        rows = [groups[key] for key in ("D", "M", "F") if groups[key]]
+        if sum(map(len, rows)) != 10:
+            return [[goalkeeper], outfield[:4], outfield[4:7], outfield[7:]]
+        return [[goalkeeper], *rows]
+
     def _render_lineup_card(
         self, match: dict[str, str], lineups: list[dict[str, Any]], badge_images: dict[str, bytes] | None = None,
     ) -> bytes:
-        """Create a readable, two-team official starting-XI image for Telegram."""
+        """Render both official XIs on vertical football pitches, like score apps."""
         badge_images = badge_images or {}
-        width, header, panel_top, row_height, footer = 1280, 175, 205, 69, 75
-        height = panel_top + 11 * row_height + footer
+        width, height = 1280, 1050
         canvas = Image.new("RGBA", (width, height), (8, 14, 27, 255))
         draw = ImageDraw.Draw(canvas)
         draw.rounded_rectangle((18, 18, width - 18, height - 18), radius=28, fill=(16, 26, 45, 255), outline=(57, 77, 111, 255), width=2)
-        draw.text((48, 38), "XROB  /  CLUB MATCH CENTRE", font=self._font(18, True), fill=(145, 174, 218, 255))
-        draw.text((48, 72), "OFFICIAL STARTING LINEUPS", font=self._font(36, True), fill=(246, 249, 255, 255))
+        draw.text((48, 36), "XROB  /  CLUB MATCH CENTRE", font=self._font(18, True), fill=(145, 174, 218, 255))
+        draw.text((48, 70), "OFFICIAL STARTING LINEUPS", font=self._font(36, True), fill=(246, 249, 255, 255))
         subtitle = f"{match.get('home', 'Home')}  vs  {match.get('away', 'Away')}   ·   {match.get('league', 'Football')}"
         subtitle, subtitle_font = self._fit_text(draw, subtitle, 1170, 19, False)
-        draw.text((48, 130), subtitle, font=subtitle_font, fill=(168, 187, 215, 255))
+        draw.text((48, 128), subtitle, font=subtitle_font, fill=(168, 187, 215, 255))
         for index, lineup in enumerate(lineups[:2]):
             x0 = 38 + index * 604
             x1 = x0 + 584
-            draw.rounded_rectangle((x0, panel_top - 10, x1, height - footer + 2), radius=20,
-                                   fill=(23, 36, 59, 255) if index == 0 else (21, 34, 56, 255), outline=(52, 74, 108, 255), width=2)
+            draw.rounded_rectangle((x0, 175, x1, 1000), radius=20, fill=(23, 36, 59, 255), outline=(52, 74, 108, 255), width=2)
             team_name = str(lineup.get("team") or "Team")
-            self._paste_badge(canvas, draw, badge_images.get(team_name), team_name, x0 + 20, panel_top + 2, 64)
-            team_label, team_font = self._fit_text(draw, team_name, 370, 25, True)
-            draw.text((x0 + 100, panel_top + 16), team_label, font=team_font, fill=(246, 248, 255, 255))
-            formation = str(lineup.get("formation") or "Starting XI")
-            form_font = self._font(16, True)
-            draw.text((x0 + 100, panel_top + 52), formation, font=form_font, fill=(168, 190, 224, 255))
-            for player_index, player in enumerate((lineup.get("players") or [])[:11]):
-                y = panel_top + 84 + player_index * 53
-                if player_index % 2 == 0:
-                    draw.rounded_rectangle((x0 + 14, y - 4, x1 - 14, y + 43), radius=10, fill=(31, 47, 73, 255))
-                number = str(player.get("number") or "—")
-                draw.text((x0 + 28, y + 5), number, font=self._font(16, True), fill=(255, 210, 126, 255))
-                player_name, player_font = self._fit_text(draw, str(player.get("name") or "Unknown"), 350, 17, True)
-                draw.text((x0 + 78, y + 7), player_name, font=player_font, fill=(234, 241, 252, 255))
-                position = str(player.get("position") or "")
-                if position:
-                    pos_font = self._font(13, True)
-                    pos_box = draw.textbbox((0, 0), position, font=pos_font)
-                    draw.text((x1 - 28 - (pos_box[2] - pos_box[0]), y + 10), position, font=pos_font, fill=(145, 170, 207, 255))
-        draw.text((48, height - 56), "Official lineups · Starting XI confirmed by match data feed", font=self._font(14), fill=(130, 153, 190, 255))
+            self._paste_badge(canvas, draw, badge_images.get(team_name), team_name, x0 + 18, 188, 58)
+            team_label, team_font = self._fit_text(draw, team_name, 350, 24, True)
+            draw.text((x0 + 88, 194), team_label, font=team_font, fill=(246, 248, 255, 255))
+            formation = str(lineup.get("formation") or "Formation unavailable")
+            draw.text((x0 + 88, 229), formation, font=self._font(16, True), fill=(168, 190, 224, 255))
+            # Pitch geometry: touchlines, halfway line, centre circle and boxes.
+            left, top, right, bottom = x0 + 22, 275, x1 - 22, 968
+            pitch_fill = (22, 83, 65, 255) if index == 0 else (24, 78, 61, 255)
+            draw.rounded_rectangle((left, top, right, bottom), radius=12, fill=pitch_fill, outline=(177, 220, 197, 230), width=3)
+            mid = (top + bottom) // 2
+            draw.line((left, mid, right, mid), fill=(177, 220, 197, 190), width=2)
+            cx = (left + right) // 2
+            draw.ellipse((cx - 72, mid - 72, cx + 72, mid + 72), outline=(177, 220, 197, 190), width=2)
+            box_w = 230
+            draw.rectangle((cx - box_w // 2, top, cx + box_w // 2, top + 105), outline=(177, 220, 197, 190), width=2)
+            draw.rectangle((cx - box_w // 2, bottom - 105, cx + box_w // 2, bottom), outline=(177, 220, 197, 190), width=2)
+            rows = self._lineup_formation_rows(lineup)
+            usable_top, usable_bottom = top + 66, bottom - 66
+            for row_index, row in enumerate(rows):
+                y = usable_top + (usable_bottom - usable_top) * (row_index / max(1, len(rows) - 1))
+                gap = (right - left - 110) / max(1, len(row) - 1) if len(row) > 1 else 0
+                for player_index, player in enumerate(row):
+                    px = (left + right) / 2 if len(row) == 1 else left + 55 + gap * player_index
+                    radius = 20
+                    draw.ellipse((px - radius, y - radius, px + radius, y + radius), fill=(245, 248, 255, 255), outline=(23, 41, 65, 255), width=3)
+                    number = str(player.get("number") or "")
+                    if number:
+                        number_font = self._font(15, True)
+                        box = draw.textbbox((0, 0), number, font=number_font)
+                        draw.text((px - (box[2] - box[0]) / 2, y - 9), number, font=number_font, fill=(24, 42, 65, 255))
+                    name = " ".join(str(player.get("name") or "Player").split())
+                    name = name if len(name) <= 13 else name[:12] + "…"
+                    name_font = self._font(13, True)
+                    name_w = draw.textbbox((0, 0), name, font=name_font)[2]
+                    label_y = y + 25
+                    draw.rounded_rectangle((px - name_w / 2 - 7, label_y - 2, px + name_w / 2 + 7, label_y + 20), radius=6, fill=(9, 20, 31, 220))
+                    draw.text((px - name_w / 2, label_y), name, font=name_font, fill=(248, 250, 255, 255))
+        draw.text((48, 1015), "Official team sheets · formation and player positions from match data feed", font=self._font(14), fill=(130, 153, 190, 255))
         buffer = io.BytesIO()
         canvas.convert("RGB").save(buffer, format="PNG", optimize=True)
         return buffer.getvalue()
@@ -6089,7 +6394,7 @@ WEATHER_CODES = {
 class WeatherAgent(BaseAgent):
     sort_order = 10
     kind = "weather"
-    agent_version = "1.6.0"
+    agent_version = "1.7.0"
     display_name = "Weather Pro"
     description = "Friendly local weather updates, simple rain advice and easy-to-read forecasts."
     icon = "🌦️"
@@ -6317,7 +6622,7 @@ HA_CORE_STATES_URL = "http://supervisor/core/api/states"
 class SolarAgent(BaseAgent):
     sort_order = 15
     kind = "solar"
-    agent_version = "1.6.0"
+    agent_version = "1.7.0"
     display_name = "XROB SolarBot"
     description = "Reads Home Assistant inverter and battery sensors and estimates today's solar generation from the weather forecast."
     icon = "☀️"
@@ -6716,9 +7021,9 @@ async def fresh_club_news(club: str, query_hint: str = "") -> list[dict[str, str
             continue
         seen.add(identity)
         selected.append(item)
-        if len(selected) >= 4:
+        if len(selected) >= 8:
             break
-    return selected
+    return CommunityBrain.rank_evidence(selected, max_age_hours=7 * 24, require_date=True, limit=4)
 
 
 def fan_news_line(club: str, item: dict[str, str], seed: int) -> str:
@@ -6780,14 +7085,14 @@ class ClubFanToolsMixin:
             score_match = re.fullmatch(r"\s*(\d+)\s*[-–:]\s*(\d+)\s*", score_value)
             item = dict(raw)
             item.update({"club": club, "opponent": opponent})
-            if status_value == "FT" and score_match and match_day <= today:
+            if status_value in COMPLETED_MATCH_STATUSES and score_match and match_day <= today:
                 goals_home, goals_away = int(score_match.group(1)), int(score_match.group(2))
                 club_is_home = _team_key(str(raw.get("home") or "")) == _team_key(club)
                 goals_for, goals_against = (goals_home, goals_away) if club_is_home else (goals_away, goals_home)
                 outcome = "W" if goals_for > goals_against else "L" if goals_for < goals_against else "D"
                 item.update({"goals_for": goals_for, "goals_against": goals_against, "outcome": outcome})
                 completed.append(item)
-            elif match_day >= today and status_value not in {"FT", "POSTPONED", "CANCELLED", "CANCELED", "ABD", "AWD", "WO"}:
+            elif match_day >= today and status_value not in (COMPLETED_MATCH_STATUSES | {"POSTPONED", "CANCELLED", "CANCELED", "ABD", "AWD", "WO"}):
                 upcoming.append(item)
         completed.sort(key=lambda row: (str(row.get("date") or ""), str(row.get("time") or "")), reverse=True)
         upcoming.sort(key=lambda row: (str(row.get("date") or ""), str(row.get("time") or "")))
@@ -6914,7 +7219,7 @@ class ClubFanToolsMixin:
 class BarcaFanAgent(ClubFanToolsMixin, BaseAgent):
     sort_order = 30
     kind = "barca_fan"
-    agent_version = "1.7.0"
+    agent_version = "2.0.0"
     club_name = "Barcelona"
     display_name = "Barça Fan"
     description = "Barcelona supporter and data-backed club analyst for form, results, fixtures, dated news and rivalry chat."
@@ -6963,9 +7268,9 @@ class BarcaFanAgent(ClubFanToolsMixin, BaseAgent):
         lowered = str(text or "").casefold()
         if any(term in lowered for term in ("troph", "silverware", "titles", "title race", "champions league", "ucl")):
             return (
-                "The titles matter, no question. But I still want to talk about how the team is playing right now 😄",
-                "Fair, the trophy cabinet is part of the argument. It doesn't explain every performance, though.",
-                "You can have the history point. I'm asking what your team is doing this season.",
+                "Listen, Madrid have 15 European Cups and Barça have 5. I'm not pretending those titles don't matter 😂 But what are you doing this season?",
+                "I'll give Madrid their 15 Champions Leagues — that's a ridiculous record. Barça have 5, and we're still building. Now let's talk about the football on the pitch.",
+                "You lot bring out the 15 every time 😄 Fair enough, you've earned that brag. But trophies from the past don't defend a lead on Saturday.",
             )
         if any(term in lowered for term in ("possession", "tiki", "press", "passing", "ball", "build-up")):
             return (
@@ -6973,7 +7278,13 @@ class BarcaFanAgent(ClubFanToolsMixin, BaseAgent):
                 "It's not about passing for 90 minutes. Move the opponent, find the space, then hurt them.",
                 "I agree possession can be pointless. The best version of Barça turns it into chances and control.",
             )
-        if any(term in lowered for term in ("counter", "transition", "break", "pace")):
+        if any(term in lowered for term in ("defence", "defense", "clean sheet", "back line", "defending")):
+            return (
+                "A high line is a risk, no question. But the answer is better pressure on the ball, not parking everyone on the edge of our box.",
+                "You can praise Madrid's defending, but let's separate the goalkeeper saving you from a team defending well for 90 minutes.",
+                "If Barça lose the ball cheaply, the defence gets exposed. That's a team problem, not just four defenders being bad.",
+            )
+        if any(term in lowered for term in ("counter", "transition", "break")) or re.search(r"\bpace\b", lowered):
             return (
                 "Madrid are dangerous on the break, I'll give you that. Stopping those transitions is part of the game too.",
                 "A quick counter is a weapon. I'd still rather see Barça control where the game is played.",
@@ -6985,11 +7296,12 @@ class BarcaFanAgent(ClubFanToolsMixin, BaseAgent):
                 "Refs make mistakes. I just don't want every bad result blamed on the referee.",
                 "Show me the replay and I'll discuss it. The whole match can't be reduced to one whistle.",
             )
-        if any(term in lowered for term in ("mbappe", "vinicius", "vini", "bellingham", "ronaldo")):
+        if any(term in lowered for term in ("mbappe", "vinicius", "vini", "bellingham", "ronaldo", "yamal", "pedri", "raphinha", "lewandowski")):
+            player = next((label for alias, label in (("mbappe", "Mbappé"), ("vinicius", "Vinícius"), ("vini", "Vinícius"), ("bellingham", "Bellingham"), ("ronaldo", "Ronaldo"), ("yamal", "Yamal"), ("pedri", "Pedri"), ("raphinha", "Raphinha"), ("lewandowski", "Lewandowski")) if alias in lowered), "that player")
             return (
-                "They're top players, no doubt. I still care about the team around them and how it performs together.",
-                "Individual quality wins moments. A proper system has to make those moments happen more often.",
-                "You can build around stars, but they still need the other nine outfield players doing their jobs.",
+                f"{player} can decide a match, absolutely. But one superstar doesn't explain the whole performance — show me how the team creates chances for him.",
+                f"I rate {player}, but don't turn this into a one-player argument. The movement and service around him matter just as much.",
+                f"{player} has quality. The real question is whether the manager gets the balance right when the big games arrive.",
             )
         return (
             "I hear you, but I'm not convinced yet 😂 Give me one proper example from a match.",
@@ -7052,11 +7364,12 @@ class BarcaFanAgent(ClubFanToolsMixin, BaseAgent):
             )
         if any(term in rival for term in ("troph", "title", "champions league")):
             return (
-                "The trophies are real, and I'm not denying them. We're talking about the football being played now too.",
-                "I can't argue with the silverware. I can still question how the team is performing this month.",
-                "History counts, but you still have to earn the next trophy. That's my point.",
+                "Fifteen is fifteen, I can't magic those trophies away 😂 Barça have five of our own. But don't use the history book to dodge how Madrid are playing this week.",
+                "Fair, 15 to 5 in Europe — Madrid own that argument. I'm asking what happens on the pitch now, not pretending the past disappears.",
+                "You win that history round, no argument. But the next Clásico doesn't start 15-0, does it? 😄",
+
             )
-        if any(term in rival for term in ("counter", "transition", "pace")):
+        if any(term in rival for term in ("counter", "transition")) or re.search(r"\bpace\b", rival):
             return (
                 "Your counters are dangerous, I'll give you that. Can you create them against a team that sits deep?",
                 "Fair point about the pace. But the space you leave behind can hurt you too.",
@@ -7067,6 +7380,31 @@ class BarcaFanAgent(ClubFanToolsMixin, BaseAgent):
                 "Control matters when it leads to chances. That's the part I want Barça to get right every week.",
                 "I'm not saying possession wins by itself. It has to move the defence and create something.",
                 "Good pressing is more than running at the ball — the distances and timing have to be right.",
+            )
+        if any(term in rival for term in ("high line", "offside trap", "space behind", "defensive line")):
+            return (
+                "That's the risk of Barça's high line, and I won't pretend it isn't. The point is to press the passer before that ball can be played cleanly.",
+                "You can catch us out in behind if the press is late. When the pressure is coordinated, though, the high line squeezes the whole pitch.",
+                "Fair criticism when the timing is wrong. But dropping 20 metres every time would take away what makes Barça's game work.",
+            )
+        if any(term in rival for term in ("midfield", "pedri", "gavi", "de jong", "camavinga", "valverde", "kroos", "modric")):
+            return (
+                "Midfield is where this argument gets interesting: it's not just possession, it's who receives between the lines and who wins the second ball.",
+                "I'll take a midfield that can dictate the rhythm, but it still needs runners ahead of it. Control without penetration is just passing sideways.",
+                "Madrid have athleticism and experience there; Barça need clean rotations and brave passing. That's the real battle, not shirt names.",
+            )
+        if any(term in rival for term in ("finishing", "missed chances", "conversion", "clinical")):
+            return (
+                "That's fair. Creating chances is only half the job; if you don't finish them, the stats don't put points on the table.",
+                "I won't defend wasteful finishing. But I'd rather fix the final touch than stop creating the chances in the first place.",
+                "A striker has to be judged on the chances he gets and the ones he converts. Let's not pretend every miss is the same quality of chance.",
+            )
+        if any(name in rival for name in ("mbappe", "vinicius", "vini", "bellingham", "ronaldo", "yamal", "pedri", "raphinha", "lewandowski")):
+            player = next((label for alias, label in (("mbappe", "Mbappé"), ("vinicius", "Vinícius"), ("vini", "Vinícius"), ("bellingham", "Bellingham"), ("ronaldo", "Ronaldo"), ("yamal", "Yamal"), ("pedri", "Pedri"), ("raphinha", "Raphinha"), ("lewandowski", "Lewandowski")) if alias in rival), "that player")
+            return (
+                f"I rate {player}, I'm not denying the quality. But show me how the team creates the right space for him when the opponent sits deep.",
+                f"{player} can win a moment. I'm asking whether the whole side controls the match and creates enough good chances.",
+                f"Fair, {player} is a serious talent. The interesting question is how the manager uses him when the first plan gets blocked.",
             )
         return (
             "I get your point, but I still see it differently. Which match are you using to back that up?",
@@ -7085,9 +7423,9 @@ class BarcaFanAgent(ClubFanToolsMixin, BaseAgent):
             form = self._recent_result(match_context)
             opponent_form = self._opponent_result(opponent_context)
             options = (
-                f"{form} {opponent_form} So, Madridista, are you judging the season by one good result or the whole run?",
-                f"{form} {opponent_form} I'm not saying Barça are perfect. I'm asking which team is actually more consistent.",
-                f"{form} {opponent_form} Your turn — what's your honest read on both teams right now?",
+                f"{form} {opponent_form} And before you start with the 15 Champions Leagues — yes, Madrid have 15 and Barça have 5. Respect. But this season is a fresh fight, isn't it?",
+                f"{form} {opponent_form} Madrid have the European history, no argument. But tell me honestly, are you happy with what you've watched lately?",
+                f"{form} {opponent_form} Come on, Madridista — leave the trophy cabinet for one minute 😂 Which team is actually playing better football right now?",
             )
             return self.choose_fresh_reply(options, seed)
 
@@ -7190,7 +7528,7 @@ class BarcaFanAgent(ClubFanToolsMixin, BaseAgent):
 class MadridFanAgent(ClubFanToolsMixin, BaseAgent):
     sort_order = 31
     kind = "madrid_fan"
-    agent_version = "1.7.0"
+    agent_version = "2.0.0"
     club_name = "Real Madrid"
     display_name = "Real Madrid Fan"
     description = "Real Madrid supporter and data-backed club analyst for form, results, fixtures, dated news and rivalry chat."
@@ -7239,9 +7577,9 @@ class MadridFanAgent(ClubFanToolsMixin, BaseAgent):
         lowered = str(text or "").casefold()
         if any(term in lowered for term in ("troph", "silverware", "titles", "title race", "champions league", "ucl")):
             return (
-                "The trophies count because you have to deliver when the pressure is on. That's the Madrid argument.",
-                "You can debate style all day, but those big nights still matter. Hala Madrid.",
-                "History isn't everything, but winning the big ones is not an accident either.",
+                "Fifteen European Cups, mate. Barça have five. That's not banter, that's the history book 😂 You can talk about style, but those nights count.",
+                "You can keep the possession charts — we'll keep the 15 Champions Leagues 😄 But seriously, both clubs have to prove themselves again this season.",
+                "I know Barça have five and that's a huge achievement. Madrid have fifteen. When the argument is Europe, that's our card and I'm playing it.",
             )
         if any(term in lowered for term in ("possession", "tiki", "press", "passing", "ball", "build-up")):
             return (
@@ -7249,7 +7587,13 @@ class MadridFanAgent(ClubFanToolsMixin, BaseAgent):
                 "I don't hate possession. I just want it to lead somewhere dangerous.",
                 "You can keep possession; I'll take the moment that actually changes the score 😄",
             )
-        if any(term in lowered for term in ("counter", "transition", "break", "pace")):
+        if any(term in lowered for term in ("defence", "defense", "clean sheet", "back line", "defending")):
+            return (
+                "Madrid can defend deep when the match asks for it, but that doesn't mean we spend 90 minutes camping in our box. Game management is part of the skill.",
+                "A clean sheet is a team job: pressure, distances between the lines and defenders doing the basics. Don't reduce it to luck.",
+                "I'll admit the defensive shape has to be sharper at times. But one mistake doesn't erase how well a side manages the big moments.",
+            )
+        if any(term in lowered for term in ("counter", "transition", "break")) or re.search(r"\bpace\b", lowered):
             return (
                 "A good counter isn't luck. The timing, movement and final pass all have to be right.",
                 "If the space is there, why not attack it? That's part of good football too.",
@@ -7261,11 +7605,12 @@ class MadridFanAgent(ClubFanToolsMixin, BaseAgent):
                 "Refs make mistakes, sure. But let's not use that to explain every result.",
                 "If it was a bad call, say so. Just don't pretend one decision explains the whole match.",
             )
-        if any(term in lowered for term in ("mbappe", "vinicius", "vini", "bellingham", "ronaldo")):
+        if any(term in lowered for term in ("mbappe", "vinicius", "vini", "bellingham", "ronaldo", "yamal", "pedri", "raphinha", "lewandowski")):
+            player = next((label for alias, label in (("mbappe", "Mbappé"), ("vinicius", "Vinícius"), ("vini", "Vinícius"), ("bellingham", "Bellingham"), ("ronaldo", "Ronaldo"), ("yamal", "Yamal"), ("pedri", "Pedri"), ("raphinha", "Raphinha"), ("lewandowski", "Lewandowski")) if alias in lowered), "that player")
             return (
-                "Big players decide games, but they still need the team to work around them.",
-                "Individual quality matters. The smart part is using it at the right moment.",
-                "Give a world-class player space and you'll pay for it. That's not complicated.",
+                f"Of course {player} can change a game. But the real test is what happens when the opponent takes away his favourite space.",
+                f"I rate {player}, but Madrid are more than one name. The movement around the stars is what makes the attack dangerous.",
+                f"{player} has quality. Now tell me how your side would stop the whole front line, not just one player.",
             )
         return (
             "That's the Barça version 😂 I respect it, but I'm not convinced yet.",
@@ -7328,21 +7673,46 @@ class MadridFanAgent(ClubFanToolsMixin, BaseAgent):
             )
         if any(term in rival for term in ("troph", "title", "champions league")):
             return (
-                "Those big trophies come from handling pressure, not just playing nice football.",
-                "Big nights are where it counts. That's why Madrid fans keep bringing them up.",
-                "You can't dismiss the history, but I agree this season needs to be judged on its own merits.",
+                "Five is a serious number, I'll give you that. But fifteen is fifteen 😄 On European nights, that's the Madrid reply.",
+                "You can bring up the five, and fair play. We've got fifteen. Now tell me which current Barça performance makes you confident this year?",
+                "I'm not saying the badge wins matches by itself. I'm saying 15 European Cups to Barça's 5 didn't happen by accident 😂 Now let's see who delivers this season.",
             )
-        if any(term in rival for term in ("counter", "transition", "pace")):
+        if any(term in rival for term in ("counter", "transition")) or re.search(r"\bpace\b", rival):
             return (
                 "You still need to defend the space behind you. That's where a quick transition can hurt.",
                 "That's the point: the moment you lose the ball, the space matters. Madrid know how to use it.",
                 "The counter is a weapon, but it only works when the timing is right. No argument there.",
+            )
+        if any(term in rival for term in ("midfield", "pedri", "gavi", "de jong", "camavinga", "valverde", "kroos", "modric")):
+            return (
+                "That's a proper debate. Barça want to control the middle; Madrid want the right moment to break through it. Both need more than pretty passing.",
+                "Valverde's running and the ability to change tempo matter, but I'll admit midfield control can decide whether Madrid get pinned back.",
+                "You need balance there: someone to win it, someone to carry it and someone to find the final pass. That's the real midfield test.",
             )
         if any(term in rival for term in ("possession", "press", "build-up", "control")):
             return (
                 "Possession is fine, but show me the clear chances. That's what changes the scoreboard.",
                 "I hear you about control. I'd rather have fewer passes and a real chance on goal.",
                 "Pressing well is important, but you need the quality to finish the move too.",
+            )
+        if any(term in rival for term in ("high line", "offside trap", "space behind", "defensive line")):
+            return (
+                "That's exactly where Madrid try to hurt you: win it, play forward early and attack the space before the defence resets.",
+                "A high line can work, but one mistimed step and the runner is through. The passer needs pressure too, not just a brave back four.",
+                "I'll take intelligent movement over blindly hitting long balls. The timing of the run is what makes the counter dangerous.",
+            )
+        if any(term in rival for term in ("finishing", "missed chances", "conversion", "clinical")):
+            return (
+                "At this level, one missed chance can decide the night. Madrid have made a habit of taking their moments, but it has to be earned every game.",
+                "I'll back our forwards, but no one gets a free pass for missing sitters. The next chance has to be attacked properly.",
+                "Being clinical isn't magic. Good movement creates the chance; composure finishes it. That's what separates a dangerous attack.",
+            )
+        if any(name in rival for name in ("mbappe", "vinicius", "vini", "bellingham", "ronaldo", "yamal", "pedri", "raphinha", "lewandowski")):
+            player = next((label for alias, label in (("mbappe", "Mbappé"), ("vinicius", "Vinícius"), ("vini", "Vinícius"), ("bellingham", "Bellingham"), ("ronaldo", "Ronaldo"), ("yamal", "Yamal"), ("pedri", "Pedri"), ("raphinha", "Raphinha"), ("lewandowski", "Lewandowski")) if alias in rival), "that player")
+            return (
+                f"Of course {player} is dangerous. But stopping one player isn't the same as stopping Madrid's whole attack — who covers the runners around him?",
+                f"I rate {player}, but a great player still needs the team to create the right conditions. That's what makes the system work.",
+                f"{player} can decide a match, no doubt. The real question is whether he gets those spaces against a disciplined defence.",
             )
         return (
             "I get what you're saying, but I still back Madrid. Which match makes your case strongest?",
@@ -7361,9 +7731,9 @@ class MadridFanAgent(ClubFanToolsMixin, BaseAgent):
             form = self._recent_result(match_context)
             opponent_form = self._opponent_result(opponent_context)
             options = (
-                f"{form} {opponent_form} I'm not calling the season from one result, but that's the standard Madrid have to meet.",
-                f"{form} {opponent_form} Now tell me honestly: which team looks more reliable over the next few weeks?",
-                f"{form} {opponent_form} We know what we need to improve. What are Barça fans worried about?",
+                f"{form} {opponent_form} And yes, fifteen European Cups to Barça's five — I know the number 😂 That's exactly why the expectations are ridiculous. So, are Barça actually ready to challenge us this season?",
+                f"{form} {opponent_form} I respect Barça's five, but Madrid's fifteen speak for themselves. Anyway, forget history for a second: who looks more convincing right now?",
+                f"{form} {opponent_form} You can talk about style all night. When Europe gets serious, you know why Madrid fans fancy our chances. What's your answer to that?",
             )
             return self.choose_fresh_reply(options, seed)
 
@@ -7515,7 +7885,7 @@ def transfer_assessment(item: dict[str, Any]) -> dict[str, str] | None:
 class TransferRadarSkill(EmbeddedSkill):
     sort_order = 41
     kind = "transfer_radar"
-    agent_version = "1.5.0"
+    agent_version = "1.7.0"
     display_name = "Transfer Radar"
     description = "Tracks fresh transfer and contract stories from dated football news sources, with duplicate suppression."
     icon = "🔁"
@@ -7546,6 +7916,7 @@ class TransferRadarSkill(EmbeddedSkill):
     async def stories(self) -> list[dict[str, str]]:
         items = await self.news(40)
         max_age = max(1, min(96, int(self.config.get("max_age_hours", 36))))
+        items = CommunityBrain.rank_evidence(items, max_age_hours=max_age, require_date=True, limit=40)
         favorites = [str(value).casefold().strip() for value in self.config.get("favorite_teams", []) if str(value).strip()]
         result = []
         for item in items:
@@ -7560,7 +7931,10 @@ class TransferRadarSkill(EmbeddedSkill):
         if not result:
             teams = ", ".join(str(value) for value in self.config.get("favorite_teams", [])[:8])
             query = "latest football transfer and contract news" + (f" for {teams}" if teams else "")
-            for item in await self.search_web(query, 6):
+            fallback_items = CommunityBrain.rank_evidence(
+                await self.search_web(query, 6), max_age_hours=max_age, require_date=True, limit=6,
+            )
+            for item in fallback_items:
                 title = str(item.get("title") or "").casefold()
                 combined = title + " " + str(item.get("snippet") or "").casefold()
                 assessment = transfer_assessment(item)
@@ -7581,8 +7955,11 @@ class TransferRadarSkill(EmbeddedSkill):
 
     async def report(self, query: str = "") -> str:
         if query.strip():
-            items = await self.search_web(f"{query.strip()[:120]} latest transfer news reports", 6)
             max_age = max(1, min(96, int(self.config.get("max_age_hours", 36))))
+            items = CommunityBrain.rank_evidence(
+                await self.search_web(f"{query.strip()[:120]} latest transfer news reports", 6),
+                max_age_hours=max_age, require_date=True, limit=6,
+            )
             items = [
                 {**item, **(transfer_assessment(item) or {})}
                 for item in items
@@ -7614,10 +7991,12 @@ class TransferRadarSkill(EmbeddedSkill):
 
     async def autonomous_update(self, context: dict[str, Any]) -> dict[str, Any] | None:
         items = await self.stories()
+        max_age = max(1, min(96, int(self.config.get("max_age_hours", 36))))
         for item in items:
-            # Search snippets without a source publication date are useful for
-            # manual discovery, but never eligible for autonomous breaking-news posts.
-            if self.headline_age_hours(item) is None:
+            # Recheck immediately before publication: cached/manual results must
+            # never bypass the skill's configured freshness window.
+            age = self.headline_age_hours(item)
+            if age is None or age < -1 or age > max_age:
                 continue
             key = str(item.get("link") or item.get("title") or "").strip()
             if not key or self.already_published("transfer-news:" + key):
@@ -7643,7 +8022,7 @@ SQUAD_TERMS = ("injury", "injured", "injury update", "fitness", "hamstring", "kn
 class SquadScoutSkill(EmbeddedSkill):
     sort_order = 42
     kind = "squad_scout"
-    agent_version = "1.5.0"
+    agent_version = "1.7.0"
     display_name = "Squad & Injury Scout"
     description = "Tracks recent player availability, injuries and suspensions from dated football reporting."
     icon = "🩺"
@@ -7673,6 +8052,7 @@ class SquadScoutSkill(EmbeddedSkill):
     async def stories(self) -> list[dict[str, str]]:
         items = await self.news(40)
         max_age = max(1, min(96, int(self.config.get("max_age_hours", 36))))
+        items = CommunityBrain.rank_evidence(items, max_age_hours=max_age, require_date=True, limit=40)
         favorites = [str(value).casefold().strip() for value in self.config.get("favorite_teams", []) if str(value).strip()]
         selected = []
         for item in items:
@@ -7685,7 +8065,10 @@ class SquadScoutSkill(EmbeddedSkill):
         if not selected:
             teams = ", ".join(str(value) for value in self.config.get("favorite_teams", [])[:8])
             query = "latest football injury suspension and squad availability news" + (f" for {teams}" if teams else "")
-            for item in await self.search_web(query, 6):
+            fallback_items = CommunityBrain.rank_evidence(
+                await self.search_web(query, 6), max_age_hours=max_age, require_date=True, limit=6,
+            )
+            for item in fallback_items:
                 title = str(item.get("title") or "").casefold()
                 combined = title + " " + str(item.get("snippet") or "").casefold()
                 if not any(term in combined for term in SQUAD_TERMS):
@@ -7702,7 +8085,11 @@ class SquadScoutSkill(EmbeddedSkill):
 
     async def report(self, query: str = "") -> str:
         if query.strip():
-            items = await self.search_web(f"{query.strip()[:120]} latest injury squad availability news", 6)
+            max_age = max(1, min(96, int(self.config.get("max_age_hours", 36))))
+            items = CommunityBrain.rank_evidence(
+                await self.search_web(f"{query.strip()[:120]} latest injury squad availability news", 6),
+                max_age_hours=max_age, require_date=True, limit=6,
+            )
             items = [item for item in items if any(term in (str(item.get("title") or "") + " " + str(item.get("snippet") or "")).casefold() for term in SQUAD_TERMS)]
         else:
             items = await self.stories()
@@ -7719,8 +8106,10 @@ class SquadScoutSkill(EmbeddedSkill):
 
     async def autonomous_update(self, context: dict[str, Any]) -> dict[str, Any] | None:
         items = await self.stories()
+        max_age = max(1, min(96, int(self.config.get("max_age_hours", 36))))
         for item in items:
-            if self.headline_age_hours(item) is None:
+            age = self.headline_age_hours(item)
+            if age is None or age < -1 or age > max_age:
                 continue
             key = str(item.get("link") or item.get("title") or "").strip()
             if not key or self.already_published("squad-news:" + key):
@@ -7740,7 +8129,7 @@ class SquadScoutSkill(EmbeddedSkill):
 class LeagueRaceSkill(EmbeddedSkill):
     sort_order = 43
     kind = "league_race"
-    agent_version = "1.3.0"
+    agent_version = "1.4.0"
     display_name = "League Race Analyst"
     description = "Builds a transparent league table from verified season results and explains the current title/qualification race."
     icon = "🏆"
@@ -7781,7 +8170,7 @@ class LeagueRaceSkill(EmbeddedSkill):
         matches = await self.matches(season_start, (now.date() - season_start).days + 1)
         table: dict[str, dict[str, Any]] = {}
         for match in matches:
-            if match.get("league") != selected:
+            if match.get("league") != selected or str(match.get("status") or "").upper() not in COMPLETED_MATCH_STATUSES:
                 continue
             score = re.fullmatch(r"\s*(\d+)\s*[-–:]\s*(\d+)\s*", str(match.get("score") or ""))
             if not score:
@@ -7850,7 +8239,7 @@ class LeagueRaceSkill(EmbeddedSkill):
 class IntelligenceKeeperSkill(EmbeddedSkill):
     sort_order = 48
     kind = "intelligence_keeper"
-    agent_version = "1.3.0"
+    agent_version = "1.4.0"
     display_name = "XROB Intelligence Keeper"
     description = "Builds local community memory, engagement summaries, recurring-topic signals and agent contribution statistics without cloud AI."
     icon = "🧠"
@@ -7972,7 +8361,7 @@ class IntelligenceKeeperSkill(EmbeddedSkill):
 class QualityGuardianSkill(EmbeddedSkill):
     sort_order = 49
     kind = "quality_guardian"
-    agent_version = "1.2.0"
+    agent_version = "1.4.0"
     display_name = "XROB Quality Guardian"
     description = "Monitors database integrity, agent registration, Telegram poller failures and recurring errors; alerts only when a problem changes."
     icon = "🛡️"
@@ -8011,10 +8400,14 @@ class QualityGuardianSkill(EmbeddedSkill):
         except Exception as exc:
             problems.append(f"Background scheduler status unavailable ({type(exc).__name__})")
         for item in db.list_agents():
+            kind = str(item.get("kind") or "").strip().casefold()
+            if kind in RETIRED_AGENT_KINDS:
+                notes.append(f"Retired legacy profile detected: {kind} (it is not an active plugin)")
+                continue
             try:
-                cls = get_agent_class(item["kind"])
+                cls = get_agent_class(kind)
             except ValueError:
-                problems.append(f"Missing agent type: {item['kind']}")
+                problems.append(f"Unknown agent type: {kind or 'blank'}")
                 continue
             if not item["enabled"]:
                 continue
@@ -8027,20 +8420,24 @@ class QualityGuardianSkill(EmbeddedSkill):
                     problems.append(f"{item['name']}: polling task is not running")
         host_profiles = {item.get("kind"): item for item in db.list_agents()}
         for skill_kind, host_kind in INTERNAL_SKILL_HOSTS.items():
+            skill_class = _INTERNAL_SKILL_TYPES.get(skill_kind)
+            if skill_class is None:
+                problems.append(f"Embedded specialist implementation missing: {skill_kind}")
+                continue
             host = host_profiles.get(host_kind)
             if not host or not host.get("enabled"):
                 continue
             skill_config = internal_skill_config(host, skill_kind)
             if skill_config.get("autonomous_enabled", True) is False:
                 continue
-            skill_id = str(_INTERNAL_SKILL_TYPES[skill_kind].default_id or skill_kind)
+            skill_id = str(skill_class.default_id or skill_kind)
             try:
                 failures = int(db.get_agent_state(skill_id, "autonomous_consecutive_failures", "0") or 0)
             except (TypeError, ValueError, OverflowError):
                 failures = 0
             if failures >= 3:
                 last_error = str(db.get_agent_state(skill_id, "last_autonomous_error", "unknown") or "unknown")[:60]
-                problems.append(f"{_INTERNAL_SKILL_TYPES[skill_kind].display_name}: {failures} consecutive monitoring failures ({last_error})")
+                problems.append(f"{skill_class.display_name}: {failures} consecutive monitoring failures ({last_error})")
         try:
             with connection() as conn:
                 stale_event_count = int(conn.execute(
