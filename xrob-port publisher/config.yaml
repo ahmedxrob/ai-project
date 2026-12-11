@@ -1,5 +1,5 @@
 name: "Xrob Port Publisher"
-version: "1.1.11"
+version: "1.1.12"
 slug: "xrob_port_publisher"
 description: "Publish local HTTP/HTTPS services through Cloudflare Quick Tunnels with a simple web UI."
 url: "https://github.com/ahmedxrob/ai-project/tree/main/xrob-port%20publisher"
@@ -12,14 +12,18 @@ startup: application
 boot: auto
 init: false
 
-# Home Assistant Ingress
-webui: "http://[HOST]:[PORT:8055]"
-# Direct LAN access
-ports:
-  8055/tcp: 8055
-
+# Home Assistant Ingress: open the dashboard inside the HA panel/window.
+ingress: true
+ingress_port: 8055
+ingress_stream: false
 panel_icon: mdi:cloud-upload
 panel_title: Port Publisher
+panel_admin: true
+
+# Keep direct LAN access available as a fallback.
+webui: "http://[HOST]:[PORT:8055]/"
+ports:
+  8055/tcp: 8055
 
 options:
   telegram_bot_token: ""
