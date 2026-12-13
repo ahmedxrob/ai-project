@@ -30,13 +30,13 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import Depends, FastAPI, HTTPException, Request, status
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 from pydantic import BaseModel, Field
 
 # --- Configuration and secret storage ---
-APP_VERSION = os.getenv("APP_VERSION", "2.3.0").strip() or "2.3.0"
+APP_VERSION = os.getenv("APP_VERSION", "2.3.1").strip() or "2.3.1"
 @dataclass(frozen=True)
 class Settings:
     admin_username: str = os.getenv("ADMIN_USERNAME", "admin")
@@ -165,6 +165,18 @@ def provider_completed_flag(value: Any) -> bool:
     if isinstance(value, str):
         return value.strip().casefold() in {"1", "true", "yes", "completed", "finished"}
     return False
+
+
+class TelegramAPIError(RuntimeError):
+    """Safe Telegram API failure metadata for deliberate polling backoff."""
+
+    def __init__(self, message: str, code: int | str = 0, retry_after: int | None = None):
+        super().__init__(message)
+        self.code = int(code) if str(code).isdigit() else 0
+        try:
+            self.retry_after = max(1, min(int(retry_after), 3600)) if retry_after is not None else None
+        except (TypeError, ValueError, OverflowError):
+            self.retry_after = None
 
 
 class SecretStoreError(RuntimeError):
@@ -1195,6 +1207,8 @@ class TelegramHub:
         self.last_poll_success: dict[str, str] = {}
         self.group_access: dict[str, str] = {}
         self._duplicate_token_warnings: set[tuple[str, str]] = set()
+        self._poll_failure_counts: dict[str, int] = {}
+        self._poll_error_logged_at: dict[str, float] = {}
 
     def resolve_transport_agent(self, agent: dict[str, Any] | str) -> dict[str, Any] | None:
         """Return a real Telegram bot only when it owns an encrypted token."""
@@ -1232,6 +1246,8 @@ class TelegramHub:
         self.agent_revisions.clear()
         self.poll_errors.clear()
         self._duplicate_token_warnings.clear()
+        self._poll_failure_counts.clear()
+        self._poll_error_logged_at.clear()
 
     async def _monitor(self) -> None:
         while self._started:
@@ -1263,7 +1279,7 @@ class TelegramHub:
             # Once a match enters the team-sheet window, switch to a short
             # polling cadence. Outside that window, keep the low-cost 5-minute
             # cadence used for ordinary reminders and full-time checks.
-            await asyncio.sleep(25 if _club_lineup_poll_active else 5 * 60)
+            await asyncio.sleep(30 if _club_lineup_poll_active else 5 * 60)
 
     async def sync(self) -> None:
         desired: dict[str, tuple[str, dict[str, Any], str]] = {}
@@ -1354,7 +1370,11 @@ class TelegramHub:
                 description += " Telegram polling cannot run while a webhook is active; restart the bot in XROB Community after clearing the webhook."
             elif str(code).strip() == "409" and "getupdates" in lowered:
                 description += " This token is being polled by another app or another XROB Community instance; use it in only one place."
-            raise RuntimeError(f"Telegram API error {code}: {description}")
+            parameters = payload.get("parameters") if isinstance(payload.get("parameters"), dict) else {}
+            raise TelegramAPIError(
+                f"Telegram API error {code}: {description}",
+                code=code, retry_after=parameters.get("retry_after"),
+            )
         return payload
 
     async def validate_token(self, token: str) -> dict[str, Any]:
@@ -1423,6 +1443,22 @@ class TelegramHub:
         except Exception as exc:
             self.group_access[agent_id] = "unknown"
             db.add_event(agent_id, "telegram", f"Could not verify group-message access ({type(exc).__name__}).", "warning")
+
+    @staticmethod
+    def polling_retry_delay(agent_id: str, failure_count: int, error: Exception | str = "") -> float:
+        """Back off predictably, respecting Telegram 429 retry_after instructions."""
+        if isinstance(error, TelegramAPIError):
+            if error.code == 429 and error.retry_after is not None:
+                return float(min(3600, error.retry_after + 1))
+            if error.code == 409:
+                return 15.0
+        if isinstance(error, str) and "409" in error:
+            return 15.0
+        exponent = max(0, min(int(failure_count) - 1, 4))
+        base = min(5 * (2 ** exponent), 60)
+        # Stable per-bot jitter avoids all six pollers reconnecting together.
+        jitter = int(hashlib.sha256(str(agent_id).encode("utf-8")).hexdigest()[:2], 16) / 255 * 2
+        return float(base + jitter)
 
     @staticmethod
     def _split_telegram_text(text: str, limit: int = 4096) -> list[str]:
@@ -1519,12 +1555,15 @@ class TelegramHub:
         reply_to: int | None = None,
     ) -> int:
         """Deliver a specialist report; Football Pro can attach a combined fixture or results card."""
+        delivery_specialist = getattr(specialist, "_delivery_specialist", None) or specialist
+        if specialist is not None and hasattr(specialist, "_delivery_specialist"):
+            specialist._delivery_specialist = None
         if specialist and specialist.is_king():
             text = specialist.address_king(text)
         text = clean_telegram_text(text)
-        if specialist and callable(getattr(specialist, "telegram_report_card", None)):
+        if delivery_specialist and callable(getattr(delivery_specialist, "telegram_report_card", None)):
             try:
-                card = await specialist.telegram_report_card()
+                card = await delivery_specialist.telegram_report_card()
             except Exception as exc:
                 card = None
                 db.add_event(agent_id, "media", f"Football report-card rendering failed ({type(exc).__name__}); using text-only delivery.", "warning")
@@ -1533,10 +1572,10 @@ class TelegramHub:
                 if not agent or not agent.get("token_enc"):
                     raise RuntimeError("This agent has no Telegram bot token configured.")
                 token = decrypt_secret(agent["token_enc"])
-                caption_builder = getattr(specialist, "telegram_report_caption", None)
+                caption_builder = getattr(delivery_specialist, "telegram_report_caption", None)
                 caption = caption_builder() if callable(caption_builder) else ""
-                if specialist and specialist.is_king():
-                    caption = specialist.address_king(caption)
+                if delivery_specialist and delivery_specialist.is_king():
+                    caption = delivery_specialist.address_king(caption)
                 caption = clean_telegram_text(caption)
                 try:
                     await self.send_agent_photo(agent_id, chat_id, card, caption, reply_to=reply_to,
@@ -1588,6 +1627,8 @@ class TelegramHub:
 
     async def _poll_agent(self, agent_id: str, token: str, agent_name: str, agent_version: str = "0.0.0") -> None:
         offset = (db.get_agent(agent_id) or {}).get("poll_offset", 0)
+        consecutive_failures = 0
+        last_error_signature = ""
         db.add_event(agent_id, "telegram", f"Polling started for {agent_name}.")
         timeout = httpx.Timeout(connect=10, read=40, write=15, pool=10)
         try:
@@ -1596,22 +1637,35 @@ class TelegramHub:
                 # Do not consume Telegram updates until the app/agent-code revision's
                 # one-time backlog reset has succeeded. Otherwise a stale command
                 # could be processed by the newly installed code.
+                prepare_failures = 0
+                last_prepare_signature = ""
                 while self._started:
                     try:
                         await self._prepare_polling(client, token, agent_id, agent_version)
                         self.poll_errors.pop(agent_id, None)
+                        self._poll_failure_counts.pop(agent_id, None)
                         break
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:
+                        # Setup calls can be rate-limited too. Honour Telegram's
+                        # retry_after and avoid writing the same warning every 20s.
                         safe_error = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
                         self.poll_errors[agent_id] = f"Could not prepare Telegram long polling: {safe_error}"[:400]
-                        db.add_event(
-                            agent_id, "telegram",
-                            f"Polling is paused until stale-update cleanup succeeds ({safe_error}); retrying.",
-                            "warning",
-                        )
-                        await asyncio.sleep(20)
+                        prepare_failures += 1
+                        self._poll_failure_counts[agent_id] = prepare_failures
+                        signature = f"{type(exc).__name__}:{safe_error[:160]}"
+                        now = time.monotonic()
+                        last_logged = self._poll_error_logged_at.get(agent_id, 0.0)
+                        if signature != last_prepare_signature or now - last_logged >= 300:
+                            db.add_event(
+                                agent_id, "telegram",
+                                f"Polling is paused until Telegram setup succeeds ({safe_error}); retrying.",
+                                "warning",
+                            )
+                            self._poll_error_logged_at[agent_id] = now
+                            last_prepare_signature = signature
+                        await asyncio.sleep(self.polling_retry_delay(agent_id, prepare_failures, exc))
                 if not self._started:
                     return
                 await self._set_command_menu(client, token, agent_id)
@@ -1622,8 +1676,12 @@ class TelegramHub:
                             json={"offset": offset, "timeout": 30, "allowed_updates": ["message"]},
                         )
                         payload = self._telegram_payload(response, token)
-                        self.poll_errors.pop(agent_id, None)
+                        previous_error = self.poll_errors.pop(agent_id, None)
+                        consecutive_failures = 0
+                        self._poll_failure_counts.pop(agent_id, None)
                         self.last_poll_success[agent_id] = utc_now()
+                        if previous_error:
+                            db.add_event(agent_id, "telegram", "Telegram polling recovered; updates are being received again.")
                         for update in payload.get("result", []):
                             update_id = int(update.get("update_id", 0))
                             offset = max(offset, update_id + 1)
@@ -1641,8 +1699,16 @@ class TelegramHub:
                         # Never include httpx's exception text here: its request URL contains the bot token.
                         safe_error = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
                         self.poll_errors[agent_id] = safe_error[:400]
-                        db.add_event(agent_id, "telegram", f"Polling error: {safe_error}; retrying.", "warning")
-                        await asyncio.sleep(12 if "409" in safe_error else 5)
+                        consecutive_failures += 1
+                        self._poll_failure_counts[agent_id] = consecutive_failures
+                        signature = f"{type(exc).__name__}:{safe_error[:160]}"
+                        now = time.monotonic()
+                        last_logged = self._poll_error_logged_at.get(agent_id, 0.0)
+                        if signature != last_error_signature or now - last_logged >= 300:
+                            db.add_event(agent_id, "telegram", f"Polling error: {safe_error}; retrying.", "warning")
+                            self._poll_error_logged_at[agent_id] = now
+                            last_error_signature = signature
+                        await asyncio.sleep(self.polling_retry_delay(agent_id, consecutive_failures, exc))
         except asyncio.CancelledError:
             raise
         finally:
@@ -1939,16 +2005,16 @@ class TelegramHub:
     def _fan_match_kind(match: dict[str, str], kind: str) -> tuple[str, str] | None:
         home = str(match.get("home") or "")
         away = str(match.get("away") or "")
-        home_key, away_key = _team_key(home), _team_key(away)
+        home_key, away_key = canonical_team_key(home), canonical_team_key(away)
         if kind == "barca_fan":
-            if "barcelona" in home_key or home_key in {"barca", "fc barcelona"}:
+            if home_key == "barcelona":
                 return home, away
-            if "barcelona" in away_key or away_key in {"barca", "fc barcelona"}:
+            if away_key == "barcelona":
                 return away, home
         elif kind == "madrid_fan":
-            if "real madrid" in home_key:
+            if home_key == "real madrid":
                 return home, away
-            if "real madrid" in away_key:
+            if away_key == "real madrid":
                 return away, home
         return None
 
@@ -2070,7 +2136,7 @@ class TelegramHub:
                         signoff = "Visca Barça!" if kind == "barca_fan" else "Hala Madrid!"
                         await self.send_message(
                             profile["id"], chat_id,
-                            f"{emoji} MATCHDAY · {club} play today vs : {opponent} at {local_time} {signoff}",
+                            f"{emoji} MATCHDAY · {club} play today vs {opponent} at {local_time} {signoff}",
                             allow_peer_reaction=False,
                         )
                         finish_club_fan_stage(kind, key, "morning")
@@ -2091,14 +2157,13 @@ class TelegramHub:
                             db.add_event(profile["id"], "club-match", f"Sent the pre-match reminder for {club} vs {opponent}.")
                         except Exception as exc:
                             db.add_event(profile["id"], "club-match", f"Pre-match reminder delivery failed ({type(exc).__name__}).", "warning")
-                # Official team sheets typically appear shortly before kickoff.
-                # Keep checking for up to 35 minutes after the listed kickoff in
-                # case the source or local fixture time is delayed.
-                if status_value in {"SCHEDULED", "LIVE"} and hours_until is not None and -0.6 <= hours_until <= 2.5:
+                # Begin watching earlier than the usual publication window and
+                # continue for up to one hour after kickoff if the provider lags.
+                if status_value in {"SCHEDULED", "LIVE"} and hours_until is not None and -1.0 <= hours_until <= 3.5:
                     _club_lineup_poll_active = True
                     lineups = await worker._espn_official_lineups(match)
-                    expected = {_team_key(str(match.get("home") or "")), _team_key(str(match.get("away") or ""))}
-                    found = {_team_key(str(item.get("team") or "")) for item in lineups}
+                    expected = {canonical_team_key(str(match.get("home") or "")), canonical_team_key(str(match.get("away") or ""))}
+                    found = {canonical_team_key(str(item.get("team") or "")) for item in lineups}
                     if lineups and expected.issubset(found):
                         try:
                             # Render before claiming the irreversible delivery
@@ -2136,7 +2201,7 @@ class TelegramHub:
                 if status_value in COMPLETED_MATCH_STATUSES and score:
                     try:
                         left, right = [int(part.strip()) for part in re.split(r"[-–:]", score, maxsplit=1)]
-                        home_is_club = _team_key(str(match.get("home") or "")) == _team_key(club)
+                        home_is_club = canonical_team_key(str(match.get("home") or "")) == canonical_team_key(club)
                         club_goals, opponent_goals = (left, right) if home_is_club else (right, left)
                         club_score = f"{club_goals}-{opponent_goals}"
                         reaction = self._fan_full_time_reaction(kind, club, opponent, club_score, club_goals, opponent_goals)
@@ -3575,7 +3640,7 @@ class CommunityBrain:
     external AI provider.
     """
 
-    version = "1.3.0"
+    version = "1.4.0"
     PERSONAS = {
         "community": "Warm, attentive community host.",
         "football": "Evidence-led football analyst.",
@@ -3616,7 +3681,23 @@ class CommunityBrain:
             if score:
                 scores[kind] = score
         ordered = sorted(scores.items(), key=lambda item: (-item[1], item[0]))
-        return {"intent": ordered[0][0] if ordered else "unknown", "confidence": ordered[0][1] if ordered else 0, "scores": dict(ordered)}
+        top_score = ordered[0][1] if ordered else 0
+        runner_up = ordered[1][1] if len(ordered) > 1 else 0
+        margin = top_score - runner_up
+        # Bands are heuristic routing signals, not calibrated probabilities.
+        confidence_band = (
+            "strong" if top_score >= 95 and margin >= 12 else
+            "clear" if top_score >= 60 and margin >= 8 else
+            "tentative" if top_score > 0 else "none"
+        )
+        return {
+            "intent": ordered[0][0] if ordered else "unknown",
+            "confidence": top_score,
+            "runner_up_score": runner_up,
+            "margin": margin,
+            "confidence_band": confidence_band,
+            "scores": dict(ordered),
+        }
 
     @staticmethod
     def status() -> dict[str, Any]:
@@ -3624,7 +3705,7 @@ class CommunityBrain:
             "enabled": True,
             "configured": True,
             "provider": "Built-in XROB App Brain",
-            "engine": "intent scoring · shared evidence ranking · freshness validation · duplicate suppression · context retrieval · source-aware football research",
+            "engine": "explainable intent scoring · heuristic confidence bands · fixture-aware routing · shared evidence ranking · freshness validation · duplicate suppression · context retrieval · source-aware football research",
             "version": CommunityBrain.version,
             "external_model_required": False,
             "api_key_required": False,
@@ -4302,7 +4383,7 @@ async def community_brain_report(_: str = Depends(require_admin)):
             "last_success": db.get_agent_state(skill_id, "last_autonomous_success", ""),
             "last_error": db.get_agent_state(skill_id, "last_autonomous_error", ""),
         })
-    return {
+    report = {
         "app": "XROB Community",
         "version": APP_VERSION,
         "brain_version": community_brain.version,
@@ -4323,7 +4404,13 @@ async def community_brain_report(_: str = Depends(require_admin)):
         ],
         "privacy": "This report excludes bot tokens, encryption keys, group transcripts and private messages.",
     }
-
+    return JSONResponse(
+        content=report,
+        headers={
+            "Content-Disposition": 'attachment; filename="xrob-community-brain-report.json"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 @app.post("/api/agents")
 async def create_agent_route(payload: AgentCreate, _: str = Depends(require_admin)):
@@ -4685,7 +4772,7 @@ async def export_group_logs_csv(_: str = Depends(require_admin)):
             yield buffer.getvalue()
     return StreamingResponse(
         generate(), media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": 'attachment; filename="xrob-telegram-group-log.csv"'},
+        headers={"Content-Disposition": 'attachment; filename="xrob-telegram-group-log.csv"', "Cache-Control": "no-store"},
     )
 
 
@@ -4696,7 +4783,7 @@ async def export_group_logs_jsonl(_: str = Depends(require_admin)):
             yield json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n"
     return StreamingResponse(
         generate(), media_type="application/x-ndjson",
-        headers={"Content-Disposition": 'attachment; filename="xrob-telegram-group-log.jsonl"'},
+        headers={"Content-Disposition": 'attachment; filename="xrob-telegram-group-log.jsonl"', "Cache-Control": "no-store"},
     )
 
 
@@ -5006,7 +5093,9 @@ class CommunityAgent(BaseAgent):
         {"command": "privacy", "description": "Explain the group's message archive"},
         {"command": "weather", "description": "Ask Weather Pro"},
         {"command": "solar", "description": "Ask SolarBot"},
-        {"command": "matches", "description": "Ask Football Pro"},
+        {"command": "matches", "description": "Today's fixtures and match card"},
+        {"command": "week", "description": "Fixtures over the next seven days"},
+        {"command": "results", "description": "Recent completed results"},
         {"command": "debate", "description": "Start the Barça vs Real fan debate"},
         {"command": "id", "description": "Show this chat ID"},
         {"command": "help", "description": "Show community commands"},
@@ -5154,6 +5243,29 @@ class CommunityAgent(BaseAgent):
             log.debug("Community research memory handoff skipped (%s)", type(exc).__name__)
         return report
 
+    async def _football_report_for_delivery(self, mode: str = "matches") -> str:
+        """Prepare a Football Pro report and preserve its card renderer for delivery."""
+        item = next((row for row in list_agents() if row.get("kind") == "football" and row.get("enabled", True)), None)
+        if not item:
+            return "⚽ Football Pro is not configured yet."
+        football = create_agent("football", item.get("config") or {})
+        football.sender = dict(self.sender or {})
+        self._delivery_specialist = football
+        try:
+            if mode == "results":
+                result = await football.report_results()
+            elif mode == "week":
+                result = await football.report(days=7)
+            else:
+                result = await football.report()
+        except AgentError as exc:
+            self._delivery_specialist = None
+            return f"⚽ Football Pro is having trouble: {exc}"
+        except Exception:
+            self._delivery_specialist = None
+            return "⚽ Football Pro couldn't prepare the match report just now."
+        return f"⚽ Football Pro\n{result}"
+
     async def _specialist_report(self, kind: str) -> str:
         item = next((row for row in list_agents() if row["kind"] == kind), None)
         if not item:
@@ -5182,8 +5294,17 @@ class CommunityAgent(BaseAgent):
 
         # Current public questions should be researched instead of answered with
         # a static specialist status message.
-        if any(term in query for term in ("latest", "news", "today", "current", "currently", "right now", "recent", "research")) and not any(
-            term in query for term in ("weather", "forecast", "rain", "solar", "battery", "inverter", "next match", "last result", "last score")
+        fixture_request = any(
+            TelegramHub._contains_trigger(query, term)
+            for term in ("matches", "match", "fixtures", "fixture", "lineup", "line up", "score", "scores", "results", "standings", "kickoff", "kick off", "who plays", "what games")
+        )
+        specialist_current_request = any(
+            TelegramHub._contains_trigger(query, term)
+            for term in ("weather", "forecast", "rain", "solar", "battery", "inverter", "next match", "last result", "last score")
+        )
+        if (
+            any(term in query for term in ("latest", "news", "today", "current", "currently", "right now", "recent", "research", "this week"))
+            and not specialist_current_request and not fixture_request
         ):
             return await self._research_report(raw_query, owner=self.is_king())
 
@@ -5220,6 +5341,9 @@ class CommunityAgent(BaseAgent):
         if not selected:
             return "I can help with weather, solar and battery, football, club form and current public research. Try /capabilities or /news <topic>."
         if len(selected) == 1:
+            if selected[0] == "football" and fixture_request:
+                mode = "results" if any(term in query for term in ("results", "scores", "last score", "final score")) else "week" if any(term in query for term in ("this week", "next seven days", "week ahead")) else "matches"
+                return await self._football_report_for_delivery(mode)
             return await self._specialist_report(selected[0])
         reports = await asyncio.gather(*(self._specialist_report(kind) for kind in selected))
         return "🤝 I asked the right specialists for you\n\n" + "\n\n".join(reports)
@@ -5265,7 +5389,13 @@ class CommunityAgent(BaseAgent):
                         "Telegram can only provide messages that reach a running bot; Group Privacy may hide ordinary messages unless the bot is an admin or privacy is disabled. "
                         "Photos, voice notes and documents are not stored as files; only a message-type marker is saved. The archive can be switched off in dashboard Settings and downloaded as CSV or JSONL.")
             return "🔐 Group message archive is OFF. New messages are not being saved. The existing archive can still be downloaded or cleared by the owner from the app's data storage."
-        direct_routes = {"weather": "weather", "solar": "solar", "matches": "football", "football": "football"}
+        if command in {"matches", "football"}:
+            return await self._football_report_for_delivery("matches")
+        if command in {"results", "scores"}:
+            return await self._football_report_for_delivery("results")
+        if command in {"week", "fixtures"}:
+            return await self._football_report_for_delivery("week")
+        direct_routes = {"weather": "weather", "solar": "solar"}
         if command in direct_routes:
             return await self._specialist_report(direct_routes[command])
         if command == "ask":
@@ -5337,6 +5467,11 @@ _badge_image_cache: dict[str, tuple[float, bytes]] = {}
 _badge_manifest_cache: tuple[float, list[dict[str, Any]]] | None = None
 _league_logo_url_cache: dict[str, tuple[float, str | None]] = {}
 _TEAM_SEARCH_ALIASES = {
+    "barca": "Barcelona",
+    "fc barcelona": "Barcelona",
+    "manchester utd": "Manchester United",
+    "manchester united fc": "Manchester United",
+    "man utd": "Manchester United",
     "spurs": "Tottenham",
     "tottenham hotspur": "Tottenham",
     "athletic bilbao": "Athletic Club",
@@ -5381,9 +5516,27 @@ def _competition_names(preferences: list[Any]) -> list[str]:
 
 def _team_key(value: str) -> str:
     # Ignore accents/punctuation so Atlético/Atletico and club aliases match.
-    normalized = unicodedata.normalize("NFKD", value.casefold())
+    normalized = unicodedata.normalize("NFKD", str(value or "").casefold())
     plain = "".join(char for char in normalized if not unicodedata.combining(char))
     return " ".join("".join(char if char.isalnum() else " " for char in plain).split())
+
+
+def canonical_team_key(value: str) -> str:
+    """Normalize common club prefixes/suffixes and known provider aliases."""
+    key = _team_key(value)
+    prefixes = {"fc", "cf", "afc", "sc", "ac"}
+    suffixes = {"fc", "cf", "afc", "sc", "fk", "sk", "bk"}
+    for _ in range(3):
+        alias = _TEAM_SEARCH_ALIASES.get(key)
+        if alias:
+            key = _team_key(alias)
+        parts = key.split()
+        while parts and parts[0] in prefixes:
+            parts.pop(0)
+        while parts and parts[-1] in suffixes:
+            parts.pop()
+        key = " ".join(parts)
+    return _team_key(_TEAM_SEARCH_ALIASES.get(key, key))
 
 
 def _safe_badge_url(value: Any) -> str:
@@ -5427,7 +5580,7 @@ def _safe_league_logo_url(value: Any) -> str:
 class FootballAgent(BaseAgent):
     sort_order = 20
     kind = "football"
-    agent_version = "2.3.0"
+    agent_version = "2.3.1"
     display_name = "Football Pro"
     description = "Football fixtures in one matchday card with club crests, league badges and prominent kickoff times."
     icon = "⚽"
@@ -5476,19 +5629,6 @@ class FootballAgent(BaseAgent):
         """
         status_rank = {"FT": 9, "AET": 9, "PEN": 9, "LIVE": 8, "POSTPONED": 6, "CANCELLED": 6, "SCHEDULED": 2, "": 0}
         selected: dict[tuple[str, str, str], dict[str, str]] = {}
-        def canonical_team(name: str) -> str:
-            key = _team_key(name)
-            key = _team_key(_TEAM_SEARCH_ALIASES.get(key, name))
-            for prefix in ("fc ", "cf ", "afc ", "sc "):
-                if key.startswith(prefix):
-                    key = key[len(prefix):]
-                    break
-            for suffix in (" fc", " cf", " afc", " sc", " fk", " sk", " bk"):
-                if key.endswith(suffix):
-                    key = key[:-len(suffix)]
-                    break
-            key = _team_key(_TEAM_SEARCH_ALIASES.get(key, key))
-            return key
         for raw in matches:
             if not isinstance(raw, dict):
                 continue
@@ -5498,7 +5638,7 @@ class FootballAgent(BaseAgent):
             except ValueError:
                 continue
             home, away = item.get("home", ""), item.get("away", "")
-            home_key, away_key = canonical_team(home), canonical_team(away)
+            home_key, away_key = canonical_team_key(home), canonical_team_key(away)
             if not home or not away or home_key == away_key:
                 continue
             key = (item["date"], home_key, away_key)
@@ -5938,7 +6078,7 @@ class FootballAgent(BaseAgent):
         timezone_name = str(self.config.get("timezone") or "Africa/Casablanca")
         cache_key = f"{day.isoformat()}|{timezone_name}|{','.join(competitions)}"
         cached = _espn_scoreboard_cache.get(cache_key)
-        cache_ttl = 20 if _club_lineup_poll_active and day == datetime.now(ZoneInfo(timezone_name)).date() else 210
+        cache_ttl = 25 if _club_lineup_poll_active and day == datetime.now(ZoneInfo(timezone_name)).date() else 210
         if cached and time.monotonic() - cached[0] < cache_ttl:
             return [dict(item) for item in cached[1]]
 
@@ -5983,7 +6123,7 @@ class FootballAgent(BaseAgent):
                 status_type = status_data.get("type") if isinstance(status_data, dict) else {}
                 state = str((status_type or {}).get("state") or "").casefold()
                 status_name = str((status_type or {}).get("name") or (status_type or {}).get("description") or "").casefold()
-                completed = bool((status_type or {}).get("completed"))
+                completed = provider_completed_flag((status_type or {}).get("completed")) or state in {"post", "completed"}
                 if "postpon" in status_name:
                     match_status = "POSTPONED"
                 elif "cancel" in status_name or "abandon" in status_name:
@@ -6065,6 +6205,7 @@ class FootballAgent(BaseAgent):
             if not team_name or not isinstance(entries, list):
                 continue
             starters: list[dict[str, str]] = []
+            seen_players: set[str] = set()
             for entry in entries:
                 if not isinstance(entry, dict):
                     continue
@@ -6084,6 +6225,10 @@ class FootballAgent(BaseAgent):
                 ).strip()
                 if not player_name:
                     continue
+                player_identity = _team_key(player_name)
+                if player_identity in seen_players:
+                    continue
+                seen_players.add(player_identity)
                 position_data = entry.get("position") or athlete.get("position") or ""
                 if isinstance(position_data, dict):
                     position = str(position_data.get("abbreviation") or position_data.get("displayName") or "").strip()
@@ -6115,7 +6260,7 @@ class FootballAgent(BaseAgent):
             return []
         cache_key = f"{league_slug}:{event_id}"
         cached = _espn_summary_cache.get(cache_key)
-        summary_ttl = 20 if _club_lineup_poll_active else 150
+        summary_ttl = 25 if _club_lineup_poll_active else 150
         if cached and time.monotonic() - cached[0] < summary_ttl:
             return self.parse_official_lineups(cached[1])
         try:
@@ -6141,14 +6286,48 @@ class FootballAgent(BaseAgent):
 
     @staticmethod
     def _lineup_formation_rows(lineup: dict[str, Any]) -> list[list[dict[str, str]]]:
-        """Arrange the confirmed XI into goalkeeper-to-forward formation rows."""
-        players = [dict(player) for player in (lineup.get("players") or [])[:11]]
+        """Arrange a unique starting XI from goalkeeper through defence and attack."""
+        raw_players = [dict(player) for player in (lineup.get("players") or [])]
+        players: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for player in raw_players:
+            identity = _team_key(str(player.get("name") or ""))
+            if not identity or identity in seen:
+                continue
+            seen.add(identity)
+            players.append(player)
         if len(players) != 11:
             return []
-        goalkeeper = next((player for player in players if any(
-            token in str(player.get("position") or "").casefold() for token in ("goal", "keeper", "gk")
-        )), players[0])
+
+        def position_key(player: dict[str, str], index: int) -> tuple[int, int, int]:
+            raw = str(player.get("position") or "").strip().upper()
+            code = re.sub(r"[^A-Z]", "", raw)
+            words = _team_key(raw)
+            if code in {"GK", "G"} or any(token in words for token in ("goalkeeper", "goal keeper", "keeper")):
+                return (0, 0, index)
+            side_order = {
+                "lb": (1, 0), "lwb": (1, 1), "lcb": (1, 2), "cb": (1, 3), "rcb": (1, 4), "rb": (1, 5),
+                "rwb": (1, 5), "ldm": (2, 0), "lm": (2, 0), "dm": (2, 1), "cdm": (2, 1),
+                "cm": (2, 2), "lcm": (2, 2), "rcm": (2, 3), "am": (2, 4), "cam": (2, 4), "rm": (2, 5),
+                "lw": (3, 0), "lf": (3, 1), "st": (3, 2), "cf": (3, 3), "rf": (3, 4), "rw": (3, 5),
+            }
+            exact = side_order.get(code.casefold())
+            if exact:
+                return (exact[0], exact[1], index)
+            if code in {"D", "DF", "DEF"} or any(token in words for token in ("defender", "defence", "defense", "back")):
+                return (1, 3, index)
+            if code in {"M", "MF"} or any(token in words for token in ("midfielder", "midfield")):
+                return (2, 2, index)
+            if code in {"F", "FW"} or any(token in words for token in ("forward", "striker", "winger", "attacker")):
+                return (3, 2, index)
+            return (2, 6, index)
+
+        indexed_players = list(enumerate(players))
+        goalkeeper_entry = next((entry for entry in indexed_players if position_key(entry[1], entry[0])[0] == 0), indexed_players[0])
+        goalkeeper = goalkeeper_entry[1]
         outfield = [player for player in players if player is not goalkeeper]
+        original_order = {id(player): index for index, player in enumerate(players)}
+        outfield.sort(key=lambda player: position_key(player, original_order[id(player)]))
         formation = str(lineup.get("formation") or "").strip()
         counts = [int(value) for value in re.findall(r"\d+", formation)]
         if counts and sum(counts) == 10 and len(counts) <= 5:
@@ -6226,12 +6405,22 @@ class FootballAgent(BaseAgent):
                         box = draw.textbbox((0, 0), number, font=number_font)
                         draw.text((px - (box[2] - box[0]) / 2, y - 9), number, font=number_font, fill=(24, 42, 65, 255))
                     name = " ".join(str(player.get("name") or "Player").split())
-                    name = name if len(name) <= 13 else name[:12] + "…"
-                    name_font = self._font(13, True)
-                    name_w = draw.textbbox((0, 0), name, font=name_font)[2]
+                    # Five-player lines have tight horizontal spacing. Fit each
+                    # label to its slot instead of letting neighbouring names
+                    # collide on smaller Telegram previews.
+                    slot_width = min(150, max(54, int(gap - 12))) if len(row) > 1 else 190
+                    font_size = 12
+                    name_font = self._font(font_size, True)
+                    while font_size > 9 and draw.textbbox((0, 0), name, font=name_font)[2] > slot_width - 12:
+                        font_size -= 1
+                        name_font = self._font(font_size, True)
+                    label = name
+                    while label and draw.textbbox((0, 0), label, font=name_font)[2] > slot_width - 12 and len(label) > 4:
+                        label = label[:-2].rstrip() + "…"
+                    name_w = min(slot_width - 12, draw.textbbox((0, 0), label, font=name_font)[2])
                     label_y = y + 25
-                    draw.rounded_rectangle((px - name_w / 2 - 7, label_y - 2, px + name_w / 2 + 7, label_y + 20), radius=6, fill=(9, 20, 31, 220))
-                    draw.text((px - name_w / 2, label_y), name, font=name_font, fill=(248, 250, 255, 255))
+                    draw.rounded_rectangle((px - name_w / 2 - 6, label_y - 2, px + name_w / 2 + 6, label_y + 19), radius=6, fill=(9, 20, 31, 220))
+                    draw.text((px - name_w / 2, label_y), label, font=name_font, fill=(248, 250, 255, 255))
         draw.text((48, 1015), "Official team sheets · formation and player positions from match data feed", font=self._font(14), fill=(130, 153, 190, 255))
         buffer = io.BytesIO()
         canvas.convert("RGB").save(buffer, format="PNG", optimize=True)
