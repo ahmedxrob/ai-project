@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '1.5.32'
+APP_VERSION = '1.5.35'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -129,7 +129,7 @@ CREATE TABLE IF NOT EXISTS notification_log (id INTEGER PRIMARY KEY, kind TEXT N
 CREATE TABLE IF NOT EXISTS app_migrations (name TEXT PRIMARY KEY, applied_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS telegram_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS telegram_inbox (update_id INTEGER PRIMARY KEY, chat_id TEXT NOT NULL, reply TEXT NOT NULL, sent_at TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
-CREATE TABLE IF NOT EXISTS mikasa_response_history (intent TEXT PRIMARY KEY, last_variant INTEGER NOT NULL DEFAULT -1, selections INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS mikasa_response_history (intent TEXT PRIMARY KEY, last_variant INTEGER NOT NULL DEFAULT -1, recent_variants_json TEXT NOT NULL DEFAULT '[]', selections INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS mikasa_learning_log (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  fingerprint TEXT NOT NULL UNIQUE,
@@ -401,21 +401,47 @@ def _enable_database_wal() -> None:
         connection.close()
 
 def _select_mikasa_response_variant(intent: str, count: int) -> int:
-    """Choose a dialogue variant without repeating the previous one for this intent."""
+    """Choose a variant not used in the last three replies of this type.
+
+    The history is stored in SQLite so variation survives process restarts.
+    Stale indices are discarded if a reply library changes size.
+    """
     count = max(1, int(count))
     if count == 1:
         return 0
     key = str(intent or 'general')[:120]
     with connect() as c:
         c.execute('BEGIN IMMEDIATE')
-        row = c.execute('SELECT last_variant FROM mikasa_response_history WHERE intent=?', (key,)).fetchone()
-        previous = int(row['last_variant']) if row else -1
-        available = [idx for idx in range(count) if idx != previous]
-        selected = random.choice(available or list(range(count)))
-        c.execute("INSERT INTO mikasa_response_history(intent,last_variant,selections,updated_at) "
-                  "VALUES(?,?,1,CURRENT_TIMESTAMP) ON CONFLICT(intent) DO UPDATE SET "
-                  "last_variant=excluded.last_variant,selections=mikasa_response_history.selections+1,updated_at=CURRENT_TIMESTAMP",
-                  (key, selected))
+        row = c.execute(
+            'SELECT last_variant,recent_variants_json FROM mikasa_response_history WHERE intent=?',
+            (key,),
+        ).fetchone()
+        recent: list[int] = []
+        if row:
+            try:
+                saved = json.loads(str(row['recent_variants_json'] or '[]'))
+                if isinstance(saved, list):
+                    recent = [int(value) for value in saved
+                              if str(value).lstrip('-').isdigit() and 0 <= int(value) < count]
+            except (TypeError, ValueError, json.JSONDecodeError):
+                recent = []
+            previous = int(row['last_variant'])
+            if 0 <= previous < count and previous not in recent:
+                recent.append(previous)
+        recent = recent[-3:]
+        available = [idx for idx in range(count) if idx not in recent]
+        if not available:
+            recent = []
+            available = list(range(count))
+        selected = random.choice(available)
+        history = (recent + [selected])[-3:]
+        c.execute(
+            "INSERT INTO mikasa_response_history(intent,last_variant,recent_variants_json,selections,updated_at) "
+            "VALUES(?,?,?,1,CURRENT_TIMESTAMP) ON CONFLICT(intent) DO UPDATE SET "
+            "last_variant=excluded.last_variant,recent_variants_json=excluded.recent_variants_json,"
+            "selections=mikasa_response_history.selections+1,updated_at=CURRENT_TIMESTAMP",
+            (key, selected, json.dumps(history, separators=(',', ':'))),
+        )
         return selected
 
 
@@ -436,6 +462,9 @@ def init_db():
         print(f'Pre-startup database backup/WAL warning: {exc}', flush=True)
     with connect() as c:
         c.executescript(SCHEMA)
+        response_history_columns = {r['name'] for r in c.execute('PRAGMA table_info(mikasa_response_history)').fetchall()}
+        if 'recent_variants_json' not in response_history_columns:
+            c.execute("ALTER TABLE mikasa_response_history ADD COLUMN recent_variants_json TEXT NOT NULL DEFAULT '[]'")
         # Retire the old Daily Rating feature completely. This removes only its
         # dedicated table, settings and notification markers; all other XROB data
         # (including recipes, routines, meals, fitness and bills) remains intact.
@@ -670,7 +699,7 @@ async def add_security_and_cache_headers(request, call_next):
     response.headers.setdefault('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
     response.headers.setdefault(
         'Content-Security-Policy',
-        "default-src 'self'; script-src 'self' 'sha256-VEo4rrClcErqXgAzD91V0zeRf7eKq4yOTb8cv9O780g='; "
+        "default-src 'self'; script-src 'self' 'sha256-aimxQD3ypGvGfj8yBOq3JZCLGdlfnNZ1lkh2WOD29s8='; "
         "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
         "object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
     )
@@ -1682,7 +1711,7 @@ def export_mikasa_coverage_report():
     ])
     return PlainTextResponse(
         '\n'.join(lines).rstrip() + '\n',
-        headers={'Content-Disposition': 'attachment; filename="mikasa-message-coverage-v1.5.32.txt"'},
+        headers={'Content-Disposition': 'attachment; filename="mikasa-message-coverage-v1.5.35.txt"'},
     )
 
 
@@ -2710,6 +2739,49 @@ def _shift_pending_meal_sequence(c: sqlite3.Connection, moving_rows: list[dict],
     return destinations
 
 
+def _trim_excess_automatic_outside_meals(c: sqlite3.Connection, start: date, days: int) -> int:
+    """Remove excess automatic pending Outside plates in the weeks being rebuilt.
+
+    Eaten history, explicit manual choices and legacy unclassified rows are protected.
+    A week can retain one automatic pending reservation alongside manual extras; an
+    already-eaten automatic plate or legacy reservation consumes that automatic slot.
+    """
+    last_day = start + timedelta(days=max(0, int(days) - 1))
+    week_starts = set()
+    cursor = start - timedelta(days=start.weekday())
+    while cursor <= last_day:
+        week_starts.add(cursor)
+        cursor += timedelta(days=7)
+
+    deleted = 0
+    touched_recipes: set[int] = set()
+    for week_start in sorted(week_starts):
+        week_end = week_start + timedelta(days=7)
+        outside_rows = c.execute('''SELECT dm.id,dm.recipe_id,dm.status,dm.assignment_source
+            FROM daily_meals dm JOIN recipes r ON r.id=dm.recipe_id
+            WHERE r.meal_source='outside' AND dm.status IN ('pending','eaten')
+              AND dm.plan_date>=? AND dm.plan_date<?
+            ORDER BY dm.plan_date,dm.id''',
+            (week_start.isoformat(), week_end.isoformat())).fetchall()
+        nonmanual_usage_already_consumed = any(
+            row['assignment_source'] != 'manual'
+            and (row['status'] == 'eaten' or row['assignment_source'] != 'automatic')
+            for row in outside_rows
+        )
+        automatic_pending = [row for row in outside_rows
+                             if row['status'] == 'pending' and row['assignment_source'] == 'automatic']
+        automatic_allowance = 0 if nonmanual_usage_already_consumed else 1
+        for row in automatic_pending[automatic_allowance:]:
+            c.execute("DELETE FROM daily_meals WHERE id=? AND status='pending' AND assignment_source='automatic'",
+                      (int(row['id']),))
+            deleted += 1
+            touched_recipes.add(int(row['recipe_id']))
+
+    for recipe_id in touched_recipes:
+        _recalculate_recipe_due(c, recipe_id)
+    return deleted
+
+
 def _generate_daily_meals(days: int, start: date) -> dict:
     if not 1 <= int(days) <= 90:
         raise ValueError('Choose between 1 and 90 days.')
@@ -2718,23 +2790,33 @@ def _generate_daily_meals(days: int, start: date) -> dict:
     created = []
     with connect() as c:
         c.execute('BEGIN IMMEDIATE')
+        repaired = _trim_excess_automatic_outside_meals(c, start, int(days))
         recipes = c.execute("SELECT id FROM recipes WHERE is_active=1").fetchall()
         if not recipes:
-            return {'created': 0, 'meals': [], 'message': 'Add at least one meal first.'}
+            return {'created': 0, 'meals': [], 'repaired_automatic_outside': repaired,
+                    'message': 'Add at least one meal first.'}
         skipped_dates = {row['plan_date'] for row in c.execute('SELECT plan_date FROM meal_schedule_skips WHERE plan_date>=?', (start.isoformat(),)).fetchall()}
         for offset in range(int(days)):
             day = start + timedelta(days=offset)
             day_iso = day.isoformat()
             if day_iso in skipped_dates or c.execute('SELECT 1 FROM daily_meals WHERE plan_date=?', (day_iso,)).fetchone():
                 continue
+            week_start = day - timedelta(days=day.weekday())
+            week_end = week_start + timedelta(days=7)
+            outside_used = int(c.execute('''SELECT COUNT(*) FROM daily_meals dm
+                JOIN recipes r ON r.id=dm.recipe_id
+                WHERE r.meal_source='outside' AND dm.status IN ('pending','eaten')
+                  AND dm.plan_date>=? AND dm.plan_date<?''',
+                (week_start.isoformat(), week_end.isoformat())).fetchone()[0])
             candidates = c.execute('''SELECT r.*,COUNT(dm.id) AS reserved_plates
                 FROM recipes r LEFT JOIN daily_meals dm ON dm.recipe_id=r.id AND dm.status='pending'
                 WHERE r.is_active=1 AND COALESCE(r.next_routine_date,date('now'))<=?
                   GROUP BY r.id
-                HAVING r.meal_source='outside' OR r.plates_ready>COUNT(dm.id)
+                HAVING (r.meal_source='outside' AND ? < 1)
+                    OR (r.meal_source='home' AND r.plates_ready>COUNT(dm.id))
                 ORDER BY COALESCE(r.next_routine_date,date('now')),
                          CASE r.meal_source WHEN 'home' THEN 0 ELSE 1 END,
-                         r.name COLLATE NOCASE,r.id''', (day_iso,)).fetchall()
+                         r.name COLLATE NOCASE,r.id''', (day_iso, outside_used)).fetchall()
             eligible = next((candidate for candidate in candidates
                              if day.weekday() not in _decode_excluded_weekdays(candidate['excluded_weekdays_json'])), None)
             if not eligible:
@@ -2751,7 +2833,8 @@ def _generate_daily_meals(days: int, start: date) -> dict:
             (start.isoformat(), (start+timedelta(days=days-1)).isoformat())).fetchall()]
     for meal in meals:
         meal['ingredients'] = _recipe_ingredient_names(meal.pop('ingredients_json', '[]'))
-    return {'created': len(created), 'meals': meals, 'message': f'{len(created)} daily plate(s) planned.'}
+    return {'created': len(created), 'meals': meals, 'repaired_automatic_outside': repaired,
+            'message': f'{len(created)} daily plate(s) planned.'}
 
 
 def _roll_forward_unconfirmed_meals(today: date) -> int:
@@ -2787,19 +2870,29 @@ async def meal_schedule_loop():
 
 
 def _outside_meal_week_status(reference_day: date | None = None) -> dict[str, Any]:
-    """Count confirmed Outside plates in the ISO week containing reference_day."""
+    """Count planned and eaten Outside plates by their scheduled ISO-week date."""
     day = reference_day or date.today()
     week_start = day - timedelta(days=day.weekday())
     week_end = week_start + timedelta(days=7)
-    row = one('''SELECT COUNT(*) AS n FROM daily_meals dm
-                 JOIN recipes r ON r.id=dm.recipe_id
-                 WHERE dm.status='eaten' AND r.meal_source='outside'
-                   AND substr(COALESCE(dm.confirmed_at,dm.plan_date),1,10)>=?
-                   AND substr(COALESCE(dm.confirmed_at,dm.plan_date),1,10)<?''',
-              (week_start.isoformat(), week_end.isoformat())) or {'n': 0}
-    count = int(row.get('n') or 0)
+    row = one('''SELECT
+                   COUNT(*) AS total,
+                   SUM(CASE WHEN dm.status='pending' THEN 1 ELSE 0 END) AS planned,
+                   SUM(CASE WHEN dm.status='eaten' THEN 1 ELSE 0 END) AS eaten,
+                   SUM(CASE WHEN dm.assignment_source='manual' THEN 1 ELSE 0 END) AS manual,
+                   SUM(CASE WHEN dm.assignment_source='automatic' THEN 1 ELSE 0 END) AS automatic
+                 FROM daily_meals dm JOIN recipes r ON r.id=dm.recipe_id
+                 WHERE dm.status IN ('pending','eaten') AND r.meal_source='outside'
+                   AND dm.plan_date>=? AND dm.plan_date<?''',
+              (week_start.isoformat(), week_end.isoformat())) or {}
+    count = int(row.get('total') or 0)
+    planned = int(row.get('planned') or 0)
+    eaten = int(row.get('eaten') or 0)
     return {
         'outside_plates_this_week': count,
+        'outside_plates_planned_this_week': planned,
+        'outside_plates_eaten_this_week': eaten,
+        'outside_manual_plates_this_week': int(row.get('manual') or 0),
+        'outside_automatic_plates_this_week': int(row.get('automatic') or 0),
         'outside_plates_limit': 1,
         'outside_limit_exceeded': count > 1,
         'outside_plates_remaining': max(0, 1-count),
@@ -2809,9 +2902,8 @@ def _outside_meal_week_status(reference_day: date | None = None) -> dict[str, An
 
 
 def _outside_meal_warning(count: int) -> str:
-    suffix = 'nd' if count == 2 else 'rd' if count == 3 else 'th'
-    return (f"😠 This is your {count}{suffix} Outside plate this week. Your weekly limit is one. "
-            "Please choose a Home meal for your next plate so you can stay on track. 💗")
+    return (f"You chose {count} Outside plates this Monday–Sunday week. I've kept your manual choices; "
+            "the automatic planner won't add another Outside plate this week. 💗")
 
 
 def _confirm_daily_meal(meal_id: int, eaten: bool) -> dict:
@@ -6209,7 +6301,7 @@ async def _telegram_command_core(text: str) -> str:
 
     # Mikasa's generic delete flow is deliberately explicit and survives restarts.
     if flow_state and flow_state.get('flow') == 'delete_resource':
-        if low in {'yes', 'y', 'confirm', 'delete', '/yes', '/confirm'}:
+        if low in {'yes', 'y', 'yeah', 'yea', 'yep', 'yup', 'confirm', 'delete', '/yes', '/confirm'}:
             payload = dict(flow_state.get('data') or {})
             _telegram_set_state(None)
             resource = str(payload.get('resource') or '')
@@ -6237,7 +6329,7 @@ async def _telegram_command_core(text: str) -> str:
     meal_menu_commands = (
         '🍽 today plate','🍽 today meals','🍽 meals','today plate','today meals','meals','/meals',
         '🗓 meal plan','🗓 7-day meals','🗓 upcoming meals','upcoming meals','meal plan','/mealplan',
-        '✅ ate it','✅ i ate it','ate it','i ate it','i eat it','⏭ not today','not today','yes','y','/yes','/eaten','no','n','/no','/skip',
+        '✅ ate it','✅ i ate it','ate it','i ate it','i eat it','⏭ not today','not today','yes','y','yeah','yea','yep','yup','/yes','/eaten','no','n','/no','/skip',
         '↩️ undo eaten','undo eaten','undo meal','undo my meal','not eaten','i did not eat it',"i didn't eat it","i haven't eaten it",'/undo_eaten',
         '🛒 shopping list','shopping list','shopping','/shopping','➕ add recipe','add recipe','➕ add meal','add meal','/addrecipe',
         '🏠 home meals','home meals','/homemeals','🍴 outside meals','outside meals','/outsidemeals',
@@ -6246,8 +6338,8 @@ async def _telegram_command_core(text: str) -> str:
     )
     meal_interrupt_prefixes = ('bought ', 'got ', 'suggest meals', 'plan meals', '/bought', '/suggestmeals', 'add item ', 'add grocery ')
     guided_confirming = bool(flow_state and (flow_state.get('step') in ('confirm', 'delete_confirm') or flow_state.get('flow') == 'choose_today_meal_confirm'))
-    guided_confirmation_reply = guided_confirming and low in ('yes', 'y', 'save', 'confirm', 'no', 'n', 'remove', 'delete', '/yes', '/no', '/save', '/confirm')
-    guided_yes_no_reply = bool(conversation_active and low in ('yes', 'y', 'no', 'n'))
+    guided_confirmation_reply = guided_confirming and low in ('yes', 'y', 'yeah', 'yea', 'yep', 'yup', 'save', 'confirm', 'no', 'n', 'nope', 'remove', 'delete', '/yes', '/no', '/save', '/confirm')
+    guided_yes_no_reply = bool(conversation_active and low in ('yes', 'y', 'yeah', 'yea', 'yep', 'yup', 'no', 'n', 'nope'))
     flow_interrupted = (
         (low.startswith('/') and not guided_confirmation_reply)
         or low.startswith(('weight ', 'treadmill ', 'task ', 'paid ', 'done ', *meal_interrupt_prefixes))
@@ -6256,12 +6348,12 @@ async def _telegram_command_core(text: str) -> str:
         or (_is_tomorrow_agenda_request(low) and not guided_yes_no_reply and not guided_confirmation_reply)
         or (low in ('⚖️ add weight', '🏃 add treadmill', '📈 fitness week', 'fitness week', 'week') and not guided_yes_no_reply and not guided_confirmation_reply)
     )
-    meal_checkin_inputs = ('✅ ate it', '✅ i ate it', 'ate it', 'i ate it', 'i eat it', 'yes', 'y', '/yes', '/eaten', '⏭ not today', 'not today', 'no', 'n', '/no', '/skip')
+    meal_checkin_inputs = ('✅ ate it', '✅ i ate it', 'ate it', 'i ate it', 'i eat it', 'yes', 'y', 'yeah', 'yea', 'yep', 'yup', '/yes', '/eaten', '⏭ not today', 'not today', 'no', 'n', 'nope', '/no', '/skip')
     if conversation_active and not guided_confirming and low in meal_checkin_inputs:
         return 'You are in the middle of a guided entry. Finish that step or send /cancel first; then use YES or NO for your meal check-in.'
 
     if flow_state and flow_state.get('flow') == 'choose_today_meal_confirm' and not flow_interrupted:
-        if low in ('yes', 'y', 'move', 'yes · move it', 'confirm'):
+        if low in ('yes', 'y', 'yeah', 'yea', 'yep', 'yup', 'move', 'yes · move it', 'confirm'):
             choice = flow_state.get('data', {})
             recipe_id = int(choice.get('recipe_id') or 0)
             available = _telegram_available_today_meals()
@@ -6565,13 +6657,13 @@ async def _telegram_command_core(text: str) -> str:
         return mikasa_persona.meal_unconfirmed()
 
     # The pending plate confirmation is intentionally a simple YES / NO reply.
-    if not conversation_active and low in ('✅ ate it','✅ i ate it','ate it','yes','y','/yes','/eaten','i ate it','i eat it','⏭ not today','not today','no','n','/no','/skip'):
+    if not conversation_active and low in ('✅ ate it','✅ i ate it','ate it','yes','y','yeah','yea','yep','yup','/yes','/eaten','i ate it','i eat it','⏭ not today','not today','no','n','nope','/no','/skip'):
         pending = one("SELECT id,plan_date FROM daily_meals WHERE status='pending' AND plan_date<=? ORDER BY plan_date,id LIMIT 1", (today_iso,))
         if not pending:
             if _is_routine_decline_message(low):
                 return _telegram_decline_pending_routine(raw)
             return 'There is no plate waiting for confirmation.'
-        eaten = low in ('✅ ate it','✅ i ate it','ate it','yes','y','/yes','/eaten','i ate it','i eat it')
+        eaten = low in ('✅ ate it','✅ i ate it','ate it','yes','y','yeah','yea','yep','yup','/yes','/eaten','i ate it','i eat it')
         try:
             updated = _confirm_daily_meal(int(pending['id']), eaten)
         except ValueError as exc:
@@ -7610,4 +7702,4 @@ async def telegram_command(text: str, source: str = 'telegram') -> str:
 
 if __name__ == '__main__':
     import uvicorn
-    uvicorn.run(app, host='0.0.0.0', port=8090)
+    uvicorn.run(app, host='0.0.0.0', port=8088)
