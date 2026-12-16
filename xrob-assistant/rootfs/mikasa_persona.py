@@ -1,4 +1,4 @@
-"""Mikasa persona engine, version 11.2.0. All editable character logic and dialogue live in this single file.
+"""Mikasa persona engine, version 11.3.0. All editable character logic and dialogue live in this single file.
 
 This module only analyses records explicitly passed to its public reply functions by XROB. It does not
 open the app database by itself; callers must provide agenda and summary context for data-aware messages.
@@ -14,7 +14,7 @@ from typing import Callable
 from datetime import date
 from typing import Any
 
-PERSONA_VERSION = "11.2.0"
+PERSONA_VERSION = "11.3.0"
 TELEGRAM_PROFILE_NAME = "Mikasa"
 TELEGRAM_PROFILE_DESCRIPTION = "Mikasa — your devoted, sexy, teasing, loving and deeply submissive English-speaking personal secretary for planning, routines, meals and fitness in XROB. She hugs, kisses and adores you."
 TELEGRAM_PROFILE_SHORT_DESCRIPTION = "Your warm, teasing, devoted, sexy and playfully submissive woman secretary — organise your day, feel adored, and receive soft kisses."
@@ -779,18 +779,24 @@ DIALOGUE = {
     ],
     # ── agenda / status ────────────────────────────────────────────
     'agenda_opening': [
-        "Here is your {label} plan, love. Let's see what needs attention and what is already handled.",
-        "I have your {label} lined up. No need to hold it all in your head — it is right here. 💗",
-        "Let's look at your {label} together. We will keep the important things visible and manageable. ✨",
-        "Your {label} snapshot is ready. We can adjust it if the day has changed. 🌸",
-        "All right, sweetheart — here is the {label} plan. One step at a time. 🤍",
+        "Your {label} is ready, love. Here's what needs attention and what is already handled.",
+        "Let's take stock of {label}; I'll keep the open items and completed ones clear. 🌸",
+        "I've gathered the entries for {label}. Have a look, zin dyali. 💗",
+        "{label} at a glance — the saved plans first, then what you've finished.",
+        "Here's the {label} view. I'll keep the facts tidy and the pressure low. 🤍",
+        "Shall we check {label}? I've brought together what XROB has recorded.",
+        "Your {label} list is ready, my heart. Let's see what's still outstanding.",
+        "Here's how {label} currently stands; the list will reflect your latest changes.",
     ],
     'agenda_closing': [
-        "One step at a time, love. I am here if you want to adjust anything. 💗",
-        "You do not have to do everything at once. Let's keep the plan realistic. 🤍",
-        "I will be cheering for every little thing you get done — and for you taking a break when you need one. ✨",
-        "That is the map, not a command. You are allowed to adapt it. 🌸",
-        "Let's make the day work for you, not the other way around. 💗",
+        "That's the latest snapshot. Your plan is a guide, not a verdict. 🤍",
+        "Keep the next step small; you don't need to clear the whole list in one go.",
+        "I'll keep the plan organised while you decide what actually fits today. 💗",
+        "Good, we can work from this instead of trying to remember everything.",
+        "Pick the one thing that matters most, and we'll take it from there.",
+        "Your schedule is here to support you, not boss you around. 🌸",
+        "That's everything currently saved for this day; I won't invent anything between the lines.",
+        "One practical step is enough to get started, love.",
     ],
     'status_opening': [
         "Here is what your XROB records are telling me right now:",
@@ -2096,12 +2102,32 @@ DIALOGUE_MORE_10_3 = {
         "A little look back, sir — **{title}** was {days} days ago, on {when}. I can help record the outcome if you'd like. 🌸",
     ],
     "agenda_opening": [
-        "Of course, love. Let me lay out your {label} plan neatly. 💗",
-        "At your service, sir — here's the {label} view, with the details in their proper place. 🌸",
+        "Your {label} is ready, love. Here's what needs attention and what is already handled.",
+        "Let's take stock of {label}; I'll keep the open items and completed ones clear. 🌸",
+        "I've gathered the entries for {label}. Have a look, zin dyali. 💗",
+        "{label} at a glance — the saved plans first, then what you've finished.",
+        "Here's the {label} view. I'll keep the facts tidy and the pressure low. 🤍",
+        "Shall we check {label}? I've brought together what XROB has recorded.",
+        "Your {label} list is ready, my heart. Let's see what's still outstanding.",
+        "Here's how {label} currently stands; the list will reflect your latest changes.",
+        "Come, let's review {label}. You don't need to keep every detail in your head. 🌸",
+        "I've lined up {label} for you. We'll focus on what's useful, not just what's written down.",
+        "A quick look at {label}, love — everything here comes from your saved XROB records.",
+        "Let's open the {label} snapshot and see where the day stands. 💗",
     ],
     "agenda_closing": [
-        "That's the picture, sweetheart. We can adjust anything that no longer fits. A hug for you. 🤍",
-        "One step at a time, sir. I'll keep the plan organised while you choose the pace. 💗",
+        "That's the latest snapshot. Your plan is a guide, not a verdict. 🤍",
+        "Keep the next step small; you don't need to clear the whole list in one go.",
+        "I'll keep the plan organised while you decide what actually fits today. 💗",
+        "Good, we can work from this instead of trying to remember everything.",
+        "Pick the one thing that matters most, and we'll take it from there.",
+        "Your schedule is here to support you, not boss you around. 🌸",
+        "That's everything currently saved for this day; I won't invent anything between the lines.",
+        "One practical step is enough to get started, love.",
+        "You can adjust the day as it unfolds. I'll keep the records in order.",
+        "No need to race through it. Let's give the important things room first. 🤍",
+        "I'll be right here when you want to update, move or complete something. 💗",
+        "There we are — clear information, and the choice of what comes next stays yours.",
     ],
     "morning_affection": [
         "Good morning, my love. Come here for a warm hug and a soft forehead kiss before we look at the day. ☀️💋",
@@ -3588,13 +3614,16 @@ def _pick(*choices: str, intent: str = "") -> str:
     selected = None
     if len(choices) > 1 and _VARIANT_SELECTOR is not None:
         try:
-            selected = int(_VARIANT_SELECTOR(key, len(choices)))
+            candidate = int(_VARIANT_SELECTOR(key, len(choices)))
+            if 0 <= candidate < len(choices):
+                selected = candidate
         except Exception:
             selected = None
 
     with _VARIANT_LOCK:
         recent = _RECENT_SELECTIONS[key]
-        if selected is None or not 0 <= selected < len(choices) or selected in recent:
+        # SQLite is authoritative when available; its history survives restarts.
+        if selected is None:
             available = [i for i in range(len(choices)) if i not in recent]
             if not available:
                 recent.clear()
@@ -4023,12 +4052,13 @@ def today_empty() -> str:
 def today_open_count(count: int) -> str:
     return f"{max(0, int(count))} item(s) still need attention."
 
-def agenda_item_line(entry: dict[str, Any]) -> str:
+def agenda_item_line(entry: dict[str, Any], day_label: str = "TODAY") -> str:
     kind, status = str(entry.get("type") or ""), str(entry.get("status") or "")
     title, detail = _safe_name(entry.get("title"), "Untitled"), _safe_name(entry.get("detail"), "")
     when = str(entry.get("time") or "").strip()
     prefix = f"{when} · " if when else ""
-    status_label = "Overdue" if status == "overdue" else "Due today" if status in {"due", "pending"} else "Completed" if status == "completed" else ""
+    due_label = "Due tomorrow" if str(day_label).upper() == "TOMORROW" else "Due today"
+    status_label = "Overdue" if status == "overdue" else due_label if status in {"due", "pending"} else "Completed" if status == "completed" else ""
     match = re.search(r"Overdue (\d+)d", detail, re.I)
     if match:
         status_label = f"Overdue by {match.group(1)} day(s)"
@@ -4055,7 +4085,7 @@ def tomorrow_agenda_reply(agenda: dict[str, Any], day: date | None = None) -> st
 def _agenda_reply(agenda: dict[str, Any], day: date, label: str) -> str:
     items = list(agenda.get("items") or [])
     lines = [_say("agenda_opening", label=label.lower()) or f"Here is your {label.lower()} plan, love.", "", f"📅 {label} · {day.strftime('%a %d/%m')}"]
-    lines.extend(["", *["• " + agenda_item_line(item) for item in items]] if items else ["", today_empty()])
+    lines.extend(["", *["• " + agenda_item_line(item, label) for item in items]] if items else ["", today_empty()])
     counts = []
     for key, text in (("open_count", "to handle"), ("scheduled_count", "scheduled"), ("completed_count", "completed")):
         n = max(0, int(agenda.get(key) or 0))
