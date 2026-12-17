@@ -1,6 +1,6 @@
 name: XROB Assistant
 description: Personal planner, fitness tracker, bills, routines, meals and local deterministic Mikasa assistant with Telegram integration
-version: 1.5.35
+version: 1.5.36
 slug: xrob_assistant
 init: false
 startup: services
@@ -8,9 +8,9 @@ boot: auto
 arch:
   - amd64
 ports:
-  8088/tcp: 8088
+  8090/tcp: 8090
 ports_description:
-  8088/tcp: XROB Assistant web dashboard and local API
+  8090/tcp: XROB Assistant web dashboard and local API
 map:
   - addon_config:rw
 options:
@@ -22,6 +22,6 @@ schema:
   telegram_allowed_chat_id: str
   timezone: str
 
-webui: "http://[HOST]:[PORT:8088]"
+webui: "http://[HOST]:[PORT:8090]"
 panel_icon: mdi:calendar-clock
 panel_title: XROB Assistant
