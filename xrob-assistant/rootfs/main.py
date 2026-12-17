@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '1.5.35'
+APP_VERSION = '1.5.36'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -699,7 +699,7 @@ async def add_security_and_cache_headers(request, call_next):
     response.headers.setdefault('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
     response.headers.setdefault(
         'Content-Security-Policy',
-        "default-src 'self'; script-src 'self' 'sha256-aimxQD3ypGvGfj8yBOq3JZCLGdlfnNZ1lkh2WOD29s8='; "
+        "default-src 'self'; script-src 'self' 'sha256-O34FJbXvoH7+zxbCEqdMHrczIe+3mMwIZNfdgzvRySs='; "
         "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
         "object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
     )
@@ -1711,7 +1711,7 @@ def export_mikasa_coverage_report():
     ])
     return PlainTextResponse(
         '\n'.join(lines).rstrip() + '\n',
-        headers={'Content-Disposition': 'attachment; filename="mikasa-message-coverage-v1.5.35.txt"'},
+        headers={'Content-Disposition': 'attachment; filename="mikasa-message-coverage-v1.5.36.txt"'},
     )
 
 
@@ -4148,6 +4148,32 @@ def move_routine_to_tomorrow(routine_id: int):
             raise HTTPException(404, 'Routine not found.')
         c.execute('UPDATE routines SET next_due=? WHERE id=?', (tomorrow, routine_id))
     return {'id': routine_id, 'name': str(routine['name']), 'next_due': tomorrow, 'scheduled_for': 'tomorrow'}
+
+
+@app.post('/api/routines/{routine_id}/skip')
+def skip_routine_this_time(routine_id: int):
+    """Skip this occurrence without marking it done or writing a routine log.
+
+    Advance from the scheduled occurrence by the routine interval. For overdue
+    routines, keep advancing by whole intervals until the next occurrence is
+    after today, so a skipped overdue item does not remain overdue in Planner.
+    """
+    today = date.today()
+    with connect() as c:
+        c.execute('BEGIN IMMEDIATE')
+        routine = c.execute('SELECT * FROM routines WHERE id=?', (routine_id,)).fetchone()
+        if not routine:
+            raise HTTPException(404, 'Routine not found.')
+        try:
+            scheduled = date.fromisoformat(str(routine['next_due'])) if routine['next_due'] else today
+        except (TypeError, ValueError):
+            scheduled = today
+        interval = max(1, int(routine['interval_days'] or 1))
+        next_due = scheduled + timedelta(days=interval)
+        while next_due <= today:
+            next_due += timedelta(days=interval)
+        c.execute('UPDATE routines SET next_due=? WHERE id=?', (next_due.isoformat(), routine_id))
+    return {'id': routine_id, 'name': str(routine['name']), 'next_due': next_due.isoformat(), 'skipped': True, 'completed': False}
 
 
 @app.patch('/api/routines/{routine_id}/last-record')
@@ -7702,4 +7728,4 @@ async def telegram_command(text: str, source: str = 'telegram') -> str:
 
 if __name__ == '__main__':
     import uvicorn
-    uvicorn.run(app, host='0.0.0.0', port=8088)
+    uvicorn.run(app, host='0.0.0.0', port=8090)
