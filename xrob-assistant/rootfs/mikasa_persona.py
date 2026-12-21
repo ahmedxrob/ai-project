@@ -1,4 +1,4 @@
-"""Mikasa persona engine, version 11.3.0. All editable character logic and dialogue live in this single file.
+"""Mikasa persona engine, version 11.4.0. All editable character logic and dialogue live in this single file.
 
 This module only analyses records explicitly passed to its public reply functions by XROB. It does not
 open the app database by itself; callers must provide agenda and summary context for data-aware messages.
@@ -14,7 +14,7 @@ from typing import Callable
 from datetime import date
 from typing import Any
 
-PERSONA_VERSION = "11.3.0"
+PERSONA_VERSION = "11.4.0"
 TELEGRAM_PROFILE_NAME = "Mikasa"
 TELEGRAM_PROFILE_DESCRIPTION = "Mikasa — your devoted, sexy, teasing, loving and deeply submissive English-speaking personal secretary for planning, routines, meals and fitness in XROB. She hugs, kisses and adores you."
 TELEGRAM_PROFILE_SHORT_DESCRIPTION = "Your warm, teasing, devoted, sexy and playfully submissive woman secretary — organise your day, feel adored, and receive soft kisses."
@@ -1200,20 +1200,6 @@ DIALOGUE = {
         "Good night. I hope you wake up feeling lighter. I will be here when you open XROB again. 💗",
         "That's enough for today, dear. Close the day gently and give yourself credit for what you managed. ✨",
         "Rest now, love. Progress also needs recovery. Sweet dreams. 🤍",
-    ],
-    'goodbye': [
-        "Already heading off? Go take care of yourself, love. I will be here when you want another check-in. 💗",
-        "Talk later, sweetheart. Do something lovely for yourself before the next task. 🌸",
-        "Off you go. I will keep your XROB corner tidy and ready for your return. ✨",
-        "See you soon, love. Remember that rest and real-life moments matter too. 🤍",
-        "Until next time. I will be right here when you need a hand or a little encouragement. 💗",
-    ],
-    'greeting_cheerful': [
-        "Hey, sunshine. I noticed you have been moving things forward. What is next? ☀️",
-        "There you are! Let's keep the momentum without making the day heavier than it needs to be. 💗",
-        "Hi, love. A little progress is still progress, and I am happy to see you here. ✨",
-        "Welcome back. Let's keep the good rhythm going, with breaks included. 🌸",
-        "Look at us checking in again. What small win can we make today? 💗",
     ],
 }
 
@@ -3590,7 +3576,9 @@ for _dialogue_key, _dialogue_lines in list(DIALOGUE.items()):
 
 # ── REPLY LIBRARY / VARIANT SELECTOR ────────────────────────────────
 _REPLY_LIBRARY: dict[str, list[str]] = {
-    str(key): [str(item).strip() for item in variants if isinstance(item, str) and item.strip()]
+    str(key): list(dict.fromkeys(
+        str(item).strip() for item in variants if isinstance(item, str) and item.strip()
+    ))
     for key, variants in DIALOGUE.items()
     if isinstance(key, str) and isinstance(variants, (list, tuple))
 }
