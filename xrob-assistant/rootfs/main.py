@@ -1,5 +1,5 @@
 from __future__ import annotations
-import asyncio, html, json, os, sqlite3, re, math, random, importlib.util, hashlib, unicodedata, shutil, ipaddress
+import asyncio, base64, html, json, os, sqlite3, re, math, random, importlib.util, hashlib, unicodedata, shutil, ipaddress
 from contextlib import asynccontextmanager, contextmanager
 from html.parser import HTMLParser
 import threading
@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '2.0.1'
+APP_VERSION = '2.1.0'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -812,11 +812,26 @@ async def add_security_and_cache_headers(request, call_next):
     response.headers.setdefault('Referrer-Policy', 'same-origin')
     response.headers.setdefault('X-Frame-Options', 'SAMEORIGIN')
     response.headers.setdefault('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
-    response.headers.setdefault(
-        'Content-Security-Policy',
-        "default-src 'self'; script-src 'self'; "
+    # Hash the exact inline application bundle served in index.html. This keeps
+    # the preferred single-file dashboard while avoiding the unsafe-inline CSP
+    # escape hatch and the stale, manually copied hash that caused 2.0.0 boot issues.
+    script_sources = ["'self'"]
+    if request.url.path == '/':
+        try:
+            page = (WWW / 'index.html').read_bytes()
+            inline_scripts = re.findall(rb'<script\b([^>]*)>(.*?)</script\s*>', page, flags=re.I | re.S)
+            for attributes, script_body in inline_scripts:
+                if re.search(rb'\bsrc\s*=', attributes, flags=re.I) or not script_body.strip():
+                    continue
+                digest = base64.b64encode(hashlib.sha256(script_body).digest()).decode('ascii')
+                script_sources.append(f"'sha256-{digest}'")
+        except OSError:
+            # The page route will return the normal file error; never weaken CSP.
+            pass
+    response.headers['Content-Security-Policy'] = (
+        "default-src 'self'; script-src " + ' '.join(script_sources) + "; "
         "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
-        "object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
+        "object-src 'none'; base-uri 'self'; frame-ancestors 'self'"
     )
     if request.url.path == '/' or request.url.path.startswith('/api/'):
         response.headers['Cache-Control'] = 'no-store'
