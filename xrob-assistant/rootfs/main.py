@@ -1,5 +1,5 @@
 from __future__ import annotations
-import asyncio, json, os, sqlite3, re, math, random, importlib.util, hashlib, unicodedata, shutil, ipaddress
+import asyncio, html, json, os, sqlite3, re, math, random, importlib.util, hashlib, unicodedata, shutil, ipaddress
 from contextlib import asynccontextmanager, contextmanager
 from html.parser import HTMLParser
 import threading
@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '1.5.36'
+APP_VERSION = '1.5.37'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -425,7 +425,10 @@ def _select_mikasa_response_variant(intent: str, count: int) -> int:
                               if str(value).lstrip('-').isdigit() and 0 <= int(value) < count]
             except (TypeError, ValueError, json.JSONDecodeError):
                 recent = []
-            previous = int(row['last_variant'])
+            try:
+                previous = int(row['last_variant'])
+            except (TypeError, ValueError, OverflowError):
+                previous = -1
             if 0 <= previous < count and previous not in recent:
                 recent.append(previous)
         recent = recent[-3:]
@@ -699,7 +702,7 @@ async def add_security_and_cache_headers(request, call_next):
     response.headers.setdefault('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
     response.headers.setdefault(
         'Content-Security-Policy',
-        "default-src 'self'; script-src 'self' 'sha256-O34FJbXvoH7+zxbCEqdMHrczIe+3mMwIZNfdgzvRySs='; "
+        "default-src 'self'; script-src 'self' 'sha256-avcppeaLYEBRBYHOAu0ghaJgKeF7tDBzOlBdK5CxsCo='; "
         "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
         "object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
     )
@@ -1711,7 +1714,7 @@ def export_mikasa_coverage_report():
     ])
     return PlainTextResponse(
         '\n'.join(lines).rstrip() + '\n',
-        headers={'Content-Disposition': 'attachment; filename="mikasa-message-coverage-v1.5.36.txt"'},
+        headers={'Content-Disposition': 'attachment; filename="mikasa-message-coverage-v1.5.37.txt"'},
     )
 
 
@@ -4600,14 +4603,17 @@ def ha_state():
     }
 def _telegram_response_data(response, action: str) -> dict:
     """Return a confirmed Telegram API payload, not merely an HTTP-success response."""
-    response.raise_for_status()
     try:
         data = response.json()
     except Exception as exc:
+        response.raise_for_status()
         raise RuntimeError(f'Telegram {action} returned an unreadable response.') from exc
     if not isinstance(data, dict) or data.get('ok') is not True:
         description = data.get('description', 'Telegram did not confirm the request.') if isinstance(data, dict) else 'Telegram returned an invalid response.'
-        raise RuntimeError(f'Telegram {action} failed: {description}')
+        status = getattr(response, 'status_code', None)
+        status_text = f' (HTTP {status})' if status is not None else ''
+        raise RuntimeError(f'Telegram {action} failed{status_text}: {description}')
+    response.raise_for_status()
     return data
 
 
@@ -4709,23 +4715,207 @@ def build_mikasa_playful_message(day: date | None = None) -> str:
     return mikasa_persona.playful_message(target=target, day=day)
 
 
+_TELEGRAM_INLINE_MARKUP_RE = re.compile(
+    r'\[([^\]\n]+)\]\((https?://[^)\s]+)\)'
+    r'|`([^`\n]+)`|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~'
+    r'|(?<!\*)\*([^*\n]+)\*(?!\*)'
+)
+_TELEGRAM_LABEL_RE = re.compile(r'^(\s*[•\-]\s*)([^:\n]{1,55}:)(.*)$')
+_TELEGRAM_HEADING_WORDS = re.compile(
+    r'\b(TODAY|TOMORROW|OPEN TASKS|UNPAID BILLS|ROUTINES|FITNESS|'
+    r'DOCUMENTS|PLANNER|LAST 7 DAYS|SUMMARY|STATUS|UP NEXT|SHOPPING|'
+    r'MEALS|WEEKLY REVIEW|DAILY REVIEW)\b'
+)
+
+
+def _telegram_inline_html(value: str) -> str:
+    """Convert a deliberately small Markdown subset to safe Telegram HTML.
+
+    All ordinary text is escaped first. Only the tags emitted here can reach
+    Telegram's HTML parser; user-entered titles and notes can never inject tags.
+    """
+    source = str(value or '')
+    pieces: list[str] = []
+    cursor = 0
+    for match in _TELEGRAM_INLINE_MARKUP_RE.finditer(source):
+        pieces.append(html.escape(source[cursor:match.start()], quote=False))
+        label, href, code, bold, strike, italic = match.groups()
+        if label is not None and href is not None:
+            parsed = urlparse(href)
+            if parsed.scheme in {'http', 'https'} and parsed.netloc:
+                pieces.append(
+                    f'<a href="{html.escape(href, quote=True)}">'
+                    f'{html.escape(label, quote=False)}</a>'
+                )
+            else:
+                pieces.append(html.escape(match.group(0), quote=False))
+        elif code is not None:
+            pieces.append(f'<code>{html.escape(code, quote=False)}</code>')
+        elif bold is not None:
+            pieces.append(f'<b>{html.escape(bold, quote=False)}</b>')
+        elif strike is not None:
+            pieces.append(f'<s>{html.escape(strike, quote=False)}</s>')
+        elif italic is not None:
+            pieces.append(f'<i>{html.escape(italic, quote=False)}</i>')
+        cursor = match.end()
+    pieces.append(html.escape(source[cursor:], quote=False))
+    return ''.join(pieces)
+
+
+def _telegram_bold_html(value: str) -> str:
+    """Bold a heading/label without nesting an existing Markdown bold span."""
+    converted = _telegram_inline_html(value)
+    if converted.startswith('<b>') and converted.endswith('</b>'):
+        return converted
+    return f'<b>{converted}</b>'
+
+
+def _telegram_format_html(message: str) -> str:
+    """Render readable Telegram rich text while preserving the original layout."""
+    rendered: list[str] = []
+    for raw_line in str(message or '').split('\n'):
+        line = raw_line
+        heading = re.match(r'^\s{0,3}#{1,3}\s+(.+?)\s*#*\s*$', line)
+        if heading:
+            rendered.append(_telegram_bold_html(heading.group(1)))
+            continue
+
+        label = _TELEGRAM_LABEL_RE.match(line)
+        if label:
+            bullet, title, detail = label.groups()
+            rendered.append(
+                html.escape(bullet, quote=False)
+                + _telegram_bold_html(title[:-1]) + ':'
+                + _telegram_inline_html(detail)
+            )
+            continue
+
+        stripped = line.strip()
+        upper = stripped.upper()
+        has_letters = any(char.isalpha() for char in stripped)
+        is_short_heading = (
+            bool(stripped)
+            and len(stripped) <= 90
+            and has_letters
+            and (stripped == upper or bool(_TELEGRAM_HEADING_WORDS.search(upper)))
+        )
+        if is_short_heading:
+            rendered.append(_telegram_bold_html(line))
+        else:
+            rendered.append(_telegram_inline_html(line))
+    return '\n'.join(rendered)
+
+
+def _telegram_utf16_units(value: str) -> int:
+    """Telegram's message limits are character based; count astral symbols safely."""
+    return len(str(value).encode('utf-16-le')) // 2
+
+
+def _telegram_split_long_line(line: str, max_units: int) -> list[str]:
+    """Split one unusually long line without breaking a Unicode code point."""
+    remaining = str(line)
+    if not remaining:
+        return ['']
+    parts: list[str] = []
+    while remaining:
+        if _telegram_utf16_units(_telegram_format_html(remaining)) <= max_units:
+            parts.append(remaining)
+            break
+
+        low, high, best = 1, len(remaining), 0
+        while low <= high:
+            middle = (low + high) // 2
+            candidate = remaining[:middle]
+            if _telegram_utf16_units(_telegram_format_html(candidate)) <= max_units:
+                best = middle
+                low = middle + 1
+            else:
+                high = middle - 1
+        if best < 1:
+            raise ValueError('A Telegram message contains a character sequence that cannot be split safely.')
+
+        cut = best
+        # Prefer a word boundary unless doing so would create a tiny fragment.
+        boundary = remaining.rfind(' ', 0, best + 1)
+        if boundary >= max(1, int(best * 0.70)):
+            cut = boundary
+        piece = remaining[:cut].rstrip()
+        if not piece:
+            piece = remaining[:best]
+            cut = best
+        parts.append(piece)
+        remaining = remaining[cut:].lstrip()
+    return parts
+
+
+def _telegram_split_message(message: str, max_units: int = 3900) -> list[str]:
+    """Split a reply into safe Telegram-sized messages, preferring line breaks."""
+    source = str(message or '').strip()
+    if not source:
+        return []
+    chunks: list[str] = []
+    current = ''
+    has_current = False
+    for line in source.split('\n'):
+        pieces = _telegram_split_long_line(line, max_units)
+        for piece in pieces:
+            candidate = piece if not has_current else current + '\n' + piece
+            if has_current and _telegram_utf16_units(_telegram_format_html(candidate)) > max_units:
+                chunks.append(current)
+                current = piece
+                has_current = True
+            else:
+                current = candidate
+                has_current = True
+    if has_current:
+        chunks.append(current)
+    return chunks
+
+
 async def _send_telegram_text(client, message: str, *, chat_id: str | None = None,
                              reply_markup: dict | None = None, context: str = 'notification') -> None:
-    'Single outbound Telegram gateway with one consistent language layer.'
+    """Single safe, rich-text Telegram gateway with chunking and parse fallback."""
     localized = await _mikasa_localize_for_delivery(str(message or '').strip())
     language = get_mikasa_brain_settings()['language']
-    payload = {
-        'chat_id': chat_id or ALLOWED_CHAT,
-        'text': mikasa_persona.to_english_text(localized if language != 'english' else mikasa_persona.ensure_voice(localized, context=context)),
-        'disable_web_page_preview': True,
-    }
-    if reply_markup is not None:
-        payload['reply_markup'] = reply_markup
-    sent = await client.post(
-        f'https://api.telegram.org/bot{TOKEN}/sendMessage',
-        json=payload,
+    plain_text = mikasa_persona.to_english_text(
+        localized if language != 'english'
+        else mikasa_persona.ensure_voice(localized, context=context)
     )
-    _telegram_response_data(sent, 'sendMessage')
+    chunks = _telegram_split_message(plain_text)
+    if not chunks:
+        return
+
+    for index, chunk in enumerate(chunks):
+        payload = {
+            'chat_id': chat_id or ALLOWED_CHAT,
+            'text': _telegram_format_html(chunk),
+            'parse_mode': 'HTML',
+            'disable_web_page_preview': True,
+        }
+        # Show a keyboard only once, on the final part of a multi-message reply.
+        if reply_markup is not None and index == len(chunks) - 1:
+            payload['reply_markup'] = reply_markup
+        sent = await client.post(
+            f'https://api.telegram.org/bot{TOKEN}/sendMessage',
+            json=payload,
+        )
+        try:
+            _telegram_response_data(sent, 'sendMessage')
+        except RuntimeError as exc:
+            error_text = str(exc).casefold()
+            if 'parse' not in error_text and 'entity' not in error_text:
+                raise
+            # If Telegram ever rejects formatting, retry the same chunk as
+            # plain text instead of losing the user's answer.
+            plain_payload = dict(payload)
+            plain_payload.pop('parse_mode', None)
+            plain_payload['text'] = chunk
+            fallback = await client.post(
+                f'https://api.telegram.org/bot{TOKEN}/sendMessage',
+                json=plain_payload,
+            )
+            _telegram_response_data(fallback, 'sendMessage plain-text fallback')
+
     if context == 'photo_feedback':
         _telegram_setting_set('mikasa_photo_feedback_pending_at', datetime.now().isoformat(timespec='seconds'))
         _telegram_setting_set('mikasa_last_outbound_prompt', 'photo_feedback')
@@ -5048,15 +5238,129 @@ def _telegram_main_keyboard() -> dict:
     }
 
 
+_TELEGRAM_CALLBACK_COMMANDS = {
+    'xrob:today': '/today',
+    'xrob:tomorrow': '/tomorrow',
+    'xrob:tasks': '/tasks',
+    'xrob:routines': '/routines',
+    'xrob:meals': '/meals',
+    'xrob:shopping': '/shopping',
+    'xrob:fitness': '/fitnessweek',
+    'xrob:bills': '/bills',
+    'xrob:weight': '/weight',
+    'xrob:treadmill': '/treadmill',
+    'xrob:status': '/status',
+}
+
+
+def _telegram_inline_menu_keyboard() -> dict:
+    """Compact inline navigation for /start and /help; every action is allowlisted."""
+    labels = (
+        ('📅 Today', 'xrob:today'), ('📆 Tomorrow', 'xrob:tomorrow'),
+        ('✅ Tasks', 'xrob:tasks'), ('🔁 Routines', 'xrob:routines'),
+        ('🍽 Meals', 'xrob:meals'), ('🛒 Shopping', 'xrob:shopping'),
+        ('📈 Fitness week', 'xrob:fitness'), ('💳 Bills', 'xrob:bills'),
+        ('⚖️ Add weight', 'xrob:weight'), ('🏃 Add treadmill', 'xrob:treadmill'),
+        ('📊 XROB status', 'xrob:status'),
+    )
+    buttons = [[{'text': label, 'callback_data': data} for label, data in labels[index:index + 2]]
+               for index in range(0, len(labels), 2)]
+    return {'inline_keyboard': buttons}
+
+
+def _telegram_callback_command(callback_data: Any) -> str | None:
+    """Return a fixed supported command; never execute arbitrary callback input."""
+    return _TELEGRAM_CALLBACK_COMMANDS.get(str(callback_data or '').strip())
+
+
+def _telegram_commit_offset(update_id: int) -> int:
+    next_offset = int(update_id) + 1
+    with connect() as c:
+        c.execute(
+            "INSERT INTO telegram_state(key,value) VALUES('update_offset',?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (str(next_offset),),
+        )
+    return next_offset
+
+
+async def _telegram_answer_callback(client, callback_id: str, text: str = '') -> None:
+    if not callback_id:
+        return
+    payload: dict[str, Any] = {'callback_query_id': callback_id}
+    if text:
+        payload['text'] = str(text)[:180]
+    response = await client.post(
+        f'https://api.telegram.org/bot{TOKEN}/answerCallbackQuery', json=payload
+    )
+    _telegram_response_data(response, 'answerCallbackQuery')
+
+
+async def _telegram_process_callback(client, update: dict[str, Any], keyboard: dict) -> int:
+    """Run one allowlisted inline-menu action using the same durable reply queue."""
+    update_id = int(update.get('update_id') or 0)
+    callback = update.get('callback_query') or {}
+    callback_id = str(callback.get('id') or '')
+    message = callback.get('message') or {}
+    chat = str((message.get('chat') or {}).get('id', ''))
+    command = _telegram_callback_command(callback.get('data'))
+
+    if chat != ALLOWED_CHAT or command is None:
+        try:
+            await _telegram_answer_callback(client, callback_id, 'This action is not available here.')
+        except Exception as exc:
+            print(f'Telegram rejected callback acknowledgement warning: {exc}', flush=True)
+        return _telegram_commit_offset(update_id)
+    try:
+        await _telegram_answer_callback(client, callback_id)
+    except Exception as exc:
+        # Answering a callback is a UI convenience; a transient failure there
+        # must not stop the actual, authorized command from being processed.
+        print(f'Telegram callback acknowledgement warning: {exc}', flush=True)
+
+    queued = one('SELECT reply,sent_at FROM telegram_inbox WHERE update_id=?', (update_id,))
+    if queued and queued.get('sent_at'):
+        return _telegram_commit_offset(update_id)
+    if queued:
+        reply = str(queued.get('reply') or '')
+    else:
+        try:
+            reply = await telegram_command(command)
+        except Exception as exc:
+            print(f'Telegram callback command failed for update {update_id}: {exc}', flush=True)
+            reply = mikasa_persona.processing_error()
+        if not reply.strip():
+            reply = mikasa_persona.processing_error()
+        with connect() as c:
+            c.execute(
+                'INSERT OR IGNORE INTO telegram_inbox(update_id,chat_id,reply) VALUES(?,?,?)',
+                (update_id, chat, reply),
+            )
+
+    await _send_telegram_text(
+        client, reply, chat_id=chat,
+        reply_markup=_telegram_context_keyboard(keyboard), context='message'
+    )
+    with connect() as c:
+        c.execute('UPDATE telegram_inbox SET sent_at=CURRENT_TIMESTAMP WHERE update_id=?', (update_id,))
+    return _telegram_commit_offset(update_id)
+
+
 def _telegram_bot_commands() -> list[dict[str, str]]:
     """Expose a short Telegram command list; advanced commands remain available by typing them."""
     return [
         {'command': 'start', 'description': 'Open the quick menu'},
+        {'command': 'menu', 'description': 'Show quick actions'},
         {'command': 'help', 'description': 'Show everyday actions'},
         {'command': 'today', 'description': "Show today's agenda"},
         {'command': 'tomorrow', 'description': "Show tomorrow's agenda"},
         {'command': 'tasks', 'description': 'Show open tasks'},
+        {'command': 'routines', 'description': 'Show due routines'},
         {'command': 'meals', 'description': 'Open meals and meal planning'},
+        {'command': 'bills', 'description': 'Show unpaid bills'},
+        {'command': 'documents', 'description': 'Show document expiry dates'},
+        {'command': 'status', 'description': 'Show XROB status'},
+        {'command': 'fitness', 'description': 'Show current fitness summary'},
         {'command': 'fitnessweek', 'description': 'Show the last 7 days of fitness'},
         {'command': 'weight', 'description': 'Log your weight'},
         {'command': 'treadmill', 'description': 'Log treadmill minutes'},
@@ -5125,12 +5429,17 @@ async def telegram_poll():
             try:
                 response = await client.get(
                     f'https://api.telegram.org/bot{TOKEN}/getUpdates',
-                    params={'timeout': 30, 'offset': offset, 'allowed_updates': json.dumps(['message'])}
+                    params={'timeout': 30, 'offset': offset,
+                            'allowed_updates': json.dumps(['message', 'callback_query'])}
                 )
                 data = _telegram_response_data(response, 'getUpdates')
 
                 for update in data.get('result', []):
                     update_id = int(update['update_id'])
+                    if update.get('callback_query'):
+                        offset = await _telegram_process_callback(client, update, keyboard)
+                        continue
+
                     message = update.get('message') or {}
                     chat = str((message.get('chat') or {}).get('id', ''))
                     message_text, media_kind = _telegram_incoming_message(message)
@@ -5166,7 +5475,17 @@ async def telegram_poll():
                             c.execute('INSERT OR IGNORE INTO telegram_inbox(update_id,chat_id,reply) VALUES(?,?,?)', (update_id, chat, reply))
                             c.execute('DELETE FROM telegram_inbox WHERE update_id < (SELECT COALESCE(MAX(update_id),0)-2000 FROM telegram_inbox) AND sent_at IS NOT NULL')
 
-                    reply_keyboard = _telegram_context_keyboard(keyboard)
+                    normalized_message = mikasa_persona.normalize_english_command(message_text)
+                    normalized_message = re.sub(r'@[a-z0-9_]+$', '', normalized_message)
+                    menu_requested = normalized_message in {
+                        '/start', 'start', '/menu', 'menu', '/help', 'help',
+                        '❔ help', '/capabilities', 'capabilities', 'what can you do',
+                    }
+                    reply_keyboard = (
+                        _telegram_inline_menu_keyboard()
+                        if menu_requested and not _telegram_get_flow()
+                        else _telegram_context_keyboard(keyboard)
+                    )
                     outbound_context = (
                         'photo_confirmation'
                         if _telegram_setting_get('mikasa_photo_replace_confirmation_pending', '')
@@ -7648,6 +7967,46 @@ def _telegram_persona_prefix(raw: str, reply: str) -> str:
     return mikasa_persona.command_prefix(raw, reply)
 
 
+def _mikasa_smart_fallback(raw: str) -> str | None:
+    """Offer one deterministic, contextually matched next step for unknown input."""
+    value = mikasa_persona.normalize_english_command(raw)
+    if not value or value == '__english_only_input__':
+        return None
+
+    suggestions = (
+        ('tasks', ('task', 'todo', 'remind', 'assignment', 'homework', 'study'),
+         '• View open tasks: `/tasks`\n• Add one: “remind me to ... tomorrow at 18:00”\n• Complete one: “task done NAME”'),
+        ('routines', ('routine', 'habit', 'shower', 'stretch', 'nail care', 'haircut'),
+         '• View due routines: `/routines`\n• Complete one: “done NAME”\n• Add one: “add routine Stretching every 2 days at 08:00”'),
+        ('meals', ('meal', 'recipe', 'food', 'eat', 'lunch', 'dinner', 'breakfast', 'calories'),
+         '• View today’s plate: `/meals`\n• View the upcoming plan: `/mealplan`\n• Add a recipe: `/addrecipe`'),
+        ('shopping', ('shopping', 'grocery', 'groceries', 'supermarket', 'bought'),
+         '• View the list: `/shopping`\n• Mark an item bought: “bought tomatoes”\n• Add an item: `/additem`'),
+        ('bills', ('bill', 'invoice', 'electricity', 'internet bill', 'due payment', 'unpaid'),
+         '• View unpaid bills: `/bills`\n• Record a payment: “paid BILL NAME” (this only updates XROB; it does not transfer money)'),
+        ('documents', ('document', 'passport', 'identity card', 'id card', 'expiry', 'expiration'),
+         '• Check saved documents: `/documents`\n• Add an expiry date in the Documents section of XROB'),
+        ('fitness', ('fitness', 'weight', 'weigh', 'treadmill', 'workout', 'exercise', 'walking', 'running'),
+         '• Review the week: `/fitnessweek`\n• Log weight: “weight 85.0”\n• Log treadmill time: “treadmill 30”'),
+        ('planner', ('event', 'appointment', 'calendar', 'meeting', 'schedule', 'agenda'),
+         '• See today: `/today`\n• See tomorrow: `/tomorrow`\n• Add an event: “add event Dentist|25/12/26 10:00”'),
+        ('status', ('status', 'overview', 'progress', 'diagnostic', 'health check'),
+         '• See your XROB snapshot: `/status`\n• Open app diagnostics: App info & help → System diagnostics'),
+    )
+    scored: list[tuple[int, str, str]] = []
+    for name, keywords, body in suggestions:
+        hits = sum(1 for keyword in keywords if re.search(r'(?<!\w)' + re.escape(keyword) + r'(?!\w)', value))
+        if hits:
+            scored.append((hits, name, body))
+    if not scored:
+        return None
+    _score, name, body = max(scored, key=lambda item: (item[0], -next(i for i, row in enumerate(suggestions) if row[0] == item[1])))
+    return (
+        f'That sounds like it may belong to **{name}**. Here are the actions I can handle locally:\n\n'
+        f'{body}\n\nDid you mean one of these, love? 💗'
+    )
+
+
 async def _telegram_command_impl(text: str, source: str = 'telegram') -> str:
     # Mikasa voice and app-aware shortcuts around XROB's validated command engine.
     raw = str(text or '').strip()
@@ -7703,8 +8062,13 @@ async def _telegram_command_impl(text: str, source: str = 'telegram') -> str:
             # use Mikasa's deterministic persona fallback. All known commands,
             # custom English knowledge entries remain available offline.
             _record_mikasa_unhandled_message(raw)
-            reply = mikasa_persona.fallback_reply(raw)
-            intent = 'unhandled'
+            smart_reply = _mikasa_smart_fallback(raw)
+            if smart_reply:
+                reply = smart_reply
+                intent = 'suggested_action'
+            else:
+                reply = mikasa_persona.fallback_reply(raw)
+                intent = 'unhandled'
 
     localized_reply = await _mikasa_localize_for_delivery(reply)
     _record_mikasa_conversation(source, raw, localized_reply, intent)
