@@ -1,31 +1,74 @@
 # XROB Assistant
 
-## Release 1.5.35 — meal scheduling guard, Mikasa variation and reliability fixes
+## Release 1.5.38 — Local memory, progress awareness and coaching
 
-- **Outside meals:** automatic meal generation now enforces a maximum of one automatically scheduled Outside plate per Monday–Sunday week. The scheduler checks all existing pending/eaten Outside entries before adding another automatic plate.
-- **Manual choices stay yours:** manually selecting Outside meals is unrestricted. A previously scheduled automatic plate is preserved alongside manual extras; the automatic planner simply stops adding further Outside plates that week. Older weeks are repaired by pruning excess automatic pending reservations, without deleting eaten history, manual choices or legacy unclassified rows.
-- **Accurate meal overview:** the Meals page now reports planned plus eaten Outside plates for the current week and explains the automatic/manual distinction.
-- **Mikasa variety:** the agenda opening and closing libraries are expanded, and the response selector remembers the last three variants per reply type in SQLite across restarts. Existing response-history data migrates in place.
-- **Natural confirmations:** `Yea`, `Yeah`, `Yep` and `Yup` are accepted as affirmative replies in the relevant meal and confirmation flows, reducing avoidable unmatched-message entries.
-- **Agenda dates:** items displayed under TOMORROW now say “Due tomorrow” instead of “Due today.”
-- **Port consistency:** the add-on dashboard/API, Home Assistant companion integration default and setup instructions now consistently use port **8088**, matching the requested `webui: "http://[HOST]:[PORT:8088]"` configuration.
-- No database reset is required. The new schema change only adds a short variant-history column; existing saved records and manual meals are preserved.
-- **Upgrade:** back up the add-on configuration, refresh the local add-on repository, install **1.5.35**, and restart XROB Assistant. If `/config/mikasa_persona.py` is a custom override, use **Settings → Mikasa personality → Check for updates** to install persona **11.3.0**; the app's existing override mechanism remains in place.
+Mikasa now connects explicitly saved conversational context with the real records already stored by XROB. The feature remains deterministic and local; no cloud AI, language-model service or second personal-data store was added.
+
+- **Local conversational memory:** Save goals, preferences, routines, motivations and useful context from Telegram/web chat with `remember that ...`; review it with `/memory` or `what do you remember about me`; remove a specific note with `forget ...`. The Memory & coaching dashboard tab also supports adding, reviewing and deleting saved entries. `/memory` is included in the Telegram command list and inline quick menu. Clear-all requires a confirmation phrase. Memory is separate from your XROB records and never deletes weights, workouts, tasks or routines.
+- **Progress-aware encouragement:** New weigh-ins, treadmill logs, gym sessions, completed tasks and checked routines from Telegram or the dashboard are added to a local progress-event feed. Mikasa can acknowledge those events on the next greeting/check-in; Telegram logging commands react immediately. She compares a new weight with the previous recorded measurement and keeps normal short-term fluctuations in perspective.
+- **Consistency snapshot:** The dashboard and conversation context calculate saved activity across the last seven days: task completions, routine checks, treadmill sessions/minutes/distance, gym sessions/minutes, training days and a training streak. Training streak means consecutive days with a saved treadmill or gym session; it is not a general-life streak.
+- **Whole-app review:** `what do you know about me` and the general status review now return the live XROB overview, saved-record counts, weekly consistency and a short selection of explicitly saved memories. `what do you remember about me` remains limited to notes the user asked Mikasa to store.
+- **Greeting and coaching context:** Greetings and motivation check-ins can mention an actual new activity, a saved goal or current weekly evidence instead of repeating a generic greeting. Mikasa does not claim unlogged activity happened.
+- **Reliability refinements:** Progress notifications acknowledge only the events actually shown; dashboard task records created as completed receive a completion date; duplicate automatic weight-routine completion was removed; frontend script hash and release metadata were refreshed.
 
 ### File-change report
 
 | Change | Relative path | Description |
 |---|---|---|
-| Modified | `config.yaml` | Bump release to 1.5.35; expose 8088 and set the requested Web UI URL. |
-| Modified | `rootfs/main.py` | Enforce weekly automatic Outside cap; repair overbooked automatic rows; expose accurate weekly counts; persist three-choice Mikasa reply history; accept affirmative aliases; serve on 8088; update export version. |
-| Modified | `rootfs/mikasa_persona.py` | Expand agenda reply variety, persistently avoid recent wording, and label tomorrow items correctly; bump persona to 11.3.0. |
-| Modified | `rootfs/www/index.html` | Update version labels and clarify that the Outside counter includes planned and eaten plates. |
-| Modified | `homeassistant_custom_component/xrob_assistant/const.py` | Align the companion integration's default API URL with port 8088. |
-| Modified | `README.md` | Document the 1.5.35 behavior and exact release changes. |
-| Added | `tests/test_meal_scheduler.py` | Regression tests for the weekly automatic cap, manual overrides, legacy cleanup, reply variation, affirmative meal replies and tomorrow labels. |
+| Modified | `config.yaml` | Bump add-on version to 1.5.38; retain port 8090 and existing add-on options. |
+| Modified | `rootfs/main.py` | Add local memory and progress-event schema/helpers/APIs; connect memory commands and progress events to Telegram/dashboard actions; expand coaching context; fix progress acknowledgement and task completion edge cases; update CSP hash. |
+| Modified | `rootfs/mikasa_persona.py` | Bump persona to 11.5.0; include weekly consistency and saved-memory highlights in whole-app status reports; distinguish live data reviews from saved-memory questions. |
+| Modified | `rootfs/www/index.html` | Add the Memory & coaching workspace, memory controls, consistency snapshot and progress feed; improve safe rich-message rendering and responsive three-tab layout. |
+| Modified | `README.md` | Document local-memory commands, coaching behavior, data scope, verification and installation. |
+| Modified | `tests/test_telegram_ux.py` | Add memory CRUD, command parsing, progress acknowledgement, weight comparison, treadmill coaching, dashboard task event and context endpoint tests. |
+| Deleted | None | No existing files or user records are removed. |
+
+**Existing data:** The new tables are created automatically on application start. Existing weight, treadmill, workout, task and routine rows are not migrated or reset; their history is immediately available to the comparison and consistency summaries. Progress-event notifications begin for new or updated actions after this release. Saved conversational memory starts empty unless you add entries.
+
+## Installation for 1.5.38
+
+1. Back up `/config/xrob_assistant.db` and your Home Assistant add-on settings.
+2. Replace the repository/source with the contents of this release archive.
+3. Refresh the local add-on repository, install **1.5.38**, and restart XROB Assistant.
+4. Open Mikasa → **Memory & coaching** to add your goal and preferred encouragement style, or send `remember that ...` in Telegram.
+5. Send `/start` to refresh Telegram's menu, then test `/memory`, `/status`, `weight ...` and `treadmill ...`.
+
+No database reset is required. The bundled persona is **11.5.0**. If `/config/mikasa_persona.py` is a custom override with a higher version number, the loader may continue to prefer that override; check the startup log to confirm which persona file was loaded.
+
+### Release 1.5.38 verification
+
+- `python -m unittest discover -s tests -v` — 25 passing regression tests, including the original 14 Telegram tests plus 11 local-memory/progress/coaching tests.
+- Python compilation for application, persona and tests.
+- Frontend static checks: 151 unique HTML IDs, valid inline JavaScript syntax, matching Content Security Policy SHA-256 hash, CSS parsing and valid add-on YAML.
+- Isolated FastAPI smoke test: `/`, `/api/health`, `/api/summary`, `/api/system/diagnostics`, `/api/mikasa/memory` and `/api/mikasa/context-preview` returned HTTP 200; memory create/list/confirmed-clear passed.
+
+Live Telegram delivery and rendering on your Home Assistant host still require installation and a real bot session. No application can be guaranteed completely bug-free; this release is validated by the listed tests and isolated checks.
+
+---
+
+## Release 1.5.37 — Mikasa Telegram UX and reliability
+
+- **Rich Telegram messages:** headings, status labels, bold/italic text, inline code and safe HTTP links now render with Telegram HTML. User-entered names and notes are escaped before formatting.
+- **Long-reply protection:** long agendas and reports are split into Telegram-sized messages at sensible line/word boundaries. Navigation buttons are attached only to the final part. If Telegram rejects formatting, the same part is retried as plain text.
+- **Interactive quick menu:** `/start`, `/menu` and `/help` show inline shortcuts for Today, Tomorrow, Tasks, Routines, Meals, Shopping, Fitness, Bills, Weight, Treadmill and XROB status. Callback actions are allowlisted, acknowledged, restricted to the configured chat and stored in the existing durable inbox before delivery.
+- **More useful unknown-message handling:** when a request is not a supported command, Mikasa now offers relevant local examples for tasks, routines, meals, shopping, bills, documents, fitness, the Planner or status. This remains deterministic and local; no cloud AI or language-model dependency was added.
+- **Less repetitive dialogue:** duplicate dictionary entries are removed, duplicate reply strings are filtered, and the SQLite selector continues to avoid the last three variants for each reply intent. A malformed saved last-variant value no longer breaks reply selection.
+- **Telegram command menu:** the BotFather command list now includes Menu, Routines, Bills, Documents, Status and Fitness.
+- **No database schema change:** existing records, guided flows and message history are preserved. No database reset or migration is required.
+
+### File-change report
+
+| Change | Relative path | Description |
+|---|---|---|
+| Modified | `config.yaml` | Bump add-on release to 1.5.37; keep the existing 8090 port and Home Assistant Web UI URL. |
+| Modified | `rootfs/main.py` | Add secure Telegram HTML formatting, message splitting and plain-text fallback; add callback menu handling and command shortcuts; improve unknown-request suggestions and Telegram error reporting; harden response-history parsing. |
+| Modified | `rootfs/mikasa_persona.py` | Bump persona to 11.4.0, remove overwritten duplicate dialogue keys and deduplicate exact reply variants. |
+| Modified | `rootfs/www/index.html` | Update the frontend release label to 1.5.37. |
+| Modified | `README.md` | Document the new Telegram behavior, release files, verification and upgrade steps. |
+| Added | `tests/test_telegram_ux.py` | Regression tests for safe rich text, splitting, fallback, inline actions, replay behavior, suggestions and reply variation. |
 | Deleted | None | No existing project files were removed. |
 
-XROB Assistant is a local Home Assistant add-on for planning, routines, fitness, bills, meals and Mikasa, its deterministic personal assistant. The app stores its database and user-managed content in `/config`; updates do not reset those records.
+XROB Assistant remains a local Home Assistant add-on. App data stays in `/config`; Telegram delivery uses Telegram's API, while everyday command routing and assistant suggestions remain deterministic and local.
 
 ## Release 1.5.30 — Mikasa assistant and web-search upgrade
 
@@ -54,21 +97,21 @@ This release corrected Daily Rating reliability and Mikasa consistency behaviour
 
 The settings page supports custom category names, category importance, per-item names, enable/disable toggles and item intensity. The check-in reminder time is configurable. The Planner item remains scheduled even if Telegram notifications are disabled.
 
-## Release 1.5.35 verification
+## Release 1.5.37 verification
 
-- `python -m unittest discover -s tests -v` — eight regression tests covering the weekly cap, manual extras (including preserving an already scheduled automatic plate), old overbooked schedules, schema migration, persistent Mikasa variation, confirmation aliases and tomorrow labels.
-- Python compile check for the application, persona, regression tests and Home Assistant companion integration.
-- Static frontend checks: inline JavaScript syntax, Content Security Policy hash, unique HTML element IDs and valid add-on YAML.
-- Isolated FastAPI smoke test: `/`, `/api/health`, `/api/system/diagnostics` and `/api/summary` returned successfully; SQLite `quick_check` reported `ok`.
+- `python -m unittest discover -s tests -v` — 14 regression tests covering Telegram HTML safety, Markdown rendering, safe links, chunk limits, plain-text fallback, inline callback allowlisting and replay behavior, deterministic feature suggestions, persona duplicate removal and persistent reply variation.
+- Python compile check for the application, persona, tests and Home Assistant companion integration.
+- Static frontend checks: inline JavaScript syntax, matching Content Security Policy hash, unique HTML element IDs and valid add-on YAML.
+- Isolated FastAPI smoke test: `/`, `/api/health`, `/api/system/diagnostics` and `/api/summary`; SQLite `quick_check` expected to report `ok`.
 
 ## Installation
 
 1. Back up `/config/xrob_assistant.db` and the Home Assistant add-on configuration.
 2. Replace the GitHub project with the contents of this release.
-3. Refresh the local add-on repository, install **1.5.35**, and restart XROB Assistant.
-4. If `/config/mikasa_persona.py` is a custom override, use **Settings → Mikasa personality → Check for updates** to install persona **11.3.0**. Existing custom files can remain until explicitly updated.
+3. Refresh the local add-on repository, install **1.5.37**, and restart XROB Assistant.
+4. The bundled Mikasa persona is **11.4.0**. If `/config/mikasa_persona.py` is a custom override with a higher version number, the loader will continue to prefer that newer override; otherwise the bundled 11.4.0 persona is used.
 
-No database reset is required. The startup migration only removes obsolete Mikasa mood-state keys from `telegram_state`; all app records and Daily Rating history are retained.
+No database reset or migration is required. Existing app records, Telegram settings, reply history and guided entries remain in place.
 
 ## Historical testing notes (release 1.5.30)
 
