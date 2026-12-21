@@ -1,6 +1,6 @@
 name: XROB Assistant
 description: Personal life manager with built-in Mikasa, finance tracking, routines, fitness, meals and Home Assistant actions
-version: 2.2.0
+version: 2.4.0
 slug: xrob_assistant
 init: false
 homeassistant_api: true
@@ -19,7 +19,7 @@ options:
   telegram_allowed_chat_id: ""
   timezone: Africa/Casablanca
 schema:
-  telegram_bot_token: str   
+  telegram_bot_token: str
   telegram_allowed_chat_id: str
   timezone: str
 
