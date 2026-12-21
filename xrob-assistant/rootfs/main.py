@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '1.5.37'
+APP_VERSION = '1.5.38'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -224,6 +224,27 @@ CREATE TABLE IF NOT EXISTS meal_schedule_skips (plan_date TEXT PRIMARY KEY, crea
 CREATE INDEX IF NOT EXISTS idx_meal_schedule_skips_date ON meal_schedule_skips(plan_date);
 CREATE TRIGGER IF NOT EXISTS weights_no_duplicate_date_insert BEFORE INSERT ON weights WHEN EXISTS (SELECT 1 FROM weights WHERE date=NEW.date) BEGIN SELECT RAISE(ABORT, 'weight date already exists'); END;
 CREATE TRIGGER IF NOT EXISTS weights_no_duplicate_date_update BEFORE UPDATE OF date ON weights WHEN EXISTS (SELECT 1 FROM weights WHERE date=NEW.date AND id!=NEW.id) BEGIN SELECT RAISE(ABORT, 'weight date already exists'); END;
+CREATE TABLE IF NOT EXISTS mikasa_memory (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ category TEXT NOT NULL DEFAULT 'context',
+ content TEXT NOT NULL,
+ normalized_content TEXT NOT NULL UNIQUE,
+ source TEXT NOT NULL DEFAULT 'user',
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_mikasa_memory_category ON mikasa_memory(category,updated_at DESC,id DESC);
+CREATE TABLE IF NOT EXISTS mikasa_progress_events (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ event_key TEXT NOT NULL UNIQUE,
+ event_type TEXT NOT NULL,
+ title TEXT NOT NULL,
+ details_json TEXT NOT NULL DEFAULT '{}',
+ event_date TEXT NOT NULL,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ acknowledged_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_mikasa_progress_pending ON mikasa_progress_events(acknowledged_at,event_date DESC,id DESC);
 '''
 
 @contextmanager
@@ -702,7 +723,7 @@ async def add_security_and_cache_headers(request, call_next):
     response.headers.setdefault('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
     response.headers.setdefault(
         'Content-Security-Policy',
-        "default-src 'self'; script-src 'self' 'sha256-avcppeaLYEBRBYHOAu0ghaJgKeF7tDBzOlBdK5CxsCo='; "
+        "default-src 'self'; script-src 'self' 'sha256-/tW5HGmRwzlmbak3OQtE0ECOEI7fTeIa/xgEf4iQC3Y='; "
         "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
         "object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
     )
@@ -1714,7 +1735,7 @@ def export_mikasa_coverage_report():
     ])
     return PlainTextResponse(
         '\n'.join(lines).rstrip() + '\n',
-        headers={'Content-Disposition': 'attachment; filename="mikasa-message-coverage-v1.5.37.txt"'},
+        headers={'Content-Disposition': 'attachment; filename="mikasa-message-coverage-v1.5.38.txt"'},
     )
 
 
@@ -2153,18 +2174,239 @@ def _record_mikasa_conversation(source: str, user_text: str, reply_text: str, in
     try:
         with connect() as c:
             c.execute('INSERT INTO mikasa_conversation_log(source,user_text,reply_text,intent) VALUES(?,?,?,?)',
-                      (str(source or 'telegram')[:20], str(user_text or '')[:1200], mikasa_persona.to_english_text(str(reply_text or ''))[:4000], str(intent or '')[:80]))
-            c.execute('DELETE FROM mikasa_conversation_log WHERE id NOT IN (SELECT id FROM mikasa_conversation_log ORDER BY id DESC LIMIT 1000)')
-        # Classify the operation using the same normalisation as execution,
-        # while storing the user's exact original words in the journal.
-        normalized_text = mikasa_persona.normalize_english_command(user_text)
-        event_type, operation = _mikasa_activity_operation(normalized_text, intent)
+                      (source, user_text[:1200], reply_text[:8000], intent[:120]))
+        event_type, operation = _mikasa_activity_operation(user_text, intent)
         outcome = _mikasa_activity_outcome(intent, reply_text)
         _record_mikasa_activity(source, event_type, intent, operation, outcome, user_text, reply_text)
     except Exception as exc:
         print(f'Mikasa conversation log warning: {type(exc).__name__}', flush=True)
 
 
+MIKASA_MEMORY_CATEGORIES = {'goal', 'preference', 'routine', 'context', 'motivation'}
+MIKASA_MEMORY_MAX_ITEMS = 200
+MIKASA_MEMORY_MAX_LENGTH = 400
+
+
+def _normalize_mikasa_memory_content(value: Any) -> str:
+    text = unicodedata.normalize('NFKC', str(value or ''))
+    return re.sub(r'\s+', ' ', text.strip().casefold())[:MIKASA_MEMORY_MAX_LENGTH]
+
+
+def _mikasa_memory_items(limit: int = 30) -> list[dict[str, Any]]:
+    safe_limit = max(1, min(int(limit), MIKASA_MEMORY_MAX_ITEMS))
+    return rows('''SELECT id,category,content,source,created_at,updated_at
+                  FROM mikasa_memory ORDER BY COALESCE(updated_at,created_at) DESC,id DESC LIMIT ?''', (safe_limit,))
+
+
+def _mikasa_add_memory(content: Any, category: Any = 'context', source: str = 'user') -> dict[str, Any]:
+    clean = re.sub(r'\s+', ' ', str(content or '').strip())
+    if len(clean) < 2 or len(clean) > MIKASA_MEMORY_MAX_LENGTH:
+        raise ValueError(f'Memory must contain 2–{MIKASA_MEMORY_MAX_LENGTH} characters.')
+    selected_category = str(category or 'context').strip().lower()
+    if selected_category not in MIKASA_MEMORY_CATEGORIES:
+        raise ValueError('Choose goal, preference, routine, context or motivation.')
+    normalized = _normalize_mikasa_memory_content(clean)
+    with connect() as c:
+        existing = c.execute('SELECT id FROM mikasa_memory WHERE normalized_content=?', (normalized,)).fetchone()
+        if not existing:
+            total = int(c.execute('SELECT COUNT(*) FROM mikasa_memory').fetchone()[0])
+            if total >= MIKASA_MEMORY_MAX_ITEMS:
+                raise ValueError('Saved memory is full. Remove an old entry before adding another.')
+        c.execute('''INSERT INTO mikasa_memory(category,content,normalized_content,source,updated_at)
+                     VALUES(?,?,?,?,CURRENT_TIMESTAMP)
+                     ON CONFLICT(normalized_content) DO UPDATE SET
+                       category=excluded.category,content=excluded.content,source=excluded.source,
+                       updated_at=CURRENT_TIMESTAMP''',
+                  (selected_category, clean, normalized, str(source or 'user')[:32]))
+        row = c.execute('''SELECT id,category,content,source,created_at,updated_at
+                           FROM mikasa_memory WHERE normalized_content=?''', (normalized,)).fetchone()
+    return dict(row) if row else {'category': selected_category, 'content': clean}
+
+
+def _delete_mikasa_memory_match(query: str) -> tuple[int, list[dict[str, Any]]]:
+    normalized = _normalize_mikasa_memory_content(query)
+    if len(normalized) < 2:
+        return 0, []
+    items = rows('SELECT id,category,content FROM mikasa_memory ORDER BY id DESC')
+    matches = [item for item in items if normalized in _normalize_mikasa_memory_content(item.get('content'))]
+    if len(matches) == 1:
+        with connect() as c:
+            c.execute('DELETE FROM mikasa_memory WHERE id=?', (int(matches[0]['id']),))
+        return 1, matches
+    return 0, matches
+
+
+def _record_mikasa_progress_event(event_type: str, event_key: str, title: str,
+                                  details: dict[str, Any] | None = None,
+                                  event_day: str | None = None) -> int | None:
+    key = str(event_key or '').strip()[:180]
+    if not key:
+        return None
+    safe_details = details if isinstance(details, dict) else {}
+    try:
+        payload = json.dumps(safe_details, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+    except (TypeError, ValueError):
+        payload = '{}'
+    day_key = str(event_day or date.today().isoformat())[:10]
+    try:
+        date.fromisoformat(day_key)
+    except ValueError:
+        day_key = date.today().isoformat()
+    with connect() as c:
+        c.execute('''INSERT OR IGNORE INTO mikasa_progress_events
+                     (event_key,event_type,title,details_json,event_date) VALUES(?,?,?,?,?)''',
+                  (key, str(event_type or 'activity')[:40], str(title or 'Progress update')[:180], payload, day_key))
+        row = c.execute('SELECT id FROM mikasa_progress_events WHERE event_key=?', (key,)).fetchone()
+        # Keep progress history bounded without deleting pending celebrations.
+        c.execute('''DELETE FROM mikasa_progress_events WHERE acknowledged_at IS NOT NULL
+                     AND id NOT IN (SELECT id FROM mikasa_progress_events
+                                    ORDER BY event_date DESC,id DESC LIMIT 500)''')
+    return int(row['id']) if row else None
+
+
+def _mikasa_progress_event(event_id: int) -> dict[str, Any] | None:
+    row = one('SELECT * FROM mikasa_progress_events WHERE id=?', (int(event_id),))
+    if not row:
+        return None
+    try:
+        details = json.loads(str(row.get('details_json') or '{}'))
+        row['details'] = details if isinstance(details, dict) else {}
+    except (TypeError, ValueError, json.JSONDecodeError):
+        row['details'] = {}
+    return row
+
+
+def _mikasa_pending_progress_events(limit: int = 4) -> list[dict[str, Any]]:
+    safe_limit = max(1, min(int(limit), 10))
+    items = rows('''SELECT * FROM mikasa_progress_events WHERE acknowledged_at IS NULL
+                   ORDER BY event_date DESC,id DESC LIMIT ?''', (safe_limit,))
+    for item in items:
+        try:
+            decoded = json.loads(str(item.get('details_json') or '{}'))
+            item['details'] = decoded if isinstance(decoded, dict) else {}
+        except (TypeError, ValueError, json.JSONDecodeError):
+            item['details'] = {}
+    return items
+
+
+def _mikasa_ack_progress_events(event_ids: list[int] | None = None) -> None:
+    ids = [int(value) for value in (event_ids or []) if str(value).isdigit()]
+    if not ids:
+        return
+    marks = ','.join('?' for _ in ids)
+    with connect() as c:
+        c.execute(f'UPDATE mikasa_progress_events SET acknowledged_at=CURRENT_TIMESTAMP WHERE id IN ({marks})', ids)
+
+
+def _mikasa_progress_event_text(event: dict[str, Any]) -> str:
+    kind = str(event.get('event_type') or '')
+    title = str(event.get('title') or 'your progress').strip()
+    details = event.get('details') if isinstance(event.get('details'), dict) else {}
+    if kind == 'weight':
+        kg = details.get('kg')
+        previous = details.get('previous_kg')
+        try:
+            current_value = float(kg)
+        except (TypeError, ValueError):
+            current_value = None
+        try:
+            previous_value = float(previous) if previous is not None else None
+        except (TypeError, ValueError):
+            previous_value = None
+        if current_value is not None and previous_value is not None:
+            delta = current_value - previous_value
+            if delta < -0.01:
+                return (f'I noticed your new weigh-in: {current_value:.2f} kg, down {abs(delta):.2f} kg from the previous saved entry. '
+                        'That is a recorded trend, not a verdict on your day; normal fluctuations happen. I am proud of your steady tracking, love. 💗')
+            if delta > 0.01:
+                return (f'I saw your weigh-in at {current_value:.2f} kg. One reading can move around, so let us judge the trend over time '
+                        'and keep supporting the habits you can control. I am still cheering for you. 🤍')
+            return f'I saw you logged {current_value:.2f} kg again. Keeping a consistent record helps us understand the real trend. Proud of you for showing up. 💗'
+        if current_value is not None:
+            return f'Your {current_value:.2f} kg weigh-in is saved. A first measurement gives us a starting point; the next entries will show the trend. Well done for tracking it, love. 💗'
+        return 'I noticed you updated your weight record. Thank you for keeping your progress data accurate, love. 💗'
+    if kind == 'treadmill':
+        try:
+            minutes = float(details.get('minutes') or 0)
+            distance = float(details.get('distance_km') or 0)
+        except (TypeError, ValueError):
+            minutes, distance = 0.0, 0.0
+        try:
+            weekly = float(details.get('weekly_minutes') or 0)
+        except (TypeError, ValueError, OverflowError):
+            weekly = 0.0
+        unit = 'minute' if minutes == 1 else 'minutes'
+        return (f'I noticed your treadmill session: {minutes:g} {unit} and {distance:.2f} km. '
+                f'You have logged {weekly:g} treadmill minutes in the last 7 days. I am proud of you for keeping the promise to move, love. 💗')
+    if kind == 'task':
+        try:
+            completed = max(0, int(details.get('completed_today') or 0))
+        except (TypeError, ValueError, OverflowError):
+            completed = 0
+        extra = f' You have completed {completed} task(s) today.' if completed else ''
+        return f'You finished “{title}”. That is one more thing you followed through on.{extra} I am proud of you, love. 🌸'
+    if kind == 'routine':
+        return f'You checked off {title}. Small repeated actions are how consistency grows. I noticed, and I am proud of you. 💗'
+    if kind == 'workout':
+        try:
+            minutes = float(details.get('minutes') or 0)
+        except (TypeError, ValueError):
+            minutes = 0.0
+        extra = f' · {minutes:g} min' if minutes > 0 else ''
+        return f'You logged {title}{extra}. Your training history is building one session at a time, and I am proud you made time for yourself, love. 💗'
+    return f'I noticed this progress: {title}. Every completed step counts, love. 💗'
+
+
+def _mikasa_react_to_progress_event(event_id: int | None) -> str:
+    if not event_id:
+        return ''
+    event = _mikasa_progress_event(event_id)
+    if not event:
+        return ''
+    _mikasa_ack_progress_events([event_id])
+    return _mikasa_progress_event_text(event)
+
+
+def _mikasa_memory_command_reply(raw: str) -> str | None:
+    value = str(raw or '').strip()
+    low = _normalize_telegram_command_text(value)
+    remember = re.match(r'(?i)^(?:remember(?: that)?|save to memory(?: that)?|keep in mind(?: that)?)\s+(.+)$', value)
+    forget = re.match(r'(?i)^(?:forget|remove from memory|delete memory)(?: that)?\s+(.+)$', value)
+    if remember:
+        content = remember.group(1).strip().strip(' .')
+        category = 'goal' if re.search(r'\b(goal|target|aim|want to achieve)\b', content, re.I) else \
+                   'preference' if re.search(r'\b(prefer|i like|i dislike|i hate)\b', content, re.I) else \
+                   'routine' if re.search(r'\b(every day|every week|usually|schedule|routine)\b', content, re.I) else 'context'
+        try:
+            saved = _mikasa_add_memory(content, category, source='conversation')
+            return f'💾 I saved this in my local memory under {saved["category"]}: “{saved["content"]}”. You can review or delete it in Mikasa → Memory & coaching. I will use it when it is relevant. 💗'
+        except ValueError as exc:
+            return str(exc)
+    if forget:
+        query = forget.group(1).strip().strip(' .')
+        deleted, matches = _delete_mikasa_memory_match(query)
+        if deleted:
+            return f'Understood, love. I removed “{matches[0]["content"]}” from my saved memory. 💗'
+        if len(matches) > 1:
+            return 'I found several memories containing that phrase. Please quote more of the exact wording so I remove only the one you mean:\n' + '\n'.join(f'• {item["content"]}' for item in matches[:8])
+        return "I couldn't find a saved memory matching that wording. You can review all saved entries in Mikasa → Memory & coaching."
+    memory_aliases = {
+        '/memory', '/memories', 'my memories', 'show my memories', 'show saved memories', 'list memories',
+        'what do you remember', 'what do you remember about me',
+        'what have you remembered about me', 'what did i ask you to remember',
+    }
+    is_memory_command = bool(re.fullmatch(r'/mem(?:ory|ories)(?:@[a-z0-9_]+)?', low))
+    if low in memory_aliases or is_memory_command or low.startswith(('what do you remember about my ', 'what do you remember regarding ')):
+        items = _mikasa_memory_items(20)
+        if not items:
+            return ('My saved conversational memory is empty right now. Tell me “remember that …” for a preference, goal or useful context, '
+                    'and I will store it locally. Your live XROB records—weight, treadmill, tasks, routines, meals and the other app sections—remain available separately. 💗')
+        lines = ['Here is what I have saved in my local memory:']
+        lines.extend(f'• **{item["category"].title()}** · {item["content"]}' for item in items)
+        if len(items) >= 20:
+            lines.append('• I am showing the 20 most recently updated entries.')
+        return '\n'.join(lines) + '\n\nYou can add one with “remember that …” or remove one with “forget …”. 💗'
+    return None
 
 
 @app.get('/api/mikasa/context-preview')
@@ -2185,7 +2427,45 @@ def mikasa_context_preview():
         'privacy': 'local_database',
         'activity_log_count': int(one('SELECT COUNT(*) AS n FROM mikasa_activity_log')['n']),
         'activity_logging_enabled': get_mikasa_brain_settings()['activity_logging_enabled'],
+        'memory_count': int(one('SELECT COUNT(*) AS n FROM mikasa_memory')['n']),
+        'memories': _mikasa_memory_items(30),
+        'consistency': _mikasa_coaching_snapshot(),
+        'pending_progress': _mikasa_pending_progress_events(5),
     }
+
+
+@app.get('/api/mikasa/memory')
+def list_mikasa_memory():
+    return {'items': _mikasa_memory_items(200), 'count': int(one('SELECT COUNT(*) AS n FROM mikasa_memory')['n']),
+            'categories': sorted(MIKASA_MEMORY_CATEGORIES), 'privacy': 'stored locally in the XROB SQLite database'}
+
+
+@app.post('/api/mikasa/memory')
+def create_mikasa_memory(payload: Payload):
+    try:
+        item = _mikasa_add_memory(payload.data.get('content'), payload.data.get('category', 'context'), source='dashboard')
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {'item': item, 'count': int(one('SELECT COUNT(*) AS n FROM mikasa_memory')['n'])}
+
+
+@app.delete('/api/mikasa/memory/{item_id}')
+def delete_mikasa_memory(item_id: int):
+    with connect() as c:
+        cur = c.execute('DELETE FROM mikasa_memory WHERE id=?', (item_id,))
+    if cur.rowcount == 0:
+        raise HTTPException(404, 'Saved memory not found.')
+    return {'deleted': True, 'id': item_id, 'count': int(one('SELECT COUNT(*) AS n FROM mikasa_memory')['n'])}
+
+
+@app.delete('/api/mikasa/memory')
+def clear_mikasa_memory(payload: Payload):
+    if str(payload.data.get('confirm') or '') != 'DELETE ALL':
+        raise HTTPException(400, 'Send confirm=DELETE ALL to clear saved memory.')
+    with connect() as c:
+        cur = c.execute('DELETE FROM mikasa_memory')
+        deleted = cur.rowcount
+    return {'deleted': deleted, 'count': 0}
 
 @app.post('/api/mikasa/chat')
 async def mikasa_web_chat(payload: Payload):
@@ -3469,6 +3749,8 @@ def create_resource(resource: str, payload: Payload):
         data.setdefault('priority','normal')
         data.setdefault('status','open')
         data.setdefault('category','general')
+        if str(data.get('status') or '').lower() == 'done':
+            data.setdefault('completed_at', date.today().isoformat())
         data['due_date'] = validate_date_field(data.get('due_date'), 'Task due date')
         validate_task_schedule(data)
     if resource == 'events':
@@ -3661,6 +3943,7 @@ def create_resource(resource: str, payload: Payload):
         except (TypeError, ValueError):
             raise HTTPException(400, 'Routine interval must be at least one day.')
     keys=list(data); marks=','.join('?' for _ in keys)
+    previous_weight = None
     with connect() as c:
         if resource == 'weights':
             try:
@@ -3681,6 +3964,8 @@ def create_resource(resource: str, payload: Payload):
             if existing:
                 pretty = weight_day.strftime('%d/%m/%Y')
                 raise HTTPException(409, f'Weight already recorded for {pretty} ({float(existing["kg"]):.2f} kg). No new entry was added.')
+            previous_row = c.execute('SELECT kg FROM weights WHERE date<? ORDER BY date DESC,id DESC LIMIT 1', (weight_day.isoformat(),)).fetchone()
+            previous_weight = float(previous_row['kg']) if previous_row else None
         cur=c.execute(f"INSERT INTO {table} ({','.join(keys)}) VALUES ({marks})", [data[k] for k in keys])
         new_id=cur.lastrowid
         if resource == 'bills':
@@ -3690,6 +3975,23 @@ def create_resource(resource: str, payload: Payload):
     elif resource == 'treadmill':
         auto_complete_treadmill_routines(treadmill_day)
     result = one(f'SELECT * FROM {table} WHERE id=?',(new_id,))
+    if resource == 'weights' and result:
+        _record_mikasa_progress_event('weight', f'weight:{new_id}:created', 'Weight logged',
+                                      {'kg': result.get('kg'), 'previous_kg': previous_weight, 'date': result.get('date')},
+                                      str(result.get('date') or date.today().isoformat()))
+    elif resource == 'treadmill' and result:
+        coaching = _mikasa_coaching_snapshot(7)
+        _record_mikasa_progress_event('treadmill', f'treadmill:{new_id}:created', 'Treadmill session logged',
+                                      {'minutes': result.get('duration_min'), 'distance_km': result.get('distance_km'),
+                                       'calories_kcal': result.get('calories_kcal'), 'weekly_minutes': coaching.get('treadmill_minutes')},
+                                      str(result.get('date') or date.today().isoformat()))
+    elif resource == 'workouts' and result:
+        _record_mikasa_progress_event('workout', f'workout:{new_id}:created', str(result.get('name') or 'Gym workout'),
+                                      {'minutes': result.get('duration_min'), 'date': result.get('date')},
+                                      str(result.get('date') or date.today().isoformat()))
+    elif resource == 'tasks' and result and str(result.get('status') or '').lower() == 'done':
+        _record_mikasa_progress_event('task', f'task:{new_id}:done', str(result.get('title') or 'Task completed'),
+                                      {'completed_today': int(one("SELECT COUNT(*) AS n FROM tasks WHERE lower(status)='done' AND substr(COALESCE(completed_at,''),1,10)=?", (date.today().isoformat(),))['n'] or 0)})
     if resource == 'recipes' and result:
         if result.get('meal_source') == 'home' and int(result.get('plates_ready') or 0) == 0:
             with connect() as c: _ensure_cook_reminder(c, int(new_id), date.today()+timedelta(days=1))
@@ -4016,6 +4318,9 @@ def update_resource(resource: str, item_id: int, payload: Payload):
         elif resource == 'treadmill':
             auto_complete_treadmill_routines(new_activity_day)
     result = one(f'SELECT * FROM {table} WHERE id=?',(item_id,))
+    if resource == 'tasks' and result and existing_task and str(existing_task.get('status') or '').lower() != 'done' and str(result.get('status') or '').lower() == 'done':
+        completed_today = int(one("SELECT COUNT(*) AS n FROM tasks WHERE lower(status)='done' AND substr(COALESCE(completed_at,''),1,10)=?", (date.today().isoformat(),))['n'] or 0)
+        _record_mikasa_progress_event('task', f'task:{item_id}:done', str(result.get('title') or 'Task completed'), {'completed_today': completed_today})
     if resource == 'recipes' and result:
         if any(field in data for field in ('meal_source','plates_ready','remind_when_empty')):
             with connect() as c:
@@ -4138,7 +4443,10 @@ def complete_routine(routine_id:int):
         latest_date = date.fromisoformat(latest)
         next_due = routine_next_due_after_completion(dict(r), latest_date, r.get('next_due'))
         c.execute('UPDATE routines SET last_done=?,next_due=? WHERE id=?',(latest,next_due,routine_id))
-    return one('SELECT * FROM routines WHERE id=?',(routine_id,))
+    updated = one('SELECT * FROM routines WHERE id=?',(routine_id,))
+    _record_mikasa_progress_event('routine', f'routine:{routine_id}:{today.isoformat()}', str(r['name']),
+                                  {'date': today.isoformat()}, today.isoformat())
+    return updated
 
 @app.post('/api/routines/{routine_id}/tomorrow')
 def move_routine_to_tomorrow(routine_id: int):
@@ -5250,6 +5558,7 @@ _TELEGRAM_CALLBACK_COMMANDS = {
     'xrob:weight': '/weight',
     'xrob:treadmill': '/treadmill',
     'xrob:status': '/status',
+    'xrob:memory': '/memory',
 }
 
 
@@ -5261,7 +5570,7 @@ def _telegram_inline_menu_keyboard() -> dict:
         ('🍽 Meals', 'xrob:meals'), ('🛒 Shopping', 'xrob:shopping'),
         ('📈 Fitness week', 'xrob:fitness'), ('💳 Bills', 'xrob:bills'),
         ('⚖️ Add weight', 'xrob:weight'), ('🏃 Add treadmill', 'xrob:treadmill'),
-        ('📊 XROB status', 'xrob:status'),
+        ('📊 XROB status', 'xrob:status'), ('🧠 Saved memory', 'xrob:memory'),
     )
     buttons = [[{'text': label, 'callback_data': data} for label, data in labels[index:index + 2]]
                for index in range(0, len(labels), 2)]
@@ -5360,6 +5669,7 @@ def _telegram_bot_commands() -> list[dict[str, str]]:
         {'command': 'bills', 'description': 'Show unpaid bills'},
         {'command': 'documents', 'description': 'Show document expiry dates'},
         {'command': 'status', 'description': 'Show XROB status'},
+        {'command': 'memory', 'description': 'Review saved Mikasa memories'},
         {'command': 'fitness', 'description': 'Show current fitness summary'},
         {'command': 'fitnessweek', 'description': 'Show the last 7 days of fitness'},
         {'command': 'weight', 'description': 'Log your weight'},
@@ -5991,7 +6301,14 @@ def _telegram_manage_request(raw: str) -> str | None:
                 }))
             label_field = _telegram_resource_name_field({'event': 'events', 'appointment': 'events', 'doc': 'documents', 'workout plan': 'workout_plan'}.get(kind, kind + 's'))
             name = str((result or {}).get(label_field) or body.split('|', 1)[0])
-            return f'✅ Added {kind} · {name}. It is saved in XROB, love.'
+            confirmation = f'✅ Added {kind} · {name}. It is saved in XROB, love.'
+            if kind == 'workout' and result and result.get('id'):
+                progress = one('SELECT id FROM mikasa_progress_events WHERE event_key=?', (f'workout:{int(result["id"])}:created',))
+                if progress:
+                    reaction = _mikasa_react_to_progress_event(int(progress['id']))
+                    if reaction:
+                        confirmation += '\n\n' + reaction
+            return confirmation
         except Exception as exc:
             return f"I couldn't add that {kind}: {_telegram_format_management_error(exc)}"
 
@@ -6505,14 +6822,20 @@ def _telegram_shopping_text() -> str:
 def _telegram_save_weight(kg: float, day: date) -> str:
     if not 20 <= kg <= 350:
         raise ValueError('Weight must be between 20 and 350 kg.')
+    previous = one('SELECT kg FROM weights WHERE date<? ORDER BY date DESC,id DESC LIMIT 1', (day.isoformat(),))
+    previous_weight = float(previous['kg']) if previous else None
     with connect() as c:
         c.execute('BEGIN IMMEDIATE')
         existing = c.execute('SELECT kg FROM weights WHERE date=? ORDER BY id DESC LIMIT 1', (day.isoformat(),)).fetchone()
         if existing:
             return f"Already saved for {day.strftime('%d/%m/%y')}: {float(existing['kg']):.2f} kg. No duplicate was added."
-        c.execute('INSERT INTO weights(date,kg) VALUES(?,?)', (day.isoformat(), kg))
+        cur = c.execute('INSERT INTO weights(date,kg) VALUES(?,?)', (day.isoformat(), kg))
+        weight_id = int(cur.lastrowid)
     auto_complete_weight_routines(day)
-    return f'✅ Weight saved · {kg:.2f} kg · {day.strftime("%d/%m/%y")}.'
+    event_id = _record_mikasa_progress_event('weight', f'weight:{weight_id}:created', 'Weight logged',
+                                             {'kg': kg, 'previous_kg': previous_weight, 'date': day.isoformat()}, day.isoformat())
+    reaction = _mikasa_react_to_progress_event(event_id)
+    return f'✅ Weight saved · {kg:.2f} kg · {day.strftime("%d/%m/%y")}.\n\n{reaction}'
 
 
 def _telegram_save_treadmill(duration: float, day: date) -> str:
@@ -6526,7 +6849,13 @@ def _telegram_save_treadmill(duration: float, day: date) -> str:
         c.execute('INSERT INTO treadmill(date,duration_min,distance_km,speed_kmh,incline,calories_kcal) VALUES(?,?,?,?,?,?)', (day.isoformat(), duration, distance, 5.0, 0.0, calories))
     auto_complete_treadmill_routines(day)
     estimate_note = '' if latest else '\nCalories estimated using default 70 kg (no weight record).'
-    return f'✅ Treadmill saved · {duration:g} min\n{day.strftime("%d/%m/%y")} · 5 km/h · 0% incline\n{distance:.2f} km · ~{calories} kcal{estimate_note}'
+    treadmill_id = int(one('SELECT id FROM treadmill WHERE date=? ORDER BY id DESC LIMIT 1', (day.isoformat(),))['id'])
+    coaching = _mikasa_coaching_snapshot(7)
+    event_id = _record_mikasa_progress_event('treadmill', f'treadmill:{treadmill_id}:created', 'Treadmill session logged',
+                                             {'minutes': duration, 'distance_km': distance, 'calories_kcal': calories,
+                                              'weekly_minutes': coaching.get('treadmill_minutes')}, day.isoformat())
+    reaction = _mikasa_react_to_progress_event(event_id)
+    return f'✅ Treadmill saved · {duration:g} min\n{day.strftime("%d/%m/%y")} · 5 km/h · 0% incline\n{distance:.2f} km · ~{calories} kcal{estimate_note}\n\n{reaction}'
 
 
 def _telegram_parse_weight(text: str) -> tuple[float, date]:
@@ -7246,7 +7575,9 @@ async def _telegram_command_core(text: str) -> str:
             return f"I couldn't find an open task called '{query}'. Send Tasks to see open tasks."
         with connect() as c:
             c.execute("UPDATE tasks SET status='done',completed_at=? WHERE id=?", (today_iso, matched['id']))
-        return mikasa_persona.task_completed(matched['title'])
+        completed_today = int(one("SELECT COUNT(*) AS n FROM tasks WHERE lower(status)='done' AND substr(COALESCE(completed_at,''),1,10)=?", (today_iso,))['n'] or 0)
+        event_id = _record_mikasa_progress_event('task', f'task:{int(matched["id"])}:done', str(matched['title']), {'completed_today': completed_today}, today_iso)
+        return mikasa_persona.task_completed(matched['title']) + "\n\n" + _mikasa_react_to_progress_event(event_id)
 
     # Add a scheduled task. Times always use 24-hour HH:MM.
     task_request = (bool(re.match(r'(?i)^/task(?:@[a-z0-9_]+)?\s+', raw)) or low.startswith('/task ') or low.startswith('task ') or low.startswith('add task ') or
@@ -7280,7 +7611,8 @@ async def _telegram_command_core(text: str) -> str:
             return f"I couldn't match '{done_name}' to a saved routine. Send Routines to see your list. Nothing was changed. 🤍"
         updated = complete_routine(matched['id'])
         next_due = _telegram_date_label(updated.get('next_due'))
-        return mikasa_persona.routine_completed(updated['name'], next_due)
+        event_id = one('SELECT id FROM mikasa_progress_events WHERE event_key=?', (f'routine:{int(matched["id"])}:{date.today().isoformat()}',))
+        return mikasa_persona.routine_completed(updated['name'], next_due) + "\n\n" + _mikasa_react_to_progress_event(int(event_id['id']) if event_id else None)
 
     if low in ('/event', '/add_event'):
         return 'To add an event, use: /event Dentist|20/11/26 10:00'
@@ -7486,6 +7818,9 @@ def _telegram_capabilities_message() -> str:
         "• add document Passport|31/12/27.\n\n"
         "🏃 FITNESS AND PROGRESS\n• weight 88.2 · treadmill 30 · log workout Upper body.\n"
         "• /fitnessweek · /status · review my day · compare my last 7 days with the previous 7 days.\n\n"
+        "🧠 LOCAL MEMORY\n• /memory or 'what do you remember about me' — review saved notes.\n"
+        "• 'remember that I prefer gentle reminders' — save a goal, preference or useful context.\n"
+        "• 'forget gentle reminders' — remove a matching note.\n\n"
         "🌐 WEB RESEARCH\n• search web latest solar battery technology — I return public search-result links and snippets.\n"
         "Only the search terms are sent to DuckDuckGo when you explicitly ask for a web search; your XROB records are not sent. "
         "Search snippets are leads, not verified page contents.\n\n"
@@ -7510,6 +7845,108 @@ def _telegram_feature_tour_message() -> str:
         f"Today: {open_items} open items and {done} completed items.\n{weight_line}\n\n"
         "Ask me for your progress summary whenever you need it."
     )
+
+
+def _mikasa_coaching_snapshot(days: int = 7) -> dict[str, Any]:
+    # Summarise only saved XROB activity; never infer missing sessions.
+    span = max(1, min(int(days), 90))
+    today = date.today()
+    start_day = today - timedelta(days=span - 1)
+    start_iso, end_iso = start_day.isoformat(), today.isoformat()
+    tasks = one("SELECT COUNT(*) AS n FROM tasks WHERE lower(status)='done' AND substr(COALESCE(completed_at,''),1,10) BETWEEN ? AND ?", (start_iso, end_iso)) or {}
+    routines = one('SELECT COUNT(*) AS n FROM routine_logs WHERE substr(completed_at,1,10) BETWEEN ? AND ?', (start_iso, end_iso)) or {}
+    treadmill = one('''SELECT COUNT(*) AS sessions,COALESCE(SUM(duration_min),0) AS minutes,
+                              COALESCE(SUM(distance_km),0) AS distance_km
+                       FROM treadmill WHERE date BETWEEN ? AND ?''', (start_iso, end_iso)) or {}
+    gym = one('''SELECT COUNT(*) AS sessions,COALESCE(SUM(duration_min),0) AS minutes
+                 FROM workouts WHERE date BETWEEN ? AND ?''', (start_iso, end_iso)) or {}
+    active = rows('''SELECT activity_date FROM (
+                       SELECT date AS activity_date FROM treadmill WHERE date BETWEEN ? AND ?
+                       UNION SELECT date AS activity_date FROM workouts WHERE date BETWEEN ? AND ?
+                     ) ORDER BY activity_date DESC''', (start_iso, end_iso, start_iso, end_iso))
+    active_days = {str(row['activity_date']) for row in active}
+    streak = 0
+    cursor = today
+    # A current streak may continue from yesterday when no session has yet been logged today.
+    if cursor.isoformat() not in active_days:
+        cursor -= timedelta(days=1)
+    while cursor.isoformat() in active_days and streak < 90:
+        streak += 1
+        cursor -= timedelta(days=1)
+    latest_weight = build_weight_progress()
+    return {
+        'period_days': span,
+        'start_date': start_iso,
+        'end_date': end_iso,
+        'tasks_completed': int(tasks.get('n') or 0),
+        'routines_completed': int(routines.get('n') or 0),
+        'treadmill_sessions': int(treadmill.get('sessions') or 0),
+        'treadmill_minutes': round(float(treadmill.get('minutes') or 0), 1),
+        'treadmill_distance_km': round(float(treadmill.get('distance_km') or 0), 2),
+        'gym_sessions': int(gym.get('sessions') or 0),
+        'gym_minutes': round(float(gym.get('minutes') or 0), 1),
+        'training_days': len(active_days),
+        'training_streak_days': streak,
+        'open_tasks': int(one("SELECT COUNT(*) AS n FROM tasks WHERE lower(status)!='done'")['n'] or 0),
+        'weight_progress': latest_weight,
+    }
+
+
+def _mikasa_contextual_coaching_tail(raw: str) -> str:
+    # Add one evidence-based coaching note to greetings and motivation check-ins.
+    low = _normalize_telegram_command_text(raw)
+    greeting_phrases = {
+        'hi', 'hello', 'hey', 'hello mikasa', 'hi mikasa', 'hey mikasa',
+        'good morning', 'morning', 'gm', 'good afternoon', 'good evening',
+        'how are you', 'how are you mikasa', 'how are things',
+    }
+    support_phrases = {
+        'motivate me', 'i need motivation', 'give me motivation', 'need motivation',
+        'are you proud of me', 'tell me you are proud of me', 'notice my effort',
+        'how am i doing', 'how am i doing today', 'what should i focus on',
+    }
+    if low not in greeting_phrases and not any(phrase in low for phrase in support_phrases):
+        return ''
+    pending = _mikasa_pending_progress_events(4)
+    if pending:
+        shown = list(reversed(pending))[-2:]
+        notes = [_mikasa_progress_event_text(item) for item in shown]
+        _mikasa_ack_progress_events([int(item['id']) for item in shown])
+        return '\n'.join(notes)
+    try:
+        snapshot = _mikasa_coaching_snapshot(7)
+        memories = _mikasa_memory_items(12)
+        goal = next((item for item in memories if item.get('category') == 'goal'), None)
+        if goal:
+            note = f'I still have this goal saved: “{goal["content"]}”. We can keep the next step small and realistic.'
+        elif snapshot['training_days']:
+            note = (f'Your last 7 days show {snapshot["training_days"]} training day(s), '
+                    f'{snapshot["treadmill_minutes"]:g} treadmill minute(s), and {snapshot["gym_sessions"]} gym session(s). '
+                    'That consistency matters more than one perfect day.')
+        elif snapshot['tasks_completed']:
+            note = f'You have completed {snapshot["tasks_completed"]} task(s) over the last 7 days. That follow-through counts, love.'
+        else:
+            progress = snapshot.get('weight_progress') or {}
+            if progress.get('latest') and progress.get('previous'):
+                delta = float(progress.get('change_kg') or 0)
+                direction = 'down' if delta < 0 else 'up' if delta > 0 else 'steady'
+                note = (f'Your latest recorded weight is {float(progress["latest"]["kg"]):.2f} kg, '
+                        f'{direction} {abs(delta):.2f} kg from the previous saved entry. We will focus on the longer trend, not daily noise.')
+            else:
+                baseline = (
+                    'I am here, love. We can choose one small thing and make today feel manageable.',
+                    'No pressure to do everything at once. Tell me the one thing you want to move forward today.',
+                    'I have your XROB workspace ready. Let us pick a realistic next step and build from there.',
+                    'I am cheering for steady effort, not perfection. What would make today a little better?',
+                )
+                note = baseline[_select_mikasa_response_variant('coaching:greeting-baseline', len(baseline))]
+        preference = next((item for item in memories if item.get('category') in {'preference', 'motivation'}), None)
+        if preference:
+            note += f' I also remember your preference: “{preference["content"]}”.'
+        return note + ' 💗'
+    except Exception as exc:
+        print(f'Mikasa coaching context warning: {type(exc).__name__}', flush=True)
+        return ''
 
 
 def _mikasa_period_metrics(start_day: date, end_day: date) -> dict[str, Any]:
@@ -7627,6 +8064,9 @@ def _mikasa_app_status_context() -> dict[str, Any]:
         'latest_weight': data.get('latest_weight'),
         'weight_progress': data.get('weight_progress'),
         'recent_treadmill': data.get('recent_treadmill'),
+        'weekly_coaching': _mikasa_coaching_snapshot(),
+        'saved_memories': _mikasa_memory_items(12),
+        'pending_progress': _mikasa_pending_progress_events(5),
         'today_meal': data.get('today_meal'),
         'next_meal': data.get('next_meal'),
         'home_plates_ready': int(home.get('plates') or 0),
@@ -7804,6 +8244,10 @@ def _mikasa_context_for_message(raw: str) -> dict[str, Any]:
             'upcoming_bill': app_snapshot.get('upcoming_bill'),
             'unpaid_bills': int(app_snapshot.get('unpaid_bills') or 0),
             'shopping_open': int(one('SELECT COUNT(*) AS n FROM shopping_items WHERE checked=0')['n'] or 0),
+            'weight_progress': build_weight_progress(),
+            'weekly_coaching': _mikasa_coaching_snapshot(),
+            'saved_memories': _mikasa_memory_items(8),
+            'pending_progress': _mikasa_pending_progress_events(3),
         }
     except Exception as exc:
         print(f'Mikasa conversation context warning: {exc}', flush=True)
@@ -7916,7 +8360,10 @@ def _mikasa_weight_progress_reply(raw: str) -> str | None:
         else: overall = " Since your first saved weigh-in, it has remained unchanged."
     opening = mikasa_persona.weight_summary_opening() if hasattr(mikasa_persona, 'weight_summary_opening') else "Here is your weight summary:"
     closing = mikasa_persona.weight_summary_closing() if hasattr(mikasa_persona, 'weight_summary_closing') else "This summary uses only weigh-ins saved in XROB; it is not an estimate. 💗"
-    return f"{opening}\n\n• Latest: {current}\n• {comparison}{overall}\n\n{closing}"
+    encouragement = ('\n\nI am proud of your consistency in recording it. Remember that normal daily fluctuations happen; the trend over several measurements is more useful than one number. 💗'
+                     if progress['direction'] == 'decreased' else
+                     '\n\nOne weigh-in does not define your progress. We will watch the longer trend and keep focusing on sustainable habits. I am cheering for you. 🤍')
+    return f"{opening}\n\n• Latest: {current}\n• {comparison}{overall}{encouragement}\n\n{closing}"
 
 
 
@@ -8020,6 +8467,12 @@ async def _telegram_command_impl(text: str, source: str = 'telegram') -> str:
                                 'Non-English message', reply)
         return reply
 
+    memory_reply = _mikasa_memory_command_reply(raw)
+    if memory_reply is not None:
+        localized = await _mikasa_localize_for_delivery(memory_reply)
+        _record_mikasa_conversation(source, raw, localized, 'local_memory')
+        return localized
+
     # User-defined exact phrase/reply pairs take priority and remain editable in
     # the Mikasa knowledge database. They are intentionally not paraphrased.
     custom = _mikasa_custom_knowledge_reply(raw)
@@ -8047,6 +8500,9 @@ async def _telegram_command_impl(text: str, source: str = 'telegram') -> str:
         intent = 'record_management'
     elif social is not None:
         reply = social
+        coaching_tail = _mikasa_contextual_coaching_tail(raw)
+        if coaching_tail:
+            reply = reply.rstrip() + "\n\n" + coaching_tail
         intent = 'conversation'
     else:
         reply = await _telegram_command_core(command_text)
