@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '2.1.0'
+APP_VERSION = '2.2.0'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -287,16 +287,6 @@ CREATE TABLE IF NOT EXISTS finance_transactions (
 CREATE INDEX IF NOT EXISTS idx_finance_transactions_date ON finance_transactions(transaction_date DESC,id DESC);
 CREATE INDEX IF NOT EXISTS idx_finance_transactions_account ON finance_transactions(account_id,transaction_date DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_finance_transactions_bill ON finance_transactions(related_bill_id) WHERE related_bill_id IS NOT NULL;
-CREATE TABLE IF NOT EXISTS finance_budgets (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- category TEXT NOT NULL,
- month_key TEXT NOT NULL,
- limit_mad REAL NOT NULL CHECK(limit_mad > 0),
- notes TEXT NOT NULL DEFAULT '',
- created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
- UNIQUE(category,month_key)
-);
-CREATE INDEX IF NOT EXISTS idx_finance_budgets_month ON finance_budgets(month_key,category);
 '''
 
 @contextmanager
@@ -692,6 +682,10 @@ def init_db():
         elif not c.execute('SELECT 1 FROM finance_accounts WHERE archived=0 LIMIT 1').fetchone():
             # Recover at least one selectable account after an interrupted or older archive operation.
             c.execute('UPDATE finance_accounts SET archived=0 WHERE id=(SELECT MIN(id) FROM finance_accounts)')
+        # Retire monthly budgets at the user's request. The old budget table
+        # contained only optional limits; transaction and account history is untouched.
+        c.execute('DROP INDEX IF EXISTS idx_finance_budgets_month')
+        c.execute('DROP TABLE IF EXISTS finance_budgets')
         # The user's saved information remains intact; the unused Goals label is retired.
         c.execute("UPDATE mikasa_memory SET category='context' WHERE lower(category)='goal'")
         routine_log_columns = {r['name'] for r in c.execute('PRAGMA table_info(routine_logs)').fetchall()}
@@ -956,6 +950,7 @@ TELEGRAM_PREFERENCE_DEFAULTS = {
     'mikasa_photo_rotation_enabled': '0',
     'mikasa_photo_rotation_interval': 'weekly',
     'finance_weekly_report_enabled': '1',
+    'finance_weekly_report_weekday': '4',
     'finance_weekly_report_time': '18:00',
 }
 
@@ -5381,52 +5376,6 @@ def delete_finance_transaction(transaction_id: int):
     return {'deleted': True, 'id': transaction_id}
 
 
-@app.get('/api/finance/budgets')
-def finance_budgets(month: str | None = None):
-    month_key = _finance_month(month) if month else date.today().strftime('%Y-%m')
-    with connect() as c:
-        result = []
-        for row in c.execute('SELECT * FROM finance_budgets WHERE month_key=? ORDER BY category', (month_key,)).fetchall():
-            item = dict(row)
-            item['spent_mad'] = float(c.execute('''SELECT COALESCE(SUM(amount_mad),0) FROM finance_transactions
-                                                   WHERE transaction_type='expense' AND category=? AND substr(transaction_date,1,7)=?''',
-                                                (item['category'], month_key)).fetchone()[0] or 0)
-            item['remaining_mad'] = round(float(item['limit_mad']) - item['spent_mad'], 2)
-            item['used_percent'] = round(item['spent_mad'] / float(item['limit_mad']) * 100, 1) if item['limit_mad'] else 0
-            result.append(item)
-    return result
-
-
-@app.post('/api/finance/budgets')
-def save_finance_budget(payload: Payload):
-    data = payload.data
-    category = str(data.get('category') or '').strip()[:80]
-    month_key = _finance_month(data.get('month_key'))
-    if category not in FINANCE_CATEGORIES['expense']:
-        raise HTTPException(400, 'Choose a valid expense category for this budget.')
-    limit = _finance_amount(data.get('limit_mad'), 'Budget limit')
-    with connect() as c:
-        c.execute('''INSERT INTO finance_budgets(category,month_key,limit_mad,notes) VALUES(?,?,?,?)
-                     ON CONFLICT(category,month_key) DO UPDATE SET limit_mad=excluded.limit_mad,notes=excluded.notes''',
-                  (category, month_key, limit, str(data.get('notes') or '')[:500]))
-        result = dict(c.execute('SELECT * FROM finance_budgets WHERE category=? AND month_key=?', (category, month_key)).fetchone())
-        result['spent_mad'] = float(c.execute('''SELECT COALESCE(SUM(amount_mad),0) FROM finance_transactions
-                                                 WHERE transaction_type='expense' AND category=? AND substr(transaction_date,1,7)=?''',
-                                              (category, month_key)).fetchone()[0] or 0)
-        result['remaining_mad'] = round(limit - result['spent_mad'], 2)
-        result['used_percent'] = round(result['spent_mad'] / limit * 100, 1)
-    return result
-
-
-@app.delete('/api/finance/budgets/{budget_id}')
-def delete_finance_budget(budget_id: int):
-    with connect() as c:
-        cur = c.execute('DELETE FROM finance_budgets WHERE id=?', (budget_id,))
-    if not cur.rowcount:
-        raise HTTPException(404, 'Budget not found.')
-    return {'deleted': True, 'id': budget_id}
-
-
 @app.get('/api/finance/overview')
 def finance_overview(month: str | None = None):
     month_key = _finance_month(month)
@@ -5464,14 +5413,6 @@ def finance_overview(month: str | None = None):
             FROM finance_transactions t JOIN finance_accounts a ON a.id=t.account_id
             LEFT JOIN finance_accounts ta ON ta.id=t.to_account_id
             ORDER BY t.transaction_date DESC,t.id DESC LIMIT 12''').fetchall()]
-        budgets = []
-        for row in c.execute('SELECT * FROM finance_budgets WHERE month_key=? ORDER BY category', (month_key,)).fetchall():
-            item = dict(row)
-            item['spent_mad'] = float(c.execute('''SELECT COALESCE(SUM(amount_mad),0) FROM finance_transactions
-                WHERE transaction_type='expense' AND category=? AND substr(transaction_date,1,7)=?''', (item['category'], month_key)).fetchone()[0] or 0)
-            item['remaining_mad'] = round(float(item['limit_mad']) - item['spent_mad'], 2)
-            item['used_percent'] = round(item['spent_mad'] / float(item['limit_mad']) * 100, 1)
-            budgets.append(item)
         unpaid = c.execute("SELECT COUNT(*) AS n,COALESCE(SUM(amount_mad),0) AS total FROM bills WHERE status!='paid' AND COALESCE(show_in_finance,1)=1").fetchone()
         # Daily cash-flow rows are useful for charts without requiring a charting library.
         daily = [dict(r) for r in c.execute('''SELECT transaction_date AS day,
@@ -5484,12 +5425,12 @@ def finance_overview(month: str | None = None):
     return {'month': month_key, 'currency': 'MAD', 'income_mad': income, 'expense_mad': expense,
             'net_mad': round(income-expense,2), 'account_balance_mad': round(sum(a['balance_mad'] for a in accounts),2),
             'accounts': accounts, 'categories': categories, 'trend': trend, 'daily': daily,
-            'recent_transactions': recent, 'budgets': budgets,
+            'recent_transactions': recent,
             'unpaid_bills_count': int(unpaid['n'] or 0), 'unpaid_bills_mad': round(float(unpaid['total'] or 0),2),
             'transaction_count': int(totals['count'] or 0), 'category_options': FINANCE_CATEGORIES}
 
 
-# Weekly Financials report settings and Friday scheduler.
+# Weekly Financials report settings and configurable weekday scheduler.
 def _validate_clock_time(value: Any, label: str = 'Report time') -> str:
     raw = str(value or '').strip()
     try:
@@ -5497,6 +5438,15 @@ def _validate_clock_time(value: Any, label: str = 'Report time') -> str:
     except ValueError:
         raise HTTPException(400, f'{label} must use 24-hour HH:MM format.')
     return raw
+
+
+def _finance_report_weekday() -> int:
+    raw = _telegram_setting_get('finance_weekly_report_weekday', '4')
+    try:
+        value = int(raw)
+        return value if 0 <= value <= 6 else 4
+    except (TypeError, ValueError):
+        return 4
 
 
 @app.get('/api/finance/report-settings')
@@ -5507,13 +5457,15 @@ def get_finance_report_settings():
         datetime.strptime(report_time, '%H:%M')
     except ValueError:
         report_time = '18:00'
+    weekday_index = _finance_report_weekday()
     today = date.today()
-    days_until_friday = (4 - today.weekday()) % 7
-    next_friday = today + timedelta(days=days_until_friday)
-    if days_until_friday == 0 and datetime.now().strftime('%H:%M') >= report_time:
-        next_friday = today + timedelta(days=7)
-    return {'enabled': enabled, 'frequency': 'weekly', 'weekday': 'Friday', 'time': report_time,
-            'next_report_date': next_friday.isoformat(), 'telegram_configured': bool(TOKEN and ALLOWED_CHAT)}
+    days_until_report = (weekday_index - today.weekday()) % 7
+    next_report = today + timedelta(days=days_until_report)
+    if days_until_report == 0 and datetime.now().strftime('%H:%M') >= report_time:
+        next_report += timedelta(days=7)
+    return {'enabled': enabled, 'frequency': 'weekly', 'weekday': WEEKDAY_NAMES[weekday_index],
+            'weekday_index': weekday_index, 'time': report_time,
+            'next_report_date': next_report.isoformat(), 'telegram_configured': bool(TOKEN and ALLOWED_CHAT)}
 
 
 @app.post('/api/finance/report-settings')
@@ -5525,12 +5477,31 @@ def save_finance_report_settings(payload: Payload):
         _telegram_setting_set('finance_weekly_report_enabled', '1' if data['enabled'] else '0')
     if 'time' in data:
         _telegram_setting_set('finance_weekly_report_time', _validate_clock_time(data['time']))
+    if 'weekday' in data or 'weekday_index' in data:
+        raw = data.get('weekday_index', data.get('weekday'))
+        if isinstance(raw, str) and raw.strip().casefold() in {name.casefold() for name in WEEKDAY_NAMES}:
+            weekday_index = next(i for i, name in enumerate(WEEKDAY_NAMES) if name.casefold() == raw.strip().casefold())
+        elif isinstance(raw, bool) or not isinstance(raw, (int, str)):
+            raise HTTPException(400, 'Choose a valid weekday.')
+        else:
+            try:
+                # Accept integer strings (for HTML selects), but reject decimal values
+                # and other coercions so an accidental payload cannot choose a day.
+                text_value = str(raw).strip()
+                if not text_value or not text_value.lstrip('+-').isdigit():
+                    raise ValueError('not an integer')
+                weekday_index = int(text_value)
+            except (TypeError, ValueError, OverflowError):
+                raise HTTPException(400, 'Choose a valid weekday.')
+        if not 0 <= weekday_index <= 6:
+            raise HTTPException(400, 'Weekday must be between Monday (0) and Sunday (6).')
+        _telegram_setting_set('finance_weekly_report_weekday', str(weekday_index))
     return get_finance_report_settings()
 
 
-def build_finance_weekly_report(report_friday: date) -> str:
-    # Create a grounded seven-day financial digest for Friday Telegram delivery.
-    period_end = report_friday - timedelta(days=1)
+def build_finance_weekly_report(report_day: date) -> str:
+    # Create a grounded seven-day financial digest for the configured report day.
+    period_end = report_day - timedelta(days=1)
     period_start = period_end - timedelta(days=6)
     with connect() as c:
         totals = c.execute('''SELECT
@@ -5550,7 +5521,7 @@ def build_finance_weekly_report(report_friday: date) -> str:
         bills = c.execute('''SELECT name,due_date,amount_mad FROM bills
             WHERE status!='paid' AND COALESCE(show_in_finance,1)=1 AND due_date BETWEEN ? AND ?
             ORDER BY due_date,name LIMIT 8''',
-            (report_friday.isoformat(), (report_friday + timedelta(days=6)).isoformat())).fetchall()
+            (report_day.isoformat(), (report_day + timedelta(days=6)).isoformat())).fetchall()
     income = round(float(totals['income'] or 0), 2)
     expenses = round(float(totals['expenses'] or 0), 2)
     net = round(income-expenses, 2)
@@ -5578,7 +5549,7 @@ def build_finance_weekly_report(report_friday: date) -> str:
 async def _send_finance_weekly_report_if_due(client, now: datetime) -> None:
     if _telegram_setting_get('finance_weekly_report_enabled', '1') != '1':
         return
-    if not TOKEN or not ALLOWED_CHAT or now.weekday() != 4:
+    if not TOKEN or not ALLOWED_CHAT or now.weekday() != _finance_report_weekday():
         return
     report_time = _telegram_setting_get('finance_weekly_report_time', '18:00')
     try:
