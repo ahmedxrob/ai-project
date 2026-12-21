@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '1.5.38'
+APP_VERSION = '1.5.39'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -245,6 +245,56 @@ CREATE TABLE IF NOT EXISTS mikasa_progress_events (
  acknowledged_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_mikasa_progress_pending ON mikasa_progress_events(acknowledged_at,event_date DESC,id DESC);
+CREATE TABLE IF NOT EXISTS routine_ha_action_log (
+ action_key TEXT PRIMARY KEY,
+ routine_id INTEGER NOT NULL,
+ timing TEXT NOT NULL,
+ run_date TEXT NOT NULL,
+ entity_id TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT 'pending',
+ response TEXT NOT NULL DEFAULT '',
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ FOREIGN KEY(routine_id) REFERENCES routines(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_routine_ha_action_log_routine ON routine_ha_action_log(routine_id,created_at DESC);
+CREATE TABLE IF NOT EXISTS finance_accounts (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ name TEXT NOT NULL,
+ account_type TEXT NOT NULL DEFAULT 'cash',
+ currency TEXT NOT NULL DEFAULT 'MAD',
+ opening_balance REAL NOT NULL DEFAULT 0,
+ notes TEXT NOT NULL DEFAULT '',
+ archived INTEGER NOT NULL DEFAULT 0,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS finance_transactions (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ account_id INTEGER NOT NULL,
+ to_account_id INTEGER,
+ transaction_type TEXT NOT NULL CHECK(transaction_type IN ('income','expense','transfer')),
+ amount_mad REAL NOT NULL CHECK(amount_mad > 0),
+ category TEXT NOT NULL DEFAULT 'Other',
+ description TEXT NOT NULL,
+ transaction_date TEXT NOT NULL,
+ notes TEXT NOT NULL DEFAULT '',
+ related_bill_id INTEGER,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ FOREIGN KEY(account_id) REFERENCES finance_accounts(id) ON DELETE RESTRICT,
+ FOREIGN KEY(to_account_id) REFERENCES finance_accounts(id) ON DELETE RESTRICT
+);
+CREATE INDEX IF NOT EXISTS idx_finance_transactions_date ON finance_transactions(transaction_date DESC,id DESC);
+CREATE INDEX IF NOT EXISTS idx_finance_transactions_account ON finance_transactions(account_id,transaction_date DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_finance_transactions_bill ON finance_transactions(related_bill_id) WHERE related_bill_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS finance_budgets (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ category TEXT NOT NULL,
+ month_key TEXT NOT NULL,
+ limit_mad REAL NOT NULL CHECK(limit_mad > 0),
+ notes TEXT NOT NULL DEFAULT '',
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ UNIQUE(category,month_key)
+);
+CREATE INDEX IF NOT EXISTS idx_finance_budgets_month ON finance_budgets(month_key,category);
 '''
 
 @contextmanager
@@ -603,6 +653,21 @@ def init_db():
             c.execute('ALTER TABLE routines ADD COLUMN routine_rollover_after_late INTEGER NOT NULL DEFAULT 0')
         if 'keep_schedule_on_late' not in routine_columns:
             c.execute('ALTER TABLE routines ADD COLUMN keep_schedule_on_late INTEGER NOT NULL DEFAULT 0')
+        for column, declaration in (
+            ('ha_action_type', "TEXT NOT NULL DEFAULT 'none'"),
+            ('ha_entity_id', "TEXT NOT NULL DEFAULT ''"),
+            ('ha_action_timing', "TEXT NOT NULL DEFAULT 'due'"),
+        ):
+            if column not in routine_columns:
+                c.execute(f'ALTER TABLE routines ADD COLUMN {column} {declaration}')
+        # Financial data is introduced additively. Existing bills and payments remain untouched.
+        if not c.execute('SELECT 1 FROM finance_accounts LIMIT 1').fetchone():
+            c.execute("INSERT INTO finance_accounts(name,account_type,currency,opening_balance,notes) VALUES('Cash','cash','MAD',0,'Default account')")
+        elif not c.execute('SELECT 1 FROM finance_accounts WHERE archived=0 LIMIT 1').fetchone():
+            # Recover at least one selectable account after an interrupted or older archive operation.
+            c.execute('UPDATE finance_accounts SET archived=0 WHERE id=(SELECT MIN(id) FROM finance_accounts)')
+        # The user's saved information remains intact; the unused Goals label is retired.
+        c.execute("UPDATE mikasa_memory SET category='context' WHERE lower(category)='goal'")
         routine_log_columns = {r['name'] for r in c.execute('PRAGMA table_info(routine_logs)').fetchall()}
         if 'source' not in routine_log_columns:
             c.execute("ALTER TABLE routine_logs ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'")
@@ -681,7 +746,7 @@ TABLES = {
  'treadmill': ('treadmill', ['date','duration_min','distance_km','speed_kmh','incline','calories_kcal','notes']),
  'bills': ('bills', ['name','amount_mad','due_date','recurrence','reminder_days','status','paid_at','notes']),
  'documents': ('documents', ['name','expiry_date','reminder_days','reference','notes']),
- 'routines': ('routines', ['name','interval_days','last_done','next_due','category','notes','routine_time','routine_late_time','routine_rollover_after_late','keep_schedule_on_late']),
+ 'routines': ('routines', ['name','interval_days','last_done','next_due','category','notes','routine_time','routine_late_time','routine_rollover_after_late','keep_schedule_on_late','ha_action_type','ha_entity_id','ha_action_timing']),
  'recipes': ('recipes', ['name','calories_kcal','ingredients_json','eating_interval_days','batch_plates','meal_source','plates_ready','excluded_weekdays_json','remind_when_empty']),
  'meal_cook_reminders': ('meal_cook_reminders', ['recipe_id','due_date','status']),
  'meal_plans': ('meal_plans', ['plan_date','meal_type','recipe_id','servings','notes']),
@@ -697,7 +762,7 @@ async def lifespan(app):
         maintain_meal_schedule()
     except Exception as exc:
         print(f'Initial meal schedule maintenance warning: {exc}', flush=True)
-    background = [asyncio.create_task(meal_schedule_loop())]
+    background = [asyncio.create_task(meal_schedule_loop()), asyncio.create_task(routine_ha_action_loop())]
     if TOKEN and ALLOWED_CHAT:
         background.extend([asyncio.create_task(telegram_poll()), asyncio.create_task(reminder_loop())])
     elif TOKEN:
@@ -723,7 +788,7 @@ async def add_security_and_cache_headers(request, call_next):
     response.headers.setdefault('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
     response.headers.setdefault(
         'Content-Security-Policy',
-        "default-src 'self'; script-src 'self' 'sha256-/tW5HGmRwzlmbak3OQtE0ECOEI7fTeIa/xgEf4iQC3Y='; "
+        "default-src 'self'; script-src 'self' 'sha256-pyAM3MT5brLfnuW2Z8mv+ZIlJBl3iYqmCeiFtsHfy6g='; "
         "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
         "object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
     )
@@ -1785,21 +1850,56 @@ MIKASA_LOCAL_DEFAULTS = {
     'mikasa_tone': 'warm',
     'mikasa_custom_instructions': '',
     'mikasa_activity_logging_enabled': '1',
+    'mikasa_local_ai_enabled': '0',
+    'mikasa_local_ai_url': '',
+    'mikasa_local_ai_model': 'qwen3.5:2b-64k',
+    'mikasa_local_ai_timeout': '18',
 }
+MIKASA_LOCAL_AI_PREFIX = '\u2063XROB_LOCAL_AI\u2063'
+
+
+def _validate_local_ollama_url(value: Any) -> str:
+    raw = str(value or '').strip().rstrip('/')
+    if not raw:
+        raise HTTPException(400, 'Enter the private Ollama base URL.')
+    parsed = urlparse(raw)
+    if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise HTTPException(400, 'Ollama URL must be a private HTTP(S) base URL without credentials or query parameters.')
+    host = parsed.hostname.rstrip('.').lower()
+    allowed_name = host in ('localhost', 'ollama', 'xrob', 'host.docker.internal') or host.endswith('.local') or host.endswith('.lan')
+    try:
+        address = ipaddress.ip_address(host)
+        allowed_ip = address.is_private or address.is_loopback or address.is_link_local
+    except ValueError:
+        allowed_ip = False
+    if not (allowed_name or allowed_ip):
+        raise HTTPException(400, 'For privacy and security, Mikasa can connect only to a private LAN, local or loopback Ollama host.')
+    try:
+        port = parsed.port
+        if port is not None and not 1 <= port <= 65535:
+            raise ValueError()
+    except ValueError:
+        raise HTTPException(400, 'Ollama URL contains an invalid port.')
+    return raw
 
 
 def get_mikasa_brain_settings() -> dict[str, Any]:
-    """Return the supported local assistant settings; language is English-only."""
+    """Return local assistant settings; an Ollama model is optional and private-network only."""
     values = {key: _telegram_setting_get(key, default) for key, default in MIKASA_LOCAL_DEFAULTS.items()}
     if values.get('mikasa_language') != 'english':
         _telegram_setting_set('mikasa_language', 'english')
+    enabled = values['mikasa_local_ai_enabled'] == '1'
     return {
-        'runtime': 'deterministic_local',
+        'runtime': 'local_ollama' if enabled else 'deterministic_local',
         'language': 'english',
         'tone': values['mikasa_tone'],
         'custom_instructions': mikasa_persona.to_english_text(values['mikasa_custom_instructions']),
         'activity_logging_enabled': values['mikasa_activity_logging_enabled'] == '1',
         'learning_enabled': _telegram_setting_get('mikasa_learning_enabled', '1') == '1',
+        'local_ai_enabled': enabled,
+        'local_ai_url': values['mikasa_local_ai_url'],
+        'local_ai_model': values['mikasa_local_ai_model'],
+        'local_ai_timeout': int(values['mikasa_local_ai_timeout'] or 18),
     }
 
 
@@ -1840,9 +1940,52 @@ def save_mikasa_brain_settings(payload: Payload):
         if not isinstance(data['learning_enabled'], bool):
             raise HTTPException(400, 'learning_enabled must be true or false.')
         updates['mikasa_learning_enabled'] = '1' if data['learning_enabled'] else '0'
+    if 'local_ai_enabled' in data:
+        if not isinstance(data['local_ai_enabled'], bool):
+            raise HTTPException(400, 'local_ai_enabled must be true or false.')
+        updates['mikasa_local_ai_enabled'] = '1' if data['local_ai_enabled'] else '0'
+    if 'local_ai_url' in data:
+        url_value = str(data.get('local_ai_url') or '').strip()
+        updates['mikasa_local_ai_url'] = _validate_local_ollama_url(url_value) if url_value else ''
+    if 'local_ai_model' in data:
+        model = str(data.get('local_ai_model') or '').strip()
+        if not model or len(model) > 120 or not re.fullmatch(r'[A-Za-z0-9._:/-]+', model):
+            raise HTTPException(400, 'Enter a valid Ollama model name.')
+        updates['mikasa_local_ai_model'] = model
+    if 'local_ai_timeout' in data:
+        try:
+            timeout = int(data['local_ai_timeout'])
+            if timeout < 5 or timeout > 60: raise ValueError()
+        except (TypeError, ValueError):
+            raise HTTPException(400, 'Local AI timeout must be between 5 and 60 seconds.')
+        updates['mikasa_local_ai_timeout'] = str(timeout)
+    current_enabled = _telegram_setting_get('mikasa_local_ai_enabled', '0') == '1'
+    effective_enabled = updates.get('mikasa_local_ai_enabled', '1' if current_enabled else '0') == '1'
+    effective_url = updates.get('mikasa_local_ai_url', _telegram_setting_get('mikasa_local_ai_url', ''))
+    if effective_enabled and not effective_url:
+        raise HTTPException(400, 'Enter and save your private Ollama URL before enabling local AI.')
     for key, value in updates.items():
         _telegram_setting_set(key, value)
     return read_mikasa_brain_settings()
+
+
+@app.post('/api/mikasa/brain/test')
+async def test_mikasa_local_ai():
+    settings = get_mikasa_brain_settings()
+    if not settings.get('local_ai_url'):
+        raise HTTPException(400, 'Save a private Ollama URL first.')
+    import httpx
+    try:
+        async with httpx.AsyncClient(timeout=min(12, int(settings.get('local_ai_timeout') or 18))) as client:
+            response = await client.get(settings['local_ai_url'].rstrip('/') + '/api/tags')
+            response.raise_for_status()
+            data = response.json()
+            models = [str(item.get('name') or '') for item in data.get('models', []) if isinstance(item, dict)] if isinstance(data, dict) else []
+            model_exists = any(name == settings['local_ai_model'] or name.split(':',1)[0] == settings['local_ai_model'].split(':',1)[0] for name in models)
+            return {'connected': True, 'model_available': model_exists, 'model': settings['local_ai_model'], 'available_models': models[:30],
+                    'message': 'Ollama is reachable.' if model_exists else 'Ollama is reachable, but the configured model was not found in its installed model list.'}
+    except Exception as exc:
+        raise HTTPException(502, f'Could not reach local Ollama: {str(exc)[:220]}')
 
 
 async def _mikasa_localize_for_delivery(message: str) -> str:
@@ -2182,7 +2325,7 @@ def _record_mikasa_conversation(source: str, user_text: str, reply_text: str, in
         print(f'Mikasa conversation log warning: {type(exc).__name__}', flush=True)
 
 
-MIKASA_MEMORY_CATEGORIES = {'goal', 'preference', 'routine', 'context', 'motivation'}
+MIKASA_MEMORY_CATEGORIES = {'preference', 'routine', 'context', 'motivation'}
 MIKASA_MEMORY_MAX_ITEMS = 200
 MIKASA_MEMORY_MAX_LENGTH = 400
 
@@ -2204,7 +2347,7 @@ def _mikasa_add_memory(content: Any, category: Any = 'context', source: str = 'u
         raise ValueError(f'Memory must contain 2–{MIKASA_MEMORY_MAX_LENGTH} characters.')
     selected_category = str(category or 'context').strip().lower()
     if selected_category not in MIKASA_MEMORY_CATEGORIES:
-        raise ValueError('Choose goal, preference, routine, context or motivation.')
+        raise ValueError('Choose preference, routine, personal context or motivation.')
     normalized = _normalize_mikasa_memory_content(clean)
     with connect() as c:
         existing = c.execute('SELECT id FROM mikasa_memory WHERE normalized_content=?', (normalized,)).fetchone()
@@ -2374,7 +2517,7 @@ def _mikasa_memory_command_reply(raw: str) -> str | None:
     forget = re.match(r'(?i)^(?:forget|remove from memory|delete memory)(?: that)?\s+(.+)$', value)
     if remember:
         content = remember.group(1).strip().strip(' .')
-        category = 'goal' if re.search(r'\b(goal|target|aim|want to achieve)\b', content, re.I) else \
+        category = 'context' if re.search(r'\b(goal|target|aim|want to achieve)\b', content, re.I) else \
                    'preference' if re.search(r'\b(prefer|i like|i dislike|i hate)\b', content, re.I) else \
                    'routine' if re.search(r'\b(every day|every week|usually|schedule|routine)\b', content, re.I) else 'context'
         try:
@@ -2399,7 +2542,7 @@ def _mikasa_memory_command_reply(raw: str) -> str | None:
     if low in memory_aliases or is_memory_command or low.startswith(('what do you remember about my ', 'what do you remember regarding ')):
         items = _mikasa_memory_items(20)
         if not items:
-            return ('My saved conversational memory is empty right now. Tell me “remember that …” for a preference, goal or useful context, '
+            return ('My saved conversational memory is empty right now. Tell me “remember that …” for a preference or useful personal context, '
                     'and I will store it locally. Your live XROB records—weight, treadmill, tasks, routines, meals and the other app sections—remain available separately. 💗')
         lines = ['Here is what I have saved in my local memory:']
         lines.extend(f'• **{item["category"].title()}** · {item["content"]}' for item in items)
@@ -3798,6 +3941,9 @@ def create_resource(resource: str, payload: Payload):
     if resource == 'routines':
         data.setdefault('routine_time', '10:00')
         data.setdefault('routine_late_time', None)
+        data.setdefault('ha_action_type', 'none')
+        data.setdefault('ha_entity_id', '')
+        data.setdefault('ha_action_timing', 'due')
         data.setdefault('interval_days', 1)
         data.setdefault('next_due', date.today().isoformat())
         try:
@@ -3812,6 +3958,9 @@ def create_resource(resource: str, payload: Payload):
         if data.get('last_done'): data['last_done'] = validate_date_field(data.get('last_done'), 'Routine last completed date')
         validate_routine_schedule(data)
         normalize_routine_rollover(data)
+        data['ha_action_type'], data['ha_entity_id'] = _ha_validate_target(data.get('ha_action_type'), data.get('ha_entity_id'))
+        if data.get('ha_action_timing') not in ('due', 'completed', 'both'):
+            raise HTTPException(400, 'Home Assistant trigger must be due, completed or both.')
         if data['keep_schedule_on_late'] and data['interval_days'] < 2:
             raise HTTPException(400, 'Keeping a scheduled cycle requires a repeat interval of at least 2 days.')
     treadmill_day = None
@@ -4115,6 +4264,13 @@ def update_resource(resource: str, item_id: int, payload: Payload):
                 raise HTTPException(400, 'Routine repeat interval must be a whole number from 1 to 365 days.')
         validate_routine_schedule(data, existing_routine)
         normalize_routine_rollover(data, existing_routine)
+        effective_action_type = data.get('ha_action_type', existing_routine.get('ha_action_type') or 'none')
+        effective_entity_id = data.get('ha_entity_id', existing_routine.get('ha_entity_id') or '')
+        data['ha_action_type'], data['ha_entity_id'] = _ha_validate_target(effective_action_type, effective_entity_id)
+        effective_timing = data.get('ha_action_timing', existing_routine.get('ha_action_timing') or 'due')
+        if effective_timing not in ('due', 'completed', 'both'):
+            raise HTTPException(400, 'Home Assistant trigger must be due, completed or both.')
+        data['ha_action_timing'] = effective_timing
         effective_interval = int(data.get('interval_days', existing_routine.get('interval_days') or 1))
         if data['keep_schedule_on_late'] and effective_interval < 2:
             raise HTTPException(400, 'Keeping a scheduled cycle requires a repeat interval of at least 2 days.')
@@ -4284,9 +4440,37 @@ def update_resource(resource: str, item_id: int, payload: Payload):
         if cur.rowcount == 0: raise HTTPException(404,'Record not found')
         if resource == 'bills' and existing_bill:
             due_date_changed = data.get('due_date', existing_bill['due_date']) != existing_bill['due_date']
-            status_changed_to_unpaid = data.get('status', existing_bill['status']) == 'unpaid' and existing_bill['status'] != 'unpaid'
+            effective_status = data.get('status', existing_bill['status'])
+            status_changed_to_unpaid = effective_status == 'unpaid' and existing_bill['status'] != 'unpaid'
             if due_date_changed or status_changed_to_unpaid:
                 c.execute("DELETE FROM notification_log WHERE kind IN ('bill-3day','bill-4h','bill') AND item_id=?", (item_id,))
+            # Keep the linked ledger entry synchronized when a paid bill is edited,
+            # and remove it if the user deliberately reopens the bill.
+            linked_payment = c.execute('SELECT id,account_id FROM finance_transactions WHERE related_bill_id=?', (item_id,)).fetchone()
+            if effective_status != 'paid':
+                if linked_payment:
+                    c.execute('DELETE FROM finance_transactions WHERE related_bill_id=?', (item_id,))
+            else:
+                paid_amount = float(data.get('amount_mad', existing_bill.get('amount_mad')) or 0)
+                if paid_amount <= 0:
+                    c.execute('DELETE FROM finance_transactions WHERE related_bill_id=?', (item_id,))
+                else:
+                    paid_at_value = data.get('paid_at', existing_bill.get('paid_at')) or datetime.now().isoformat(timespec='minutes')
+                    try:
+                        payment_day = datetime.fromisoformat(str(paid_at_value).replace('Z', '+00:00')).date().isoformat()
+                    except (TypeError, ValueError):
+                        payment_day = date.today().isoformat()
+                    if linked_payment:
+                        c.execute('''UPDATE finance_transactions SET amount_mad=?,description=?,transaction_date=?,
+                                     notes='Linked to paid bill; synchronized from the Bills page.' WHERE related_bill_id=?''',
+                                  (round(paid_amount, 2), str(data.get('name', existing_bill.get('name')) or 'Bill')[:160], payment_day, item_id))
+                    else:
+                        account = c.execute('SELECT id FROM finance_accounts WHERE archived=0 ORDER BY id LIMIT 1').fetchone()
+                        if account:
+                            c.execute('''INSERT OR IGNORE INTO finance_transactions(account_id,transaction_type,amount_mad,category,description,transaction_date,notes,related_bill_id)
+                                         VALUES(?,'expense',?,'Bills',?,?,?,?)''',
+                                      (int(account['id']), round(paid_amount, 2), str(data.get('name', existing_bill.get('name')) or 'Bill')[:160], payment_day,
+                                       'Created automatically when the paid bill was saved.', item_id))
         if previous_activity_day and data.get('date') != previous_activity_day:
             if resource == 'weights':
                 _undo_activity_routine_completion(c, 'weight', previous_activity_day)
@@ -4368,7 +4552,7 @@ def _remove_recipe_option(item_id: int) -> dict:
 
 
 @app.delete('/api/{resource}/{item_id}')
-def delete_resource(resource: str, item_id: int):
+def delete_resource(resource: str, item_id: int, delete_series: bool = Query(False)):
     if resource not in TABLES: raise HTTPException(404,'Unknown resource')
     table,_=TABLES[resource]
     if resource == 'recipes':
@@ -4384,6 +4568,18 @@ def delete_resource(resource: str, item_id: int):
             if not activity:
                 raise HTTPException(404, 'Record not found')
             activity_day = activity['date']
+        if resource == 'bills' and delete_series:
+            bill = c.execute('SELECT id,series_id,name FROM bills WHERE id=?', (item_id,)).fetchone()
+            if not bill:
+                raise HTTPException(404, 'Bill not found')
+            series_id = int(bill['series_id'] or bill['id'])
+            bill_ids = [int(row['id']) for row in c.execute('SELECT id FROM bills WHERE COALESCE(series_id,id)=?', (series_id,)).fetchall()]
+            if bill_ids:
+                marks = ','.join('?' for _ in bill_ids)
+                c.execute(f'DELETE FROM finance_transactions WHERE related_bill_id IN ({marks})', tuple(bill_ids))
+                c.execute(f'DELETE FROM notification_log WHERE kind IN (\'bill\',\'bill-3day\',\'bill-4h\') AND item_id IN ({marks})', tuple(bill_ids))
+                c.execute(f'DELETE FROM bills WHERE id IN ({marks})', tuple(bill_ids))
+            return {'deleted': True, 'id': item_id, 'series_deleted': True, 'records_deleted': len(bill_ids), 'name': bill['name']}
         if resource == 'daily_meals':
             meal = c.execute('SELECT id,batch_id,status,plan_date,recipe_id FROM daily_meals WHERE id=?', (item_id,)).fetchone()
             if not meal:
@@ -4409,6 +4605,8 @@ def delete_resource(resource: str, item_id: int):
                 if current_next <= meal['plan_date']:
                     c.execute('UPDATE recipes SET next_routine_date=? WHERE id=?', (min_next, int(meal['recipe_id'])))
         else:
+            if resource == 'bills':
+                c.execute('DELETE FROM finance_transactions WHERE related_bill_id=?', (item_id,))
             cur=c.execute(f'DELETE FROM {table} WHERE id=?',(item_id,))
         if cur.rowcount == 0: raise HTTPException(404,'Record not found')
         if resource == 'weights':
@@ -4430,7 +4628,7 @@ def delete_resource(resource: str, item_id: int):
 # Legacy exercises table is retained to protect existing records; no UI currently uses it.
 
 @app.post('/api/routines/{routine_id}/complete')
-def complete_routine(routine_id:int):
+async def complete_routine(routine_id:int):
     r=one('SELECT * FROM routines WHERE id=?',(routine_id,))
     if not r: raise HTTPException(404,'Routine not found')
     today=date.today(); nxt=(today+timedelta(days=max(1,int(r['interval_days'])))).isoformat()
@@ -4444,8 +4642,13 @@ def complete_routine(routine_id:int):
         next_due = routine_next_due_after_completion(dict(r), latest_date, r.get('next_due'))
         c.execute('UPDATE routines SET last_done=?,next_due=? WHERE id=?',(latest,next_due,routine_id))
     updated = one('SELECT * FROM routines WHERE id=?',(routine_id,))
+    ha_result = None
+    if str(r.get('ha_action_timing') or 'due') in ('completed', 'both') and str(r.get('ha_action_type') or 'none') != 'none':
+        ha_result = await _execute_routine_ha_action(routine_id, 'completed', today.isoformat())
     _record_mikasa_progress_event('routine', f'routine:{routine_id}:{today.isoformat()}', str(r['name']),
-                                  {'date': today.isoformat()}, today.isoformat())
+                                  {'date': today.isoformat(), 'home_assistant_action': ha_result}, today.isoformat())
+    if updated is not None and ha_result is not None:
+        updated['home_assistant_action'] = ha_result
     return updated
 
 @app.post('/api/routines/{routine_id}/tomorrow')
@@ -4570,6 +4773,13 @@ def mark_bill_paid(bill_id: int) -> dict:
             next_due = next_recurrence_date(next_due, recurrence, anchor_day)
         c.execute("UPDATE bills SET status='paid',paid_at=?,series_id=? WHERE id=? AND status!='paid'",
                   (now, series_id, bill_id))
+        amount_paid = float(bill.get('amount_mad') or 0)
+        if amount_paid > 0:
+            account = c.execute('SELECT id FROM finance_accounts WHERE archived=0 ORDER BY id LIMIT 1').fetchone()
+            if account:
+                c.execute('''INSERT OR IGNORE INTO finance_transactions(account_id,transaction_type,amount_mad,category,description,transaction_date,notes,related_bill_id)
+                             VALUES(?,'expense',?,'Bills',?,?,?,?)''',
+                          (int(account['id']), amount_paid, str(bill['name'])[:160], now[:10], 'Created automatically when bill was marked paid.', bill_id))
         if next_due:
             # Never create a second open installment for the same logical bill.
             existing_open = c.execute(
@@ -4888,6 +5098,543 @@ def summary():
                         FROM daily_meals dm JOIN recipes r ON r.id=dm.recipe_id
                         WHERE dm.status='pending' AND dm.plan_date>=? ORDER BY dm.plan_date LIMIT 1''',(today,))
     }
+
+# -----------------------------------------------------------------------------
+# Personal finance and safe Home Assistant routine actions (1.5.39)
+# -----------------------------------------------------------------------------
+FINANCE_CATEGORIES = {
+    'income': ['Salary', 'Business', 'Freelance', 'Gift', 'Refund', 'Interest', 'Other income'],
+    'expense': ['Food & groceries', 'Restaurants', 'Transport', 'Housing', 'Utilities', 'Internet & phone',
+                'Health', 'Personal care', 'Shopping', 'Entertainment', 'Subscriptions', 'Education',
+                'Motorcycle & vehicle', 'Bills', 'Travel', 'Other'],
+}
+
+
+def _finance_month(value: str | None) -> str:
+    raw = str(value or date.today().strftime('%Y-%m')).strip()
+    if not re.fullmatch(r'\d{4}-\d{2}', raw):
+        raise HTTPException(400, 'Month must use YYYY-MM format.')
+    try:
+        datetime.strptime(raw, '%Y-%m')
+    except ValueError:
+        raise HTTPException(400, 'Enter a valid month.')
+    return raw
+
+
+def _finance_amount(value: Any, label: str = 'Amount') -> float:
+    try:
+        amount = float(value)
+        if not math.isfinite(amount) or amount <= 0 or amount > 1_000_000_000:
+            raise ValueError()
+        return round(amount, 2)
+    except (TypeError, ValueError, OverflowError):
+        raise HTTPException(400, f'{label} must be greater than zero and no more than 1,000,000,000 MAD.')
+
+
+def _finance_account_balance(c: sqlite3.Connection, account_id: int) -> float:
+    account = c.execute('SELECT opening_balance FROM finance_accounts WHERE id=?', (account_id,)).fetchone()
+    if not account:
+        raise HTTPException(404, 'Financial account not found.')
+    opening = float(account['opening_balance'] or 0)
+    totals = c.execute('''SELECT
+        COALESCE(SUM(CASE WHEN transaction_type='income' AND account_id=? THEN amount_mad
+                          WHEN transaction_type='expense' AND account_id=? THEN -amount_mad
+                          WHEN transaction_type='transfer' AND account_id=? THEN -amount_mad
+                          WHEN transaction_type='transfer' AND to_account_id=? THEN amount_mad
+                          ELSE 0 END),0) AS balance
+        FROM finance_transactions WHERE account_id=? OR to_account_id=?''',
+        (account_id, account_id, account_id, account_id, account_id, account_id)).fetchone()
+    return round(opening + float(totals['balance'] or 0), 2)
+
+
+def _finance_transaction_dict(row: sqlite3.Row | dict) -> dict:
+    result = dict(row)
+    result['amount_mad'] = round(float(result.get('amount_mad') or 0), 2)
+    return result
+
+
+@app.post('/api/finance/accounts/{account_id}/archive')
+def archive_finance_account(account_id: int):
+    with connect() as c:
+        account = c.execute('SELECT id FROM finance_accounts WHERE id=? AND archived=0', (account_id,)).fetchone()
+        if not account:
+            raise HTTPException(404, 'Active account not found.')
+        if c.execute('SELECT COUNT(*) FROM finance_accounts WHERE archived=0').fetchone()[0] <= 1:
+            raise HTTPException(409, 'Keep at least one active financial account.')
+        if abs(_finance_account_balance(c, account_id)) >= 0.005:
+            raise HTTPException(409, 'This account has a remaining balance. Transfer or reconcile it before archiving.')
+        c.execute('UPDATE finance_accounts SET archived=1 WHERE id=? AND archived=0', (account_id,))
+    return {'archived': True, 'id': account_id}
+
+
+@app.get('/api/finance/categories')
+def finance_categories():
+    return FINANCE_CATEGORIES
+
+
+@app.get('/api/finance/accounts')
+def finance_accounts():
+    with connect() as c:
+        accounts = c.execute('SELECT * FROM finance_accounts WHERE archived=0 ORDER BY id').fetchall()
+        result = []
+        for account in accounts:
+            item = dict(account)
+            item['balance_mad'] = _finance_account_balance(c, int(item['id']))
+            result.append(item)
+    return result
+
+
+@app.post('/api/finance/accounts')
+def create_finance_account(payload: Payload):
+    data = payload.data
+    name = str(data.get('name') or '').strip()[:80]
+    account_type = str(data.get('account_type') or 'cash').strip().lower()
+    if not name:
+        raise HTTPException(400, 'Account name is required.')
+    if account_type not in ('cash', 'bank', 'savings', 'wallet', 'credit', 'other'):
+        raise HTTPException(400, 'Choose a valid account type.')
+    try:
+        opening = float(data.get('opening_balance', 0) or 0)
+        if not math.isfinite(opening) or abs(opening) > 1_000_000_000:
+            raise ValueError()
+    except (TypeError, ValueError, OverflowError):
+        raise HTTPException(400, 'Opening balance must be a valid amount.')
+    with connect() as c:
+        cur = c.execute('INSERT INTO finance_accounts(name,account_type,currency,opening_balance,notes) VALUES(?,?,?,?,?)',
+                        (name, account_type, 'MAD', round(opening, 2), str(data.get('notes') or '')[:500]))
+        account_id = int(cur.lastrowid)
+        item = dict(c.execute('SELECT * FROM finance_accounts WHERE id=?', (account_id,)).fetchone())
+        item['balance_mad'] = _finance_account_balance(c, account_id)
+    return item
+
+
+@app.patch('/api/finance/accounts/{account_id}')
+def update_finance_account(account_id: int, payload: Payload):
+    data = payload.data
+    allowed = {key: data[key] for key in ('name', 'account_type', 'opening_balance', 'notes') if key in data}
+    if not allowed:
+        raise HTTPException(400, 'No account changes supplied.')
+    if 'name' in allowed:
+        allowed['name'] = str(allowed['name'] or '').strip()[:80]
+        if not allowed['name']:
+            raise HTTPException(400, 'Account name is required.')
+    if 'account_type' in allowed and str(allowed['account_type']).lower() not in ('cash', 'bank', 'savings', 'wallet', 'credit', 'other'):
+        raise HTTPException(400, 'Choose a valid account type.')
+    if 'opening_balance' in allowed:
+        try:
+            amount = float(allowed['opening_balance'])
+            if not math.isfinite(amount) or abs(amount) > 1_000_000_000:
+                raise ValueError()
+            allowed['opening_balance'] = round(amount, 2)
+        except (TypeError, ValueError, OverflowError):
+            raise HTTPException(400, 'Opening balance must be a valid amount.')
+    if 'notes' in allowed:
+        allowed['notes'] = str(allowed['notes'] or '')[:500]
+    with connect() as c:
+        if not c.execute('SELECT 1 FROM finance_accounts WHERE id=? AND archived=0', (account_id,)).fetchone():
+            raise HTTPException(404, 'Financial account not found.')
+        c.execute('UPDATE finance_accounts SET ' + ','.join(f'{key}=?' for key in allowed) + ' WHERE id=?',
+                  (*allowed.values(), account_id))
+        result = dict(c.execute('SELECT * FROM finance_accounts WHERE id=?', (account_id,)).fetchone())
+        result['balance_mad'] = _finance_account_balance(c, account_id)
+    return result
+
+
+@app.delete('/api/finance/accounts/{account_id}')
+def delete_finance_account(account_id: int):
+    with connect() as c:
+        account = c.execute('SELECT id,name FROM finance_accounts WHERE id=? AND archived=0', (account_id,)).fetchone()
+        if not account:
+            raise HTTPException(404, 'Financial account not found.')
+        if c.execute('SELECT COUNT(*) FROM finance_accounts WHERE archived=0').fetchone()[0] <= 1:
+            raise HTTPException(409, 'Keep at least one active account.')
+        if c.execute('SELECT 1 FROM finance_transactions WHERE account_id=? OR to_account_id=? LIMIT 1', (account_id, account_id)).fetchone():
+            raise HTTPException(409, 'This account has transactions. Archive it or move its transactions before deleting it.')
+        c.execute('UPDATE finance_accounts SET archived=1 WHERE id=?', (account_id,))
+    return {'deleted': True, 'id': account_id}
+
+
+def _validate_finance_transaction(data: dict, existing: dict | None = None) -> dict:
+    merged = {**(existing or {}), **data}
+    kind = str(merged.get('transaction_type') or '').lower()
+    if kind not in ('income', 'expense', 'transfer'):
+        raise HTTPException(400, 'Transaction type must be income, expense or transfer.')
+    amount = _finance_amount(merged.get('amount_mad'))
+    description = str(merged.get('description') or '').strip()[:160]
+    if not description:
+        raise HTTPException(400, 'Add a transaction description.')
+    day = validate_date_field(merged.get('transaction_date'), 'Transaction date')
+    if not day:
+        raise HTTPException(400, 'Transaction date is required.')
+    try:
+        account_id = int(merged.get('account_id'))
+    except (TypeError, ValueError):
+        raise HTTPException(400, 'Select an account.')
+    category = str(merged.get('category') or ('Transfer' if kind == 'transfer' else 'Other')).strip()[:80]
+    if kind == 'transfer':
+        try:
+            to_account_id = int(merged.get('to_account_id'))
+        except (TypeError, ValueError):
+            raise HTTPException(400, 'Select the destination account.')
+        if to_account_id == account_id:
+            raise HTTPException(400, 'A transfer must use two different accounts.')
+    else:
+        to_account_id = None
+        allowed_categories = FINANCE_CATEGORIES[kind]
+        if category not in allowed_categories:
+            category = 'Other income' if kind == 'income' else 'Other'
+    return {'account_id': account_id, 'to_account_id': to_account_id, 'transaction_type': kind,
+            'amount_mad': amount, 'category': category, 'description': description,
+            'transaction_date': day, 'notes': str(merged.get('notes') or '')[:1000]}
+
+
+@app.get('/api/finance/transactions')
+def finance_transactions(month: str | None = None):
+    month_key = _finance_month(month) if month else None
+    sql = '''SELECT t.*,a.name AS account_name,ta.name AS to_account_name
+             FROM finance_transactions t JOIN finance_accounts a ON a.id=t.account_id
+             LEFT JOIN finance_accounts ta ON ta.id=t.to_account_id'''
+    params: tuple = ()
+    if month_key:
+        sql += ' WHERE substr(t.transaction_date,1,7)=?'
+        params = (month_key,)
+    sql += ' ORDER BY t.transaction_date DESC,t.id DESC LIMIT 1000'
+    return [_finance_transaction_dict(row) for row in rows(sql, params)]
+
+
+@app.get('/api/finance/transactions/export.csv')
+def export_finance_transactions(month: str | None = None):
+    import csv
+    import io
+    month_key = _finance_month(month) if month else None
+    sql = '''SELECT t.transaction_date,t.transaction_type,t.category,t.description,t.amount_mad,
+                    a.name AS account_name,ta.name AS to_account_name,t.notes
+             FROM finance_transactions t JOIN finance_accounts a ON a.id=t.account_id
+             LEFT JOIN finance_accounts ta ON ta.id=t.to_account_id'''
+    params: tuple = ()
+    if month_key:
+        sql += ' WHERE substr(t.transaction_date,1,7)=?'
+        params = (month_key,)
+    sql += ' ORDER BY t.transaction_date DESC,t.id DESC'
+    with connect() as c:
+        records = c.execute(sql, params).fetchall()
+    output = io.StringIO(newline='')
+    writer = csv.writer(output)
+    writer.writerow(['Date', 'Type', 'Category', 'Description', 'Amount (MAD)', 'From account', 'To account', 'Notes'])
+    def safe_cell(value: Any) -> Any:
+        if value is None:
+            return ''
+        text_value = str(value)
+        # Prevent spreadsheet formula execution from user-authored text fields.
+        if text_value.lstrip().startswith(('=', '+', '-', '@', '\t', '\r')):
+            return "'" + text_value
+        return text_value
+    for record in records:
+        writer.writerow([safe_cell(record['transaction_date']), safe_cell(record['transaction_type']),
+                         safe_cell(record['category']), safe_cell(record['description']),
+                         f"{float(record['amount_mad'] or 0):.2f}", safe_cell(record['account_name']),
+                         safe_cell(record['to_account_name']), safe_cell(record['notes'])])
+    filename = f'xrob-finances-{month_key or date.today().strftime("%Y-%m")}.csv'
+    return Response(content='\ufeff' + output.getvalue(), media_type='text/csv; charset=utf-8',
+                    headers={'Content-Disposition': f'attachment; filename="{filename}"', 'Cache-Control': 'no-store'})
+
+
+@app.post('/api/finance/transactions')
+def create_finance_transaction(payload: Payload):
+    data = _validate_finance_transaction(payload.data)
+    with connect() as c:
+        for account_id in (data['account_id'], data.get('to_account_id')):
+            if account_id is not None and not c.execute('SELECT 1 FROM finance_accounts WHERE id=? AND archived=0', (account_id,)).fetchone():
+                raise HTTPException(404, 'Selected financial account is unavailable.')
+        cur = c.execute('''INSERT INTO finance_transactions(account_id,to_account_id,transaction_type,amount_mad,category,description,transaction_date,notes)
+                           VALUES(?,?,?,?,?,?,?,?)''', tuple(data[key] for key in ('account_id','to_account_id','transaction_type','amount_mad','category','description','transaction_date','notes')))
+        item = c.execute('''SELECT t.*,a.name AS account_name,ta.name AS to_account_name
+                            FROM finance_transactions t JOIN finance_accounts a ON a.id=t.account_id
+                            LEFT JOIN finance_accounts ta ON ta.id=t.to_account_id WHERE t.id=?''', (int(cur.lastrowid),)).fetchone()
+    return _finance_transaction_dict(item)
+
+
+@app.patch('/api/finance/transactions/{transaction_id}')
+def update_finance_transaction(transaction_id: int, payload: Payload):
+    existing = one('SELECT * FROM finance_transactions WHERE id=?', (transaction_id,))
+    if not existing:
+        raise HTTPException(404, 'Transaction not found.')
+    if existing.get('related_bill_id') is not None:
+        raise HTTPException(409, 'This expense is linked to a bill. Edit the bill payment record instead.')
+    data = _validate_finance_transaction(payload.data, existing)
+    with connect() as c:
+        for account_id in (data['account_id'], data.get('to_account_id')):
+            if account_id is not None and not c.execute('SELECT 1 FROM finance_accounts WHERE id=? AND archived=0', (account_id,)).fetchone():
+                raise HTTPException(404, 'Selected financial account is unavailable.')
+        c.execute('''UPDATE finance_transactions SET account_id=?,to_account_id=?,transaction_type=?,amount_mad=?,category=?,description=?,transaction_date=?,notes=? WHERE id=?''',
+                  tuple(data[key] for key in ('account_id','to_account_id','transaction_type','amount_mad','category','description','transaction_date','notes')) + (transaction_id,))
+        item = c.execute('''SELECT t.*,a.name AS account_name,ta.name AS to_account_name
+                            FROM finance_transactions t JOIN finance_accounts a ON a.id=t.account_id
+                            LEFT JOIN finance_accounts ta ON ta.id=t.to_account_id WHERE t.id=?''', (transaction_id,)).fetchone()
+    return _finance_transaction_dict(item)
+
+
+@app.delete('/api/finance/transactions/{transaction_id}')
+def delete_finance_transaction(transaction_id: int):
+    with connect() as c:
+        cur = c.execute('DELETE FROM finance_transactions WHERE id=? AND related_bill_id IS NULL', (transaction_id,))
+    if not cur.rowcount:
+        if one('SELECT 1 FROM finance_transactions WHERE id=?', (transaction_id,)):
+            raise HTTPException(409, 'This expense is linked to a bill. Delete or edit the bill record instead.')
+        raise HTTPException(404, 'Transaction not found.')
+    return {'deleted': True, 'id': transaction_id}
+
+
+@app.get('/api/finance/budgets')
+def finance_budgets(month: str | None = None):
+    month_key = _finance_month(month) if month else date.today().strftime('%Y-%m')
+    with connect() as c:
+        result = []
+        for row in c.execute('SELECT * FROM finance_budgets WHERE month_key=? ORDER BY category', (month_key,)).fetchall():
+            item = dict(row)
+            item['spent_mad'] = float(c.execute('''SELECT COALESCE(SUM(amount_mad),0) FROM finance_transactions
+                                                   WHERE transaction_type='expense' AND category=? AND substr(transaction_date,1,7)=?''',
+                                                (item['category'], month_key)).fetchone()[0] or 0)
+            item['remaining_mad'] = round(float(item['limit_mad']) - item['spent_mad'], 2)
+            item['used_percent'] = round(item['spent_mad'] / float(item['limit_mad']) * 100, 1) if item['limit_mad'] else 0
+            result.append(item)
+    return result
+
+
+@app.post('/api/finance/budgets')
+def save_finance_budget(payload: Payload):
+    data = payload.data
+    category = str(data.get('category') or '').strip()[:80]
+    month_key = _finance_month(data.get('month_key'))
+    if category not in FINANCE_CATEGORIES['expense']:
+        raise HTTPException(400, 'Choose a valid expense category for this budget.')
+    limit = _finance_amount(data.get('limit_mad'), 'Budget limit')
+    with connect() as c:
+        c.execute('''INSERT INTO finance_budgets(category,month_key,limit_mad,notes) VALUES(?,?,?,?)
+                     ON CONFLICT(category,month_key) DO UPDATE SET limit_mad=excluded.limit_mad,notes=excluded.notes''',
+                  (category, month_key, limit, str(data.get('notes') or '')[:500]))
+        result = dict(c.execute('SELECT * FROM finance_budgets WHERE category=? AND month_key=?', (category, month_key)).fetchone())
+        result['spent_mad'] = float(c.execute('''SELECT COALESCE(SUM(amount_mad),0) FROM finance_transactions
+                                                 WHERE transaction_type='expense' AND category=? AND substr(transaction_date,1,7)=?''',
+                                              (category, month_key)).fetchone()[0] or 0)
+        result['remaining_mad'] = round(limit - result['spent_mad'], 2)
+        result['used_percent'] = round(result['spent_mad'] / limit * 100, 1)
+    return result
+
+
+@app.delete('/api/finance/budgets/{budget_id}')
+def delete_finance_budget(budget_id: int):
+    with connect() as c:
+        cur = c.execute('DELETE FROM finance_budgets WHERE id=?', (budget_id,))
+    if not cur.rowcount:
+        raise HTTPException(404, 'Budget not found.')
+    return {'deleted': True, 'id': budget_id}
+
+
+@app.get('/api/finance/overview')
+def finance_overview(month: str | None = None):
+    month_key = _finance_month(month)
+    start = f'{month_key}-01'
+    month_date = datetime.strptime(month_key, '%Y-%m').date()
+    next_month = (month_date.replace(day=28) + timedelta(days=4)).replace(day=1)
+    end = next_month.isoformat()
+    with connect() as c:
+        accounts = []
+        for row in c.execute('SELECT * FROM finance_accounts WHERE archived=0 ORDER BY id').fetchall():
+            account = dict(row)
+            account['balance_mad'] = _finance_account_balance(c, int(account['id']))
+            accounts.append(account)
+        totals = c.execute('''SELECT
+            COALESCE(SUM(CASE WHEN transaction_type='income' THEN amount_mad ELSE 0 END),0) AS income,
+            COALESCE(SUM(CASE WHEN transaction_type='expense' THEN amount_mad ELSE 0 END),0) AS expense,
+            COALESCE(SUM(CASE WHEN transaction_type='transfer' THEN amount_mad ELSE 0 END),0) AS transfers,
+            COUNT(*) AS count
+            FROM finance_transactions WHERE transaction_date>=? AND transaction_date<?''', (start, end)).fetchone()
+        categories = [dict(r) for r in c.execute('''SELECT category,SUM(amount_mad) AS total,COUNT(*) AS count
+            FROM finance_transactions WHERE transaction_type='expense' AND transaction_date>=? AND transaction_date<?
+            GROUP BY category ORDER BY total DESC''', (start, end)).fetchall()]
+        trend = []
+        for offset in range(5, -1, -1):
+            month_index = month_date.year * 12 + (month_date.month - 1) - offset
+            trend_year, month_zero = divmod(month_index, 12)
+            point_month = date(trend_year, month_zero + 1, 1)
+            key = point_month.strftime('%Y-%m')
+            row = c.execute('''SELECT
+                COALESCE(SUM(CASE WHEN transaction_type='income' THEN amount_mad ELSE 0 END),0) AS income,
+                COALESCE(SUM(CASE WHEN transaction_type='expense' THEN amount_mad ELSE 0 END),0) AS expense
+                FROM finance_transactions WHERE substr(transaction_date,1,7)=?''', (key,)).fetchone()
+            trend.append({'month': key, 'income_mad': round(float(row['income'] or 0),2), 'expense_mad': round(float(row['expense'] or 0),2)})
+        recent = [dict(r) for r in c.execute('''SELECT t.*,a.name AS account_name,ta.name AS to_account_name
+            FROM finance_transactions t JOIN finance_accounts a ON a.id=t.account_id
+            LEFT JOIN finance_accounts ta ON ta.id=t.to_account_id
+            ORDER BY t.transaction_date DESC,t.id DESC LIMIT 12''').fetchall()]
+        budgets = []
+        for row in c.execute('SELECT * FROM finance_budgets WHERE month_key=? ORDER BY category', (month_key,)).fetchall():
+            item = dict(row)
+            item['spent_mad'] = float(c.execute('''SELECT COALESCE(SUM(amount_mad),0) FROM finance_transactions
+                WHERE transaction_type='expense' AND category=? AND substr(transaction_date,1,7)=?''', (item['category'], month_key)).fetchone()[0] or 0)
+            item['remaining_mad'] = round(float(item['limit_mad']) - item['spent_mad'], 2)
+            item['used_percent'] = round(item['spent_mad'] / float(item['limit_mad']) * 100, 1)
+            budgets.append(item)
+        unpaid = c.execute("SELECT COUNT(*) AS n,COALESCE(SUM(amount_mad),0) AS total FROM bills WHERE status!='paid'").fetchone()
+        # Daily cash-flow rows are useful for charts without requiring a charting library.
+        daily = [dict(r) for r in c.execute('''SELECT transaction_date AS day,
+            SUM(CASE WHEN transaction_type='income' THEN amount_mad ELSE 0 END) AS income_mad,
+            SUM(CASE WHEN transaction_type='expense' THEN amount_mad ELSE 0 END) AS expense_mad
+            FROM finance_transactions WHERE transaction_date>=? AND transaction_date<?
+            GROUP BY transaction_date ORDER BY transaction_date''', (start, end)).fetchall()]
+    income = round(float(totals['income'] or 0), 2)
+    expense = round(float(totals['expense'] or 0), 2)
+    return {'month': month_key, 'currency': 'MAD', 'income_mad': income, 'expense_mad': expense,
+            'net_mad': round(income-expense,2), 'account_balance_mad': round(sum(a['balance_mad'] for a in accounts),2),
+            'accounts': accounts, 'categories': categories, 'trend': trend, 'daily': daily,
+            'recent_transactions': recent, 'budgets': budgets,
+            'unpaid_bills_count': int(unpaid['n'] or 0), 'unpaid_bills_mad': round(float(unpaid['total'] or 0),2),
+            'transaction_count': int(totals['count'] or 0), 'category_options': FINANCE_CATEGORIES}
+
+
+# Home Assistant uses the supported Supervisor proxy to Core. The token is never
+# returned to clients or included in diagnostics.
+def _ha_api_ready() -> bool:
+    return bool(os.getenv('SUPERVISOR_TOKEN', '').strip())
+
+
+def _ha_validate_target(action_type: str, entity_id: str) -> tuple[str, str]:
+    action_type = str(action_type or 'none').strip().lower()
+    entity_id = str(entity_id or '').strip().lower()
+    expected = {'scene': 'scene', 'automation': 'automation', 'script': 'script'}
+    if action_type not in expected:
+        raise HTTPException(400, 'Choose scene, automation, script or none.')
+    if action_type == 'none':
+        return action_type, ''
+    if not re.fullmatch(r'[a-z0-9_]+\.[a-z0-9_]+', entity_id) or entity_id.split('.',1)[0] != expected[action_type]:
+        raise HTTPException(400, f'Choose a valid {expected[action_type]}. entity_id.')
+    return action_type, entity_id
+
+
+async def _ha_core_request(method: str, path: str, json_body: dict | None = None, client=None):
+    import httpx
+    token = os.getenv('SUPERVISOR_TOKEN', '').strip()
+    if not token:
+        raise RuntimeError('Home Assistant access is not enabled. Add homeassistant_api: true to the XROB add-on configuration, then rebuild and restart it.')
+    url = 'http://supervisor/core/api/' + path.lstrip('/')
+    own_client = client is None
+    session = client or httpx.AsyncClient(timeout=12.0)
+    try:
+        response = await session.request(method, url, headers={'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'}, json=json_body)
+        response.raise_for_status()
+        if response.status_code == 204 or not response.content:
+            return None
+        try:
+            return response.json()
+        except ValueError:
+            return {'message': 'Home Assistant accepted the request.'}
+    finally:
+        if own_client:
+            await session.aclose()
+
+
+@app.get('/api/home-assistant/status')
+async def home_assistant_status():
+    if not _ha_api_ready():
+        return {'available': False, 'connected': False, 'message': 'Enable Home Assistant API access in the XROB add-on configuration.'}
+    try:
+        await _ha_core_request('GET', 'config')
+        return {'available': True, 'connected': True, 'message': 'Connected to Home Assistant Core.'}
+    except Exception as exc:
+        return {'available': True, 'connected': False, 'message': str(exc)[:240]}
+
+
+@app.get('/api/home-assistant/entities')
+async def home_assistant_entities():
+    if not _ha_api_ready():
+        return {'connected': False, 'entities': [], 'message': 'Enable homeassistant_api: true in the add-on configuration.'}
+    try:
+        states = await _ha_core_request('GET', 'states')
+        entities = []
+        for item in states if isinstance(states, list) else []:
+            entity_id = str(item.get('entity_id') or '')
+            domain = entity_id.split('.',1)[0] if '.' in entity_id else ''
+            if domain not in ('scene','automation','script'):
+                continue
+            attributes = item.get('attributes') or {}
+            entities.append({'entity_id': entity_id, 'domain': domain,
+                             'name': str(attributes.get('friendly_name') or entity_id)[:120]})
+        entities.sort(key=lambda value: (value['domain'], value['name'].casefold()))
+        return {'connected': True, 'entities': entities}
+    except Exception as exc:
+        return {'connected': False, 'entities': [], 'message': str(exc)[:240]}
+
+
+async def _execute_routine_ha_action(routine_id: int, timing: str, run_date: str | None = None, manual: bool = False, client=None) -> dict:
+    routine = one('SELECT * FROM routines WHERE id=?', (routine_id,))
+    if not routine:
+        raise HTTPException(404, 'Routine not found.')
+    action_type, entity_id = _ha_validate_target(routine.get('ha_action_type') or 'none', routine.get('ha_entity_id') or '')
+    if action_type == 'none':
+        raise HTTPException(409, 'This routine has no Home Assistant action configured.')
+    configured_timing = str(routine.get('ha_action_timing') or 'due')
+    if not manual and timing not in ('due', 'completed'):
+        raise HTTPException(400, 'Invalid routine action timing.')
+    if not manual and configured_timing not in (timing, 'both'):
+        return {'executed': False, 'skipped': True, 'reason': 'This trigger is not enabled for the routine.'}
+    day_key = str(run_date or date.today().isoformat())
+    action_key = f"routine:{routine_id}:{'manual:'+datetime.now().strftime('%Y%m%d%H%M%S%f') if manual else timing+':'+day_key}"
+    with connect() as c:
+        cursor = c.execute('INSERT OR IGNORE INTO routine_ha_action_log(action_key,routine_id,timing,run_date,entity_id,status) VALUES(?,?,?,?,?,?)',
+                           (action_key, routine_id, 'manual' if manual else timing, day_key, entity_id, 'pending'))
+        if not manual and cursor.rowcount == 0:
+            existing = c.execute('SELECT status,response FROM routine_ha_action_log WHERE action_key=?', (action_key,)).fetchone()
+            return {'executed': bool(existing and existing['status'] == 'success'), 'already_processed': True,
+                    'status': existing['status'] if existing else 'pending',
+                    'message': existing['response'] if existing else 'This scheduled action is already being processed.'}
+    domain = action_type
+    service = 'turn_on' if action_type in ('scene','script') else 'trigger'
+    body: dict[str, Any] = {'entity_id': entity_id}
+    if action_type == 'automation':
+        body['skip_condition'] = False
+    try:
+        result = await _ha_core_request('POST', f'services/{domain}/{service}', body, client=client)
+        message = 'Home Assistant action completed.'
+        with connect() as c:
+            c.execute("UPDATE routine_ha_action_log SET status='success',response=? WHERE action_key=?", (message, action_key))
+        return {'executed': True, 'status': 'success', 'entity_id': entity_id, 'result': result}
+    except Exception as exc:
+        message = str(exc)[:500]
+        with connect() as c:
+            c.execute("UPDATE routine_ha_action_log SET status='failed',response=? WHERE action_key=?", (message, action_key))
+        return {'executed': False, 'status': 'failed', 'entity_id': entity_id, 'message': message}
+
+
+@app.post('/api/routines/{routine_id}/ha-action')
+async def run_routine_ha_action(routine_id: int):
+    result = await _execute_routine_ha_action(routine_id, 'manual', manual=True)
+    if not result.get('executed'):
+        raise HTTPException(502, result.get('message') or 'Home Assistant action could not be executed.')
+    return result
+
+
+async def _process_due_routine_ha_actions(now: datetime, client=None) -> None:
+    current_day = now.date().isoformat()
+    for routine in rows("SELECT id,next_due,routine_time,ha_action_type,ha_action_timing FROM routines WHERE ha_action_type!='none' AND ha_action_type IS NOT NULL"):
+        if str(routine.get('ha_action_timing') or 'due') not in ('due','both'):
+            continue
+        if str(routine.get('next_due') or '') != current_day:
+            continue
+        try:
+            due_time = datetime.strptime(str(routine.get('routine_time') or '10:00'), '%H:%M').time()
+        except ValueError:
+            due_time = time(10, 0)
+        if now.time() < due_time:
+            continue
+        try:
+            await _execute_routine_ha_action(int(routine['id']), 'due', current_day, client=client)
+        except Exception as exc:
+            print(f'Routine Home Assistant action warning for {routine["id"]}: {exc}', flush=True)
+
+
+# End Personal finance and Home Assistant routines
+
 
 @app.get('/api/ha/state')
 def ha_state():
@@ -5452,6 +6199,20 @@ async def _maybe_rotate_mikasa_photo(client, now: datetime | None = None, *, for
     return True
 
 
+async def routine_ha_action_loop():
+    """Run configured due-time Home Assistant actions independently of Telegram polling."""
+    import httpx
+    async with httpx.AsyncClient(timeout=15) as client:
+        while True:
+            try:
+                await _process_due_routine_ha_actions(datetime.now(), client)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                print(f'Home Assistant routine scheduler warning: {type(exc).__name__}: {str(exc)[:180]}', flush=True)
+            await asyncio.sleep(15)
+
+
 async def reminder_loop():
     """Send Telegram reminders, including staged bill notices and four-hour urgent bill follow-ups."""
     import httpx
@@ -5466,6 +6227,7 @@ async def reminder_loop():
                 except Exception as photo_exc:
                     print(f'Mikasa profile-photo rotation warning: {photo_exc}', flush=True)
                 normalize_overdue_routine_dates(today)
+                await _process_due_routine_ha_actions(now, client)
                 reminders = []
                 reminders.extend(build_bill_reminders(now))
                 for t in rows("SELECT * FROM tasks WHERE status!='done' AND due_date IS NOT NULL"):
@@ -7609,7 +8371,7 @@ async def _telegram_command_core(text: str) -> str:
             if len(matches) > 1:
                 return 'Which routine did you complete, love? ' + ', '.join(item['name'] for item in matches[:6])
             return f"I couldn't match '{done_name}' to a saved routine. Send Routines to see your list. Nothing was changed. 🤍"
-        updated = complete_routine(matched['id'])
+        updated = await complete_routine(matched['id'])
         next_due = _telegram_date_label(updated.get('next_due'))
         event_id = one('SELECT id FROM mikasa_progress_events WHERE event_key=?', (f'routine:{int(matched["id"])}:{date.today().isoformat()}',))
         return mikasa_persona.routine_completed(updated['name'], next_due) + "\n\n" + _mikasa_react_to_progress_event(int(event_id['id']) if event_id else None)
@@ -7819,7 +8581,7 @@ def _telegram_capabilities_message() -> str:
         "🏃 FITNESS AND PROGRESS\n• weight 88.2 · treadmill 30 · log workout Upper body.\n"
         "• /fitnessweek · /status · review my day · compare my last 7 days with the previous 7 days.\n\n"
         "🧠 LOCAL MEMORY\n• /memory or 'what do you remember about me' — review saved notes.\n"
-        "• 'remember that I prefer gentle reminders' — save a goal, preference or useful context.\n"
+        "• 'remember that I prefer gentle reminders' — save a preference or useful personal detail.\n"
         "• 'forget gentle reminders' — remove a matching note.\n\n"
         "🌐 WEB RESEARCH\n• search web latest solar battery technology — I return public search-result links and snippets.\n"
         "Only the search terms are sent to DuckDuckGo when you explicitly ask for a web search; your XROB records are not sent. "
@@ -7916,10 +8678,7 @@ def _mikasa_contextual_coaching_tail(raw: str) -> str:
     try:
         snapshot = _mikasa_coaching_snapshot(7)
         memories = _mikasa_memory_items(12)
-        goal = next((item for item in memories if item.get('category') == 'goal'), None)
-        if goal:
-            note = f'I still have this goal saved: “{goal["content"]}”. We can keep the next step small and realistic.'
-        elif snapshot['training_days']:
+        if snapshot['training_days']:
             note = (f'Your last 7 days show {snapshot["training_days"]} training day(s), '
                     f'{snapshot["treadmill_minutes"]:g} treadmill minute(s), and {snapshot["gym_sessions"]} gym session(s). '
                     'That consistency matters more than one perfect day.')
@@ -8367,6 +9126,104 @@ def _mikasa_weight_progress_reply(raw: str) -> str | None:
 
 
 
+async def _mikasa_local_ai_reply(raw: str, deterministic_fallback: str = '') -> str | None:
+    """Use a private Ollama server only for free-form chat; never execute tools or mutate records."""
+    settings = get_mikasa_brain_settings()
+    if not settings.get('local_ai_enabled') or not settings.get('local_ai_url'):
+        return None
+    import httpx
+    # Keep the prompt grounded in concise XROB facts; never expose credentials,
+    # database paths or raw private activity logs to the model.
+    try:
+        app_summary = summary()
+        weight = build_weight_progress()
+        coaching = _mikasa_coaching_snapshot(7)
+        memories = _mikasa_memory_items(12)
+        agenda = build_today_agenda()
+        recent = rows('SELECT user_text,reply_text FROM mikasa_conversation_log ORDER BY id DESC LIMIT 5')
+        today_iso = date.today().isoformat()
+        routines_context = rows('''SELECT name,category,interval_days,next_due,routine_time,last_done
+                                   FROM routines ORDER BY next_due,name LIMIT 20''')
+        tasks_context = rows('''SELECT title,category,priority,due_date,due_time,status
+                                FROM tasks WHERE lower(status)!='done'
+                                ORDER BY COALESCE(due_date,'9999-12-31'),priority DESC LIMIT 15''')
+        events_context = rows('''SELECT title,category,start_at,end_at FROM events
+                                 WHERE substr(start_at,1,10) BETWEEN ? AND ? ORDER BY start_at LIMIT 12''',
+                              (today_iso, (date.today()+timedelta(days=14)).isoformat()))
+        meal_context = rows('''SELECT dm.plan_date,dm.status,r.name,r.calories_kcal
+                               FROM daily_meals dm JOIN recipes r ON r.id=dm.recipe_id
+                               WHERE dm.plan_date BETWEEN ? AND ? ORDER BY dm.plan_date LIMIT 14''',
+                            (today_iso, (date.today()+timedelta(days=13)).isoformat()))
+        finance_context = finance_overview(date.today().strftime('%Y-%m'))
+        finance_summary = {
+            'month': finance_context['month'], 'income_mad': finance_context['income_mad'],
+            'expenses_mad': finance_context['expense_mad'], 'net_mad': finance_context['net_mad'],
+            'account_balance_mad': finance_context['account_balance_mad'],
+            'accounts': [{'name': a['name'], 'type': a['account_type'], 'balance_mad': a['balance_mad']} for a in finance_context['accounts']],
+            'top_expense_categories': finance_context['categories'][:6],
+            'budgets': [{'category': b['category'], 'limit_mad': b['limit_mad'],
+                         'spent_mad': b['spent_mad'], 'remaining_mad': b['remaining_mad']} for b in finance_context['budgets']],
+        }
+        documents_context = rows('''SELECT name,expiry_date FROM documents
+                                    WHERE expiry_date IS NOT NULL AND expiry_date BETWEEN ? AND ?
+                                    ORDER BY expiry_date LIMIT 10''',
+                                 (today_iso, (date.today()+timedelta(days=90)).isoformat()))
+        record_counts = {table: int(one(f'SELECT COUNT(*) AS n FROM {table}')['n'] or 0)
+                         for table in ('tasks','events','routines','weights','treadmill','workouts','bills','documents','recipes','daily_meals')}
+        context = {
+            'today': today_iso,
+            'latest_weight': app_summary.get('latest_weight'),
+            'weight_progress': {key: weight.get(key) for key in ('direction','change_kg','days_between','all_time_change_kg','latest','previous')},
+            'weekly_activity': {key: coaching.get(key) for key in ('treadmill_sessions','treadmill_minutes','treadmill_distance_km','workout_sessions','gym_minutes','active_days','training_streak_days','completed_tasks','completed_routines')},
+            'agenda': {'open_count': agenda.get('open_count'), 'completed_count': agenda.get('completed_count'),
+                       'items': (agenda.get('items') or [])[:10]},
+            'open_tasks': tasks_context, 'upcoming_routines': routines_context,
+            'upcoming_events': events_context, 'meal_plan': meal_context,
+            'finance': finance_summary,
+            'unpaid_bills': {'count': app_summary.get('unpaid_bills'), 'total_mad': app_summary.get('unpaid_total_mad')},
+            'documents_expiring_soon': documents_context,
+            'record_counts': record_counts,
+            'saved_memories': [{'category': m.get('category'), 'content': m.get('content')} for m in memories],
+            'recent_conversation': [{'user': r.get('user_text'), 'assistant': r.get('reply_text')} for r in reversed(recent)],
+        }
+    except Exception as exc:
+        print(f'Mikasa local context warning: {type(exc).__name__}', flush=True)
+        context = {'today': date.today().isoformat(), 'saved_memories': _mikasa_memory_items(8)}
+    system_prompt = (
+        'You are Mikasa, a warm, intelligent personal assistant inside XROB. Respond in English. '
+        'Be natural, specific, concise and varied; greet the user warmly when appropriate. '
+        'Use the supplied XROB context across planner, routines, fitness, meals, finance, bills and documents to understand progress and priorities. Never invent facts, metrics, completed actions or reminders. '
+        'You cannot call tools, change records, trigger Home Assistant actions, pay bills or schedule reminders from this conversation. '
+        'When the user asks for an action, explain which supported XROB action they can use, or ask them to use the relevant validated command. '
+        'Be encouraging without guilt or exaggerated praise. Weight can fluctuate; discuss trends rather than judging a single reading. '
+        'Do not repeat the full context. Respect saved preferences and avoid medical or financial certainty. '
+        'Custom user instructions: ' + str(settings.get('custom_instructions') or '')[:1800]
+    )
+    model = str(settings.get('local_ai_model') or 'qwen3.5:2b-64k')
+    timeout = max(5, min(60, int(settings.get('local_ai_timeout') or 18)))
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.post(settings['local_ai_url'].rstrip('/') + '/api/chat', json={
+                'model': model, 'stream': False,
+                'messages': [
+                    {'role': 'system', 'content': system_prompt + '\n\nCurrent XROB context (JSON):\n' + json.dumps(context, ensure_ascii=False, default=str)[:12000]},
+                    {'role': 'user', 'content': str(raw or '')[:1200]},
+                ],
+                'options': {'temperature': 0.7, 'num_predict': 500},
+            })
+            response.raise_for_status()
+            data = response.json()
+            answer = str((data.get('message') or {}).get('content') or '').strip()
+            answer = re.sub(r'<think>.*?</think>', '', answer, flags=re.S).strip()
+            answer = answer[:4000]
+            if len(answer) < 2:
+                return None
+            return answer
+    except Exception as exc:
+        print(f'Mikasa local AI unavailable; using deterministic response: {type(exc).__name__}: {str(exc)[:180]}', flush=True)
+        return None
+
+
 def _telegram_social_reply(raw: str) -> str | None:
     """Route English social messages and app-aware questions."""
     normalized = mikasa_persona.normalize_english_command(raw)
@@ -8383,7 +9240,7 @@ def _telegram_social_reply(raw: str) -> str | None:
         return weight_reply
     if low in {'how do you work', 'how do you function'}:
         return ('I am Mikasa, the assistant inside XROB. I read the app context supplied to me and perform supported changes through validated handlers. '
-                'I can also search public web results when you explicitly ask, then show you the source links. I do not use a cloud or local language model in this release. '
+                'I can also search public web results when you explicitly ask, then show you the source links. I can optionally use a private Ollama language model for free-form conversation; it is disabled by default and no cloud model is used. '
                 'Requests I cannot match are recorded in the Activity log for review. 💗')
     countdown = _mikasa_event_countdown_reply(normalized)
     if countdown is not None:
@@ -8407,7 +9264,10 @@ def _telegram_social_reply(raw: str) -> str | None:
         return knowledge
     if _is_mikasa_next_step_request(normalized):
         return mikasa_persona.today_agenda_reply(build_today_agenda())
-    return mikasa_persona.social_reply(raw, _mikasa_context_for_message(raw))
+    deterministic = mikasa_persona.social_reply(raw, _mikasa_context_for_message(raw))
+    if get_mikasa_brain_settings().get('local_ai_enabled'):
+        return MIKASA_LOCAL_AI_PREFIX + deterministic
+    return deterministic
 
 
 def _telegram_persona_prefix(raw: str, reply: str) -> str:
@@ -8499,11 +9359,16 @@ async def _telegram_command_impl(text: str, source: str = 'telegram') -> str:
         reply = mikasa_persona.command_reply(raw, management)
         intent = 'record_management'
     elif social is not None:
-        reply = social
+        if social.startswith(MIKASA_LOCAL_AI_PREFIX):
+            fallback_reply = social[len(MIKASA_LOCAL_AI_PREFIX):].strip()
+            reply = await _mikasa_local_ai_reply(raw, fallback_reply) or fallback_reply
+            intent = 'local_ai_conversation' if reply != fallback_reply else 'conversation'
+        else:
+            reply = social
+            intent = 'conversation'
         coaching_tail = _mikasa_contextual_coaching_tail(raw)
         if coaching_tail:
             reply = reply.rstrip() + "\n\n" + coaching_tail
-        intent = 'conversation'
     else:
         reply = await _telegram_command_core(command_text)
         intent = 'app_command'
