@@ -17,7 +17,7 @@ APP_VERSION = '2.0.0'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
-DB = DATA / 'xrob_assistant.db'
+DB = DATA / 'xrob_assistant.db'x
 MIKASA_PHOTO_DIR = DATA / 'mikasa_photos'
 MIKASA_PHOTO_DIR.mkdir(parents=True, exist_ok=True)
 MIKASA_PHOTO_MAX_BYTES = 10 * 1024 * 1024
