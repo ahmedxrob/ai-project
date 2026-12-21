@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '1.5.39'
+APP_VERSION = '2.0.0'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -121,9 +121,9 @@ CREATE TABLE IF NOT EXISTS workouts (id INTEGER PRIMARY KEY, date TEXT NOT NULL,
 CREATE TABLE IF NOT EXISTS workout_plan (id INTEGER PRIMARY KEY, weekday TEXT NOT NULL, name TEXT NOT NULL, notes TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS exercises (id INTEGER PRIMARY KEY, workout_id INTEGER NOT NULL, name TEXT NOT NULL, sets INTEGER DEFAULT 0, reps TEXT DEFAULT '', weight_kg REAL DEFAULT 0, FOREIGN KEY(workout_id) REFERENCES workouts(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS treadmill (id INTEGER PRIMARY KEY, date TEXT NOT NULL, duration_min REAL DEFAULT 0, distance_km REAL DEFAULT 0, speed_kmh REAL DEFAULT 0, incline REAL DEFAULT 0, calories_kcal REAL DEFAULT 0, notes TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
-CREATE TABLE IF NOT EXISTS bills (id INTEGER PRIMARY KEY, name TEXT NOT NULL, amount_mad REAL DEFAULT 0, due_date TEXT NOT NULL, recurrence TEXT DEFAULT 'none', reminder_days INTEGER DEFAULT 3, status TEXT DEFAULT 'unpaid', paid_at TEXT, notes TEXT DEFAULT '', recurrence_day INTEGER, series_id INTEGER, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS bills (id INTEGER PRIMARY KEY, name TEXT NOT NULL, amount_mad REAL DEFAULT 0, due_date TEXT NOT NULL, recurrence TEXT DEFAULT 'none', reminder_days INTEGER DEFAULT 3, status TEXT DEFAULT 'unpaid', paid_at TEXT, notes TEXT DEFAULT '', recurrence_day INTEGER, series_id INTEGER, show_in_finance INTEGER NOT NULL DEFAULT 1, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS documents (id INTEGER PRIMARY KEY, name TEXT NOT NULL, expiry_date TEXT NOT NULL, reminder_days INTEGER DEFAULT 30, reference TEXT DEFAULT '', notes TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
-CREATE TABLE IF NOT EXISTS routines (id INTEGER PRIMARY KEY, name TEXT NOT NULL, interval_days INTEGER DEFAULT 1, last_done TEXT, next_due TEXT, category TEXT DEFAULT 'personal', notes TEXT DEFAULT '', routine_time TEXT DEFAULT '10:00', routine_late_time TEXT DEFAULT NULL, routine_rollover_after_late INTEGER NOT NULL DEFAULT 0, keep_schedule_on_late INTEGER NOT NULL DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS routines (id INTEGER PRIMARY KEY, name TEXT NOT NULL, interval_days INTEGER DEFAULT 1, last_done TEXT, next_due TEXT, category TEXT DEFAULT 'personal', notes TEXT DEFAULT '', routine_time TEXT DEFAULT '10:00', routine_late_time TEXT DEFAULT NULL, routine_rollover_after_late INTEGER NOT NULL DEFAULT 0, keep_schedule_on_late INTEGER NOT NULL DEFAULT 0, routine_group TEXT NOT NULL DEFAULT 'personal', ha_notification_message TEXT NOT NULL DEFAULT '', ha_notify_telegram INTEGER NOT NULL DEFAULT 1, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS routine_logs (id INTEGER PRIMARY KEY, routine_id INTEGER NOT NULL, completed_at TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'manual', FOREIGN KEY(routine_id) REFERENCES routines(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS notification_log (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, item_id INTEGER NOT NULL, reminder_date TEXT NOT NULL, UNIQUE(kind,item_id,reminder_date));
 CREATE TABLE IF NOT EXISTS app_migrations (name TEXT PRIMARY KEY, applied_at TEXT DEFAULT CURRENT_TIMESTAMP);
@@ -253,6 +253,8 @@ CREATE TABLE IF NOT EXISTS routine_ha_action_log (
  entity_id TEXT NOT NULL,
  status TEXT NOT NULL DEFAULT 'pending',
  response TEXT NOT NULL DEFAULT '',
+ notification_sent INTEGER NOT NULL DEFAULT 0,
+ notification_message TEXT NOT NULL DEFAULT '',
  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
  FOREIGN KEY(routine_id) REFERENCES routines(id) ON DELETE CASCADE
 );
@@ -642,6 +644,9 @@ def init_db():
             c.execute('ALTER TABLE bills ADD COLUMN recurrence_day INTEGER')
         if 'series_id' not in bill_columns:
             c.execute('ALTER TABLE bills ADD COLUMN series_id INTEGER')
+        if 'show_in_finance' not in bill_columns:
+            c.execute('ALTER TABLE bills ADD COLUMN show_in_finance INTEGER NOT NULL DEFAULT 1')
+        c.execute('UPDATE bills SET show_in_finance=1 WHERE show_in_finance IS NULL')
         _migrate_legacy_bill_series(c)
         c.execute('CREATE INDEX IF NOT EXISTS idx_bills_series_status_date ON bills(series_id,status,due_date,id)')
         routine_columns = {r['name'] for r in c.execute('PRAGMA table_info(routines)').fetchall()}
@@ -660,6 +665,27 @@ def init_db():
         ):
             if column not in routine_columns:
                 c.execute(f'ALTER TABLE routines ADD COLUMN {column} {declaration}')
+        for column, declaration in (
+            ('routine_group', "TEXT NOT NULL DEFAULT 'personal'"),
+            ('ha_notification_message', "TEXT NOT NULL DEFAULT ''"),
+            ('ha_notify_telegram', 'INTEGER NOT NULL DEFAULT 1'),
+        ):
+            if column not in routine_columns:
+                c.execute(f'ALTER TABLE routines ADD COLUMN {column} {declaration}')
+        # Put existing routines with configured Home Assistant actions in Mikasa's
+        # group; ordinary reminders remain in My routines.
+        group_migration = c.execute("SELECT 1 FROM app_migrations WHERE name='routine_groups_v1'").fetchone()
+        if not group_migration:
+            c.execute("UPDATE routines SET routine_group='mikasa' WHERE COALESCE(ha_action_type,'none')!='none'")
+            c.execute("INSERT INTO app_migrations(name) VALUES('routine_groups_v1')")
+        action_log_columns = {r['name'] for r in c.execute('PRAGMA table_info(routine_ha_action_log)').fetchall()}
+        if 'notification_sent' not in action_log_columns:
+            c.execute('ALTER TABLE routine_ha_action_log ADD COLUMN notification_sent INTEGER NOT NULL DEFAULT 0')
+        if 'notification_message' not in action_log_columns:
+            c.execute("ALTER TABLE routine_ha_action_log ADD COLUMN notification_message TEXT NOT NULL DEFAULT ''")
+        # Remove all model-provider settings from previous releases; XROB 2.0
+        # uses only its bundled deterministic intelligence and local records.
+        c.execute("DELETE FROM telegram_state WHERE key LIKE 'setting:mikasa_local_ai_%'")  # purge retired connection settings
         # Financial data is introduced additively. Existing bills and payments remain untouched.
         if not c.execute('SELECT 1 FROM finance_accounts LIMIT 1').fetchone():
             c.execute("INSERT INTO finance_accounts(name,account_type,currency,opening_balance,notes) VALUES('Cash','cash','MAD',0,'Default account')")
@@ -744,9 +770,9 @@ TABLES = {
  'workouts': ('workouts', ['date','name','notes']),
  'workout_plan': ('workout_plan', ['weekday','name','notes']),
  'treadmill': ('treadmill', ['date','duration_min','distance_km','speed_kmh','incline','calories_kcal','notes']),
- 'bills': ('bills', ['name','amount_mad','due_date','recurrence','reminder_days','status','paid_at','notes']),
+ 'bills': ('bills', ['name','amount_mad','due_date','recurrence','reminder_days','status','paid_at','notes','show_in_finance']),
  'documents': ('documents', ['name','expiry_date','reminder_days','reference','notes']),
- 'routines': ('routines', ['name','interval_days','last_done','next_due','category','notes','routine_time','routine_late_time','routine_rollover_after_late','keep_schedule_on_late','ha_action_type','ha_entity_id','ha_action_timing']),
+ 'routines': ('routines', ['name','interval_days','last_done','next_due','category','notes','routine_time','routine_late_time','routine_rollover_after_late','keep_schedule_on_late','ha_action_type','ha_entity_id','ha_action_timing','routine_group','ha_notification_message','ha_notify_telegram']),
  'recipes': ('recipes', ['name','calories_kcal','ingredients_json','eating_interval_days','batch_plates','meal_source','plates_ready','excluded_weekdays_json','remind_when_empty']),
  'meal_cook_reminders': ('meal_cook_reminders', ['recipe_id','due_date','status']),
  'meal_plans': ('meal_plans', ['plan_date','meal_type','recipe_id','servings','notes']),
@@ -788,7 +814,7 @@ async def add_security_and_cache_headers(request, call_next):
     response.headers.setdefault('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
     response.headers.setdefault(
         'Content-Security-Policy',
-        "default-src 'self'; script-src 'self' 'sha256-pyAM3MT5brLfnuW2Z8mv+ZIlJBl3iYqmCeiFtsHfy6g='; "
+        "default-src 'self'; script-src 'self' 'sha256-HxQu/36I+gRUz8PJXj+clhhiAVguFkaZ4OC008bSc/A='; "
         "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
         "object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
     )
@@ -914,6 +940,8 @@ TELEGRAM_PREFERENCE_DEFAULTS = {
     'mikasa_learning_enabled': '1',
     'mikasa_photo_rotation_enabled': '0',
     'mikasa_photo_rotation_interval': 'weekly',
+    'finance_weekly_report_enabled': '1',
+    'finance_weekly_report_time': '18:00',
 }
 
 
@@ -1843,63 +1871,29 @@ def delete_mikasa_learning(item_id: int):
     return {'deleted': True, 'id': item_id}
 
 
-# Mikasa local behaviour settings and editable knowledge base -----------------
+# Mikasa built-in intelligence settings. No external model runtime is used.
 MIKASA_INTERNAL_PREFIX = '\u2063XROB_INTERNAL\u2063'
-MIKASA_LOCAL_DEFAULTS = {
+MIKASA_BUILTIN_DEFAULTS = {
     'mikasa_language': 'english',
     'mikasa_tone': 'warm',
     'mikasa_custom_instructions': '',
     'mikasa_activity_logging_enabled': '1',
-    'mikasa_local_ai_enabled': '0',
-    'mikasa_local_ai_url': '',
-    'mikasa_local_ai_model': 'qwen3.5:2b-64k',
-    'mikasa_local_ai_timeout': '18',
 }
-MIKASA_LOCAL_AI_PREFIX = '\u2063XROB_LOCAL_AI\u2063'
-
-
-def _validate_local_ollama_url(value: Any) -> str:
-    raw = str(value or '').strip().rstrip('/')
-    if not raw:
-        raise HTTPException(400, 'Enter the private Ollama base URL.')
-    parsed = urlparse(raw)
-    if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
-        raise HTTPException(400, 'Ollama URL must be a private HTTP(S) base URL without credentials or query parameters.')
-    host = parsed.hostname.rstrip('.').lower()
-    allowed_name = host in ('localhost', 'ollama', 'xrob', 'host.docker.internal') or host.endswith('.local') or host.endswith('.lan')
-    try:
-        address = ipaddress.ip_address(host)
-        allowed_ip = address.is_private or address.is_loopback or address.is_link_local
-    except ValueError:
-        allowed_ip = False
-    if not (allowed_name or allowed_ip):
-        raise HTTPException(400, 'For privacy and security, Mikasa can connect only to a private LAN, local or loopback Ollama host.')
-    try:
-        port = parsed.port
-        if port is not None and not 1 <= port <= 65535:
-            raise ValueError()
-    except ValueError:
-        raise HTTPException(400, 'Ollama URL contains an invalid port.')
-    return raw
 
 
 def get_mikasa_brain_settings() -> dict[str, Any]:
-    """Return local assistant settings; an Ollama model is optional and private-network only."""
-    values = {key: _telegram_setting_get(key, default) for key, default in MIKASA_LOCAL_DEFAULTS.items()}
+    """Expose the bundled, deterministic assistant configuration."""
+    values = {key: _telegram_setting_get(key, default) for key, default in MIKASA_BUILTIN_DEFAULTS.items()}
     if values.get('mikasa_language') != 'english':
         _telegram_setting_set('mikasa_language', 'english')
-    enabled = values['mikasa_local_ai_enabled'] == '1'
     return {
-        'runtime': 'local_ollama' if enabled else 'deterministic_local',
+        'runtime': 'built_in',
+        'intelligence_mode': 'bundled_rules_and_memory',
         'language': 'english',
         'tone': values['mikasa_tone'],
         'custom_instructions': mikasa_persona.to_english_text(values['mikasa_custom_instructions']),
         'activity_logging_enabled': values['mikasa_activity_logging_enabled'] == '1',
         'learning_enabled': _telegram_setting_get('mikasa_learning_enabled', '1') == '1',
-        'local_ai_enabled': enabled,
-        'local_ai_url': values['mikasa_local_ai_url'],
-        'local_ai_model': values['mikasa_local_ai_model'],
-        'local_ai_timeout': int(values['mikasa_local_ai_timeout'] or 18),
     }
 
 
@@ -1916,10 +1910,9 @@ def read_mikasa_brain_settings():
 @app.post('/api/mikasa/brain')
 def save_mikasa_brain_settings(payload: Payload):
     data = payload.data
-    updates: dict[str, str] = {}
+    updates: dict[str, str] = {'mikasa_language': 'english'}
     if 'language' in data and str(data['language'] or '').strip().lower() not in ('', 'english'):
         raise HTTPException(400, 'Mikasa supports English only.')
-    updates['mikasa_language'] = 'english'
     if 'tone' in data:
         tone = str(data['tone'] or '').strip().lower()
         if tone not in ('warm', 'balanced', 'direct'):
@@ -1940,52 +1933,9 @@ def save_mikasa_brain_settings(payload: Payload):
         if not isinstance(data['learning_enabled'], bool):
             raise HTTPException(400, 'learning_enabled must be true or false.')
         updates['mikasa_learning_enabled'] = '1' if data['learning_enabled'] else '0'
-    if 'local_ai_enabled' in data:
-        if not isinstance(data['local_ai_enabled'], bool):
-            raise HTTPException(400, 'local_ai_enabled must be true or false.')
-        updates['mikasa_local_ai_enabled'] = '1' if data['local_ai_enabled'] else '0'
-    if 'local_ai_url' in data:
-        url_value = str(data.get('local_ai_url') or '').strip()
-        updates['mikasa_local_ai_url'] = _validate_local_ollama_url(url_value) if url_value else ''
-    if 'local_ai_model' in data:
-        model = str(data.get('local_ai_model') or '').strip()
-        if not model or len(model) > 120 or not re.fullmatch(r'[A-Za-z0-9._:/-]+', model):
-            raise HTTPException(400, 'Enter a valid Ollama model name.')
-        updates['mikasa_local_ai_model'] = model
-    if 'local_ai_timeout' in data:
-        try:
-            timeout = int(data['local_ai_timeout'])
-            if timeout < 5 or timeout > 60: raise ValueError()
-        except (TypeError, ValueError):
-            raise HTTPException(400, 'Local AI timeout must be between 5 and 60 seconds.')
-        updates['mikasa_local_ai_timeout'] = str(timeout)
-    current_enabled = _telegram_setting_get('mikasa_local_ai_enabled', '0') == '1'
-    effective_enabled = updates.get('mikasa_local_ai_enabled', '1' if current_enabled else '0') == '1'
-    effective_url = updates.get('mikasa_local_ai_url', _telegram_setting_get('mikasa_local_ai_url', ''))
-    if effective_enabled and not effective_url:
-        raise HTTPException(400, 'Enter and save your private Ollama URL before enabling local AI.')
     for key, value in updates.items():
         _telegram_setting_set(key, value)
     return read_mikasa_brain_settings()
-
-
-@app.post('/api/mikasa/brain/test')
-async def test_mikasa_local_ai():
-    settings = get_mikasa_brain_settings()
-    if not settings.get('local_ai_url'):
-        raise HTTPException(400, 'Save a private Ollama URL first.')
-    import httpx
-    try:
-        async with httpx.AsyncClient(timeout=min(12, int(settings.get('local_ai_timeout') or 18))) as client:
-            response = await client.get(settings['local_ai_url'].rstrip('/') + '/api/tags')
-            response.raise_for_status()
-            data = response.json()
-            models = [str(item.get('name') or '') for item in data.get('models', []) if isinstance(item, dict)] if isinstance(data, dict) else []
-            model_exists = any(name == settings['local_ai_model'] or name.split(':',1)[0] == settings['local_ai_model'].split(':',1)[0] for name in models)
-            return {'connected': True, 'model_available': model_exists, 'model': settings['local_ai_model'], 'available_models': models[:30],
-                    'message': 'Ollama is reachable.' if model_exists else 'Ollama is reachable, but the configured model was not found in its installed model list.'}
-    except Exception as exc:
-        raise HTTPException(502, f'Could not reach local Ollama: {str(exc)[:220]}')
 
 
 async def _mikasa_localize_for_delivery(message: str) -> str:
@@ -3913,6 +3863,9 @@ def create_resource(resource: str, payload: Payload):
             raise HTTPException(400, 'Bill name is required.')
         data.setdefault('recurrence','none')
         data.setdefault('reminder_days',3)
+        data.setdefault('show_in_finance', 1)
+        raw_visibility = data.get('show_in_finance', 1)
+        data['show_in_finance'] = 1 if raw_visibility is True or str(raw_visibility).strip().lower() in ('1','true','yes','on') else 0
         data['due_date'] = validate_date_field(data.get('due_date'), 'Bill due date')
         if not data['due_date']:
             raise HTTPException(400, 'Bill due date is required.')
@@ -3944,6 +3897,13 @@ def create_resource(resource: str, payload: Payload):
         data.setdefault('ha_action_type', 'none')
         data.setdefault('ha_entity_id', '')
         data.setdefault('ha_action_timing', 'due')
+        data.setdefault('routine_group', 'personal')
+        data.setdefault('ha_notification_message', '')
+        data.setdefault('ha_notify_telegram', 1)
+        if data['routine_group'] not in ('mikasa', 'personal'):
+            raise HTTPException(400, 'Routine group must be Mikasa routines or My routines.')
+        data['ha_notification_message'] = str(data.get('ha_notification_message') or '').strip()[:500]
+        data['ha_notify_telegram'] = 1 if data.get('ha_notify_telegram') is True or str(data.get('ha_notify_telegram')).strip().lower() in ('1','true','yes','on') else 0
         data.setdefault('interval_days', 1)
         data.setdefault('next_due', date.today().isoformat())
         try:
@@ -3959,6 +3919,8 @@ def create_resource(resource: str, payload: Payload):
         validate_routine_schedule(data)
         normalize_routine_rollover(data)
         data['ha_action_type'], data['ha_entity_id'] = _ha_validate_target(data.get('ha_action_type'), data.get('ha_entity_id'))
+        if 'routine_group' not in payload.data and data['ha_action_type'] != 'none':
+            data['routine_group'] = 'mikasa'
         if data.get('ha_action_timing') not in ('due', 'completed', 'both'):
             raise HTTPException(400, 'Home Assistant trigger must be due, completed or both.')
         if data['keep_schedule_on_late'] and data['interval_days'] < 2:
@@ -4194,6 +4156,9 @@ def update_resource(resource: str, item_id: int, payload: Payload):
                 data['recurrence_day'] = date.fromisoformat(data['due_date']).day
         if 'recurrence' in data and data['recurrence'] not in ('none','monthly','quarterly','yearly'):
             raise HTTPException(400, 'Choose a valid bill recurrence.')
+        if 'show_in_finance' in data:
+            raw_visibility = data.get('show_in_finance')
+            data['show_in_finance'] = 1 if raw_visibility is True or str(raw_visibility).strip().lower() in ('1','true','yes','on') else 0
         if 'status' in data and data['status'] not in ('unpaid', 'paid'):
             raise HTTPException(400, 'Bill status must be unpaid or paid.')
         if 'amount_mad' in data:
@@ -4253,6 +4218,13 @@ def update_resource(resource: str, item_id: int, payload: Payload):
         existing_routine = one('SELECT * FROM routines WHERE id=?',(item_id,))
         if not existing_routine:
             raise HTTPException(404, 'Routine not found')
+        if 'routine_group' in data and data['routine_group'] not in ('mikasa','personal'):
+            raise HTTPException(400, 'Routine group must be Mikasa routines or My routines.')
+        if 'ha_notification_message' in data:
+            data['ha_notification_message'] = str(data.get('ha_notification_message') or '').strip()[:500]
+        if 'ha_notify_telegram' in data:
+            raw_notify = data['ha_notify_telegram']
+            data['ha_notify_telegram'] = 1 if raw_notify is True or str(raw_notify).strip().lower() in ('1','true','yes','on') else 0
         if 'interval_days' in data:
             try:
                 raw_interval = float(data['interval_days'])
@@ -4447,7 +4419,8 @@ def update_resource(resource: str, item_id: int, payload: Payload):
             # Keep the linked ledger entry synchronized when a paid bill is edited,
             # and remove it if the user deliberately reopens the bill.
             linked_payment = c.execute('SELECT id,account_id FROM finance_transactions WHERE related_bill_id=?', (item_id,)).fetchone()
-            if effective_status != 'paid':
+            effective_visibility = int(data.get('show_in_finance', existing_bill.get('show_in_finance', 1)) or 0)
+            if effective_status != 'paid' or not effective_visibility:
                 if linked_payment:
                     c.execute('DELETE FROM finance_transactions WHERE related_bill_id=?', (item_id,))
             else:
@@ -4644,7 +4617,15 @@ async def complete_routine(routine_id:int):
     updated = one('SELECT * FROM routines WHERE id=?',(routine_id,))
     ha_result = None
     if str(r.get('ha_action_timing') or 'due') in ('completed', 'both') and str(r.get('ha_action_type') or 'none') != 'none':
-        ha_result = await _execute_routine_ha_action(routine_id, 'completed', today.isoformat())
+        already_ran_due = str(r.get('ha_action_timing') or 'due') == 'both' and bool(one(
+            "SELECT action_key FROM routine_ha_action_log WHERE routine_id=? AND timing='due' AND run_date=? AND status IN ('pending','success') LIMIT 1",
+            (routine_id, today.isoformat()),
+        ))
+        if already_ran_due:
+            ha_result = {'executed': False, 'skipped': True,
+                         'reason': 'Home Assistant already ran for this scheduled occurrence.'}
+        else:
+            ha_result = await _execute_routine_ha_action(routine_id, 'completed', today.isoformat())
     _record_mikasa_progress_event('routine', f'routine:{routine_id}:{today.isoformat()}', str(r['name']),
                                   {'date': today.isoformat(), 'home_assistant_action': ha_result}, today.isoformat())
     if updated is not None and ha_result is not None:
@@ -4774,7 +4755,7 @@ def mark_bill_paid(bill_id: int) -> dict:
         c.execute("UPDATE bills SET status='paid',paid_at=?,series_id=? WHERE id=? AND status!='paid'",
                   (now, series_id, bill_id))
         amount_paid = float(bill.get('amount_mad') or 0)
-        if amount_paid > 0:
+        if amount_paid > 0 and int(bill.get('show_in_finance', 1) or 0):
             account = c.execute('SELECT id FROM finance_accounts WHERE archived=0 ORDER BY id LIMIT 1').fetchone()
             if account:
                 c.execute('''INSERT OR IGNORE INTO finance_transactions(account_id,transaction_type,amount_mad,category,description,transaction_date,notes,related_bill_id)
@@ -4787,9 +4768,9 @@ def mark_bill_paid(bill_id: int) -> dict:
                 (series_id,),
             ).fetchone()
             if not existing_open:
-                c.execute("INSERT INTO bills (name,amount_mad,due_date,recurrence,reminder_days,status,notes,recurrence_day,series_id) VALUES(?,?,?,?,?,?,?,?,?)",
+                c.execute("INSERT INTO bills (name,amount_mad,due_date,recurrence,reminder_days,status,notes,recurrence_day,series_id,show_in_finance) VALUES(?,?,?,?,?,?,?,?,?,?)",
                     (bill['name'], bill['amount_mad'], next_due.isoformat(), recurrence,
-                     bill['reminder_days'], 'unpaid', bill['notes'], anchor_day, series_id))
+                     bill['reminder_days'], 'unpaid', bill['notes'], anchor_day, series_id, int(bill.get('show_in_finance', 1) or 0)))
     return one('SELECT * FROM bills WHERE id=?', (bill_id,))
 
 @app.post('/api/bills/{bill_id}/pay')
@@ -5476,7 +5457,7 @@ def finance_overview(month: str | None = None):
             item['remaining_mad'] = round(float(item['limit_mad']) - item['spent_mad'], 2)
             item['used_percent'] = round(item['spent_mad'] / float(item['limit_mad']) * 100, 1)
             budgets.append(item)
-        unpaid = c.execute("SELECT COUNT(*) AS n,COALESCE(SUM(amount_mad),0) AS total FROM bills WHERE status!='paid'").fetchone()
+        unpaid = c.execute("SELECT COUNT(*) AS n,COALESCE(SUM(amount_mad),0) AS total FROM bills WHERE status!='paid' AND COALESCE(show_in_finance,1)=1").fetchone()
         # Daily cash-flow rows are useful for charts without requiring a charting library.
         daily = [dict(r) for r in c.execute('''SELECT transaction_date AS day,
             SUM(CASE WHEN transaction_type='income' THEN amount_mad ELSE 0 END) AS income_mad,
@@ -5491,6 +5472,115 @@ def finance_overview(month: str | None = None):
             'recent_transactions': recent, 'budgets': budgets,
             'unpaid_bills_count': int(unpaid['n'] or 0), 'unpaid_bills_mad': round(float(unpaid['total'] or 0),2),
             'transaction_count': int(totals['count'] or 0), 'category_options': FINANCE_CATEGORIES}
+
+
+# Weekly Financials report settings and Friday scheduler.
+def _validate_clock_time(value: Any, label: str = 'Report time') -> str:
+    raw = str(value or '').strip()
+    try:
+        datetime.strptime(raw, '%H:%M')
+    except ValueError:
+        raise HTTPException(400, f'{label} must use 24-hour HH:MM format.')
+    return raw
+
+
+@app.get('/api/finance/report-settings')
+def get_finance_report_settings():
+    enabled = _telegram_setting_get('finance_weekly_report_enabled', '1') == '1'
+    report_time = _telegram_setting_get('finance_weekly_report_time', '18:00')
+    try:
+        datetime.strptime(report_time, '%H:%M')
+    except ValueError:
+        report_time = '18:00'
+    today = date.today()
+    days_until_friday = (4 - today.weekday()) % 7
+    next_friday = today + timedelta(days=days_until_friday)
+    if days_until_friday == 0 and datetime.now().strftime('%H:%M') >= report_time:
+        next_friday = today + timedelta(days=7)
+    return {'enabled': enabled, 'frequency': 'weekly', 'weekday': 'Friday', 'time': report_time,
+            'next_report_date': next_friday.isoformat(), 'telegram_configured': bool(TOKEN and ALLOWED_CHAT)}
+
+
+@app.post('/api/finance/report-settings')
+def save_finance_report_settings(payload: Payload):
+    data = payload.data
+    if 'enabled' in data:
+        if not isinstance(data['enabled'], bool):
+            raise HTTPException(400, 'enabled must be true or false.')
+        _telegram_setting_set('finance_weekly_report_enabled', '1' if data['enabled'] else '0')
+    if 'time' in data:
+        _telegram_setting_set('finance_weekly_report_time', _validate_clock_time(data['time']))
+    return get_finance_report_settings()
+
+
+def build_finance_weekly_report(report_friday: date) -> str:
+    # Create a grounded seven-day financial digest for Friday Telegram delivery.
+    period_end = report_friday - timedelta(days=1)
+    period_start = period_end - timedelta(days=6)
+    with connect() as c:
+        totals = c.execute('''SELECT
+            COALESCE(SUM(CASE WHEN transaction_type='income' THEN amount_mad ELSE 0 END),0) AS income,
+            COALESCE(SUM(CASE WHEN transaction_type='expense' THEN amount_mad ELSE 0 END),0) AS expenses,
+            COUNT(*) AS count
+            FROM finance_transactions WHERE transaction_date BETWEEN ? AND ?''',
+            (period_start.isoformat(), period_end.isoformat())).fetchone()
+        balances = c.execute('''SELECT COALESCE(SUM(
+            a.opening_balance + COALESCE((SELECT SUM(CASE
+              WHEN t.transaction_type='income' AND t.account_id=a.id THEN t.amount_mad
+              WHEN t.transaction_type='expense' AND t.account_id=a.id THEN -t.amount_mad
+              WHEN t.transaction_type='transfer' AND t.account_id=a.id THEN -t.amount_mad
+              WHEN t.transaction_type='transfer' AND t.to_account_id=a.id THEN t.amount_mad
+              ELSE 0 END) FROM finance_transactions t),0)),0)
+            FROM finance_accounts a WHERE a.archived=0''').fetchone()[0]
+        bills = c.execute('''SELECT name,due_date,amount_mad FROM bills
+            WHERE status!='paid' AND COALESCE(show_in_finance,1)=1 AND due_date BETWEEN ? AND ?
+            ORDER BY due_date,name LIMIT 8''',
+            (report_friday.isoformat(), (report_friday + timedelta(days=6)).isoformat())).fetchall()
+    income = round(float(totals['income'] or 0), 2)
+    expenses = round(float(totals['expenses'] or 0), 2)
+    net = round(income-expenses, 2)
+    lines = [
+        '💰 WEEKLY FINANCIAL REPORT',
+        f'{period_start.strftime("%d %b")} – {period_end.strftime("%d %b %Y")}',
+        '',
+        f'Income: {income:.2f} MAD',
+        f'Expenses: {expenses:.2f} MAD',
+        f'Net cash flow: {net:+.2f} MAD',
+        f'Active account balance: {float(balances or 0):.2f} MAD',
+        f'Transactions recorded: {int(totals["count"] or 0)}',
+    ]
+    if bills:
+        lines.extend(['', 'Bills due in the next 7 days:'])
+        for bill in bills:
+            amount = f' · {float(bill["amount_mad"] or 0):.2f} MAD' if float(bill['amount_mad'] or 0) > 0 else ''
+            lines.append(f'• {bill["name"]} · {date.fromisoformat(bill["due_date"]).strftime("%d %b")}{amount}')
+    else:
+        lines.extend(['', 'No Financials-visible bills are due in the next 7 days.'])
+    lines.extend(['', 'This report uses only transactions and bills saved in XROB.'])
+    return '\n'.join(lines)
+
+
+async def _send_finance_weekly_report_if_due(client, now: datetime) -> None:
+    if _telegram_setting_get('finance_weekly_report_enabled', '1') != '1':
+        return
+    if not TOKEN or not ALLOWED_CHAT or now.weekday() != 4:
+        return
+    report_time = _telegram_setting_get('finance_weekly_report_time', '18:00')
+    try:
+        scheduled = datetime.strptime(report_time, '%H:%M').time()
+    except ValueError:
+        scheduled = time(18, 0)
+    if now.time() < scheduled:
+        return
+    report_key = now.date().isoformat()
+    if _telegram_setting_get('finance_weekly_report_last_sent', '') == report_key:
+        return
+    try:
+        message = build_finance_weekly_report(now.date())
+        await _send_telegram_text(client, message, context='finance_report', add_voice=False)
+        _telegram_setting_set('finance_weekly_report_last_sent', report_key)
+    except Exception as exc:
+        print(f'Weekly Financials report delivery warning: {type(exc).__name__}: {str(exc)[:180]}', flush=True)
 
 
 # Home Assistant uses the supported Supervisor proxy to Core. The token is never
@@ -5566,7 +5656,66 @@ async def home_assistant_entities():
         return {'connected': False, 'entities': [], 'message': str(exc)[:240]}
 
 
-async def _execute_routine_ha_action(routine_id: int, timing: str, run_date: str | None = None, manual: bool = False, client=None) -> dict:
+async def _deliver_routine_ha_notification(routine_id: int, action_key: str, client=None) -> bool:
+    # Send the configured one-line routine notification without added persona wording.
+    if not TOKEN or not ALLOWED_CHAT:
+        with connect() as c:
+            c.execute("UPDATE routine_ha_action_log SET notification_sent=1,notification_message='Telegram is not configured; notification skipped.' WHERE action_key=?", (action_key,))
+        return False
+    routine = one('SELECT name,ha_notification_message,ha_notify_telegram FROM routines WHERE id=?', (routine_id,))
+    if not routine or not int(routine.get('ha_notify_telegram', 1) or 0):
+        with connect() as c:
+            c.execute('UPDATE routine_ha_action_log SET notification_sent=1 WHERE action_key=?', (action_key,))
+        return False
+    message = str(routine.get('ha_notification_message') or '').strip()
+    if not message:
+        message = f'I started {str(routine.get("name") or "your routine").strip()}.'
+    try:
+        if client is not None:
+            await _send_telegram_text(client, message[:500], context='routine_action', add_voice=False)
+        else:
+            import httpx
+            async with httpx.AsyncClient(timeout=15) as notification_client:
+                await _send_telegram_text(notification_client, message[:500], context='routine_action', add_voice=False)
+        with connect() as c:
+            c.execute('UPDATE routine_ha_action_log SET notification_sent=1,notification_message=? WHERE action_key=?',
+                      (message[:500], action_key))
+        return True
+    except Exception as exc:
+        with connect() as c:
+            c.execute('UPDATE routine_ha_action_log SET notification_message=? WHERE action_key=?',
+                      (f'{message[:350]} [delivery pending: {str(exc)[:120]}]', action_key))
+        print(f'Routine Telegram notification warning for {routine_id}: {type(exc).__name__}: {str(exc)[:160]}', flush=True)
+        return False
+
+
+def _complete_due_routine_after_ha_success(routine_id: int, scheduled_date: str, completed_on: date) -> bool:
+    """Record a successful scheduled HA run and advance that recurring routine once."""
+    try:
+        scheduled = date.fromisoformat(str(scheduled_date))
+    except (TypeError, ValueError):
+        return False
+    completed_key = completed_on.isoformat()
+    with connect() as c:
+        c.execute('BEGIN IMMEDIATE')
+        current = c.execute('SELECT * FROM routines WHERE id=?', (routine_id,)).fetchone()
+        # The user may have edited/completed/rescheduled the routine while the
+        # Home Assistant service call was in flight. Never overwrite that newer state.
+        if not current or str(current['next_due'] or '') != scheduled.isoformat():
+            return False
+        routine_data = dict(current)
+        next_due = routine_next_due_after_completion(routine_data, completed_on, scheduled.isoformat())
+        c.execute("INSERT OR IGNORE INTO routine_logs(routine_id,completed_at,source) VALUES(?,?,'home_assistant')",
+                  (routine_id, completed_key))
+        updated = c.execute("""UPDATE routines SET last_done=?,next_due=?
+                               WHERE id=? AND next_due=?""",
+                            (completed_key, next_due, routine_id, scheduled.isoformat()))
+        return updated.rowcount == 1
+
+
+async def _execute_routine_ha_action(routine_id: int, timing: str, run_date: str | None = None,
+                                     manual: bool = False, client=None,
+                                     completed_on: date | None = None) -> dict:
     routine = one('SELECT * FROM routines WHERE id=?', (routine_id,))
     if not routine:
         raise HTTPException(404, 'Routine not found.')
@@ -5580,9 +5729,10 @@ async def _execute_routine_ha_action(routine_id: int, timing: str, run_date: str
         return {'executed': False, 'skipped': True, 'reason': 'This trigger is not enabled for the routine.'}
     day_key = str(run_date or date.today().isoformat())
     action_key = f"routine:{routine_id}:{'manual:'+datetime.now().strftime('%Y%m%d%H%M%S%f') if manual else timing+':'+day_key}"
+    log_day_key = (completed_on or date.today()).isoformat() if not manual and timing == 'due' else day_key
     with connect() as c:
         cursor = c.execute('INSERT OR IGNORE INTO routine_ha_action_log(action_key,routine_id,timing,run_date,entity_id,status) VALUES(?,?,?,?,?,?)',
-                           (action_key, routine_id, 'manual' if manual else timing, day_key, entity_id, 'pending'))
+                           (action_key, routine_id, 'manual' if manual else timing, log_day_key, entity_id, 'pending'))
         if not manual and cursor.rowcount == 0:
             existing = c.execute('SELECT status,response FROM routine_ha_action_log WHERE action_key=?', (action_key,)).fetchone()
             return {'executed': bool(existing and existing['status'] == 'success'), 'already_processed': True,
@@ -5597,13 +5747,32 @@ async def _execute_routine_ha_action(routine_id: int, timing: str, run_date: str
         result = await _ha_core_request('POST', f'services/{domain}/{service}', body, client=client)
         message = 'Home Assistant action completed.'
         with connect() as c:
-            c.execute("UPDATE routine_ha_action_log SET status='success',response=? WHERE action_key=?", (message, action_key))
-        return {'executed': True, 'status': 'success', 'entity_id': entity_id, 'result': result}
+            c.execute("UPDATE routine_ha_action_log SET status='success',response=?,notification_sent=0 WHERE action_key=?", (message, action_key))
+        routine_advanced = False
+        if not manual and timing == 'due':
+            routine_advanced = _complete_due_routine_after_ha_success(
+                routine_id, day_key, completed_on or date.today())
+        notice_sent = await _deliver_routine_ha_notification(routine_id, action_key, client=client)
+        return {'executed': True, 'status': 'success', 'entity_id': entity_id,
+                'routine_advanced': routine_advanced,
+                'notification_sent': notice_sent, 'result': result}
     except Exception as exc:
         message = str(exc)[:500]
         with connect() as c:
             c.execute("UPDATE routine_ha_action_log SET status='failed',response=? WHERE action_key=?", (message, action_key))
         return {'executed': False, 'status': 'failed', 'entity_id': entity_id, 'message': message}
+
+
+async def _retry_pending_routine_ha_notifications(client=None) -> None:
+    # Retry notification-only failures without ever repeating the HA action.
+    if not TOKEN or not ALLOWED_CHAT:
+        return
+    pending = rows('''SELECT l.action_key,l.routine_id FROM routine_ha_action_log l
+        JOIN routines r ON r.id=l.routine_id
+        WHERE l.status='success' AND l.notification_sent=0 AND COALESCE(r.ha_notify_telegram,1)=1
+        ORDER BY l.created_at,l.action_key LIMIT 10''')
+    for item in pending:
+        await _deliver_routine_ha_notification(int(item['routine_id']), str(item['action_key']), client=client)
 
 
 @app.post('/api/routines/{routine_id}/ha-action')
@@ -5619,7 +5788,12 @@ async def _process_due_routine_ha_actions(now: datetime, client=None) -> None:
     for routine in rows("SELECT id,next_due,routine_time,ha_action_type,ha_action_timing FROM routines WHERE ha_action_type!='none' AND ha_action_type IS NOT NULL"):
         if str(routine.get('ha_action_timing') or 'due') not in ('due','both'):
             continue
-        if str(routine.get('next_due') or '') != current_day:
+        scheduled_day = str(routine.get('next_due') or '')
+        if not scheduled_day or scheduled_day > current_day:
+            continue
+        try:
+            date.fromisoformat(scheduled_day)
+        except ValueError:
             continue
         try:
             due_time = datetime.strptime(str(routine.get('routine_time') or '10:00'), '%H:%M').time()
@@ -5628,7 +5802,8 @@ async def _process_due_routine_ha_actions(now: datetime, client=None) -> None:
         if now.time() < due_time:
             continue
         try:
-            await _execute_routine_ha_action(int(routine['id']), 'due', current_day, client=client)
+            await _execute_routine_ha_action(int(routine['id']), 'due', scheduled_day,
+                                             client=client, completed_on=now.date())
         except Exception as exc:
             print(f'Routine Home Assistant action warning for {routine["id"]}: {exc}', flush=True)
 
@@ -5928,14 +6103,13 @@ def _telegram_split_message(message: str, max_units: int = 3900) -> list[str]:
 
 
 async def _send_telegram_text(client, message: str, *, chat_id: str | None = None,
-                             reply_markup: dict | None = None, context: str = 'notification') -> None:
+                             reply_markup: dict | None = None, context: str = 'notification',
+                             add_voice: bool = True) -> None:
     """Single safe, rich-text Telegram gateway with chunking and parse fallback."""
     localized = await _mikasa_localize_for_delivery(str(message or '').strip())
     language = get_mikasa_brain_settings()['language']
-    plain_text = mikasa_persona.to_english_text(
-        localized if language != 'english'
-        else mikasa_persona.ensure_voice(localized, context=context)
-    )
+    voiced = mikasa_persona.ensure_voice(localized, context=context) if add_voice else localized
+    plain_text = mikasa_persona.to_english_text(voiced)
     chunks = _telegram_split_message(plain_text)
     if not chunks:
         return
@@ -5999,6 +6173,7 @@ async def _send_scheduled_mikasa_messages(client, now: datetime) -> None:
             _telegram_setting_set('playful_messages_last_sent', now.date().isoformat())
         except Exception as exc:
             print(f'Mikasa playful message warning: {exc}', flush=True)
+    await _send_finance_weekly_report_if_due(client, now)
 
 
 def _mikasa_photo_interval_days(value: str | None = None) -> int:
@@ -6206,6 +6381,7 @@ async def routine_ha_action_loop():
         while True:
             try:
                 await _process_due_routine_ha_actions(datetime.now(), client)
+                await _retry_pending_routine_ha_notifications(client)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -7137,15 +7313,15 @@ def _mikasa_app_knowledge_reply(raw: str) -> str | None:
     architecture_queries = {
         'how do you work', 'how do you think', 'are you connected to an ai model',
         'do you use chatgpt', 'are you using a language model', 'do you use cloud ai',
-        'do you use ollama', 'do you use openai', 'what ai model do you use',
+        'do you use openai', 'what ai model do you use',
         'are you a real ai assistant',
     }
     if low in architecture_queries:
         return (
-            "I'm Mikasa, the XROB assistant, love. My app actions and personal-record analysis run through deterministic local rules and XROB's validated command router; "
-            "I do not use ChatGPT, an OpenAI API, Ollama or another language model in this release. When you explicitly ask me to search the web, "
-            "I send only that search query to a public DuckDuckGo search endpoint and return source links/snippets. I never send your XROB database or personal records "
-            "to the search provider. Unmatched requests are recorded in the Activity log for review. 🤍"
+            "I'm Mikasa, the assistant built into XROB, love. My understanding, app actions and personal-record analysis run inside XROB through its bundled intent rules, "
+            "validated command router, saved memories and your live application records. There is no separate model service to configure. When you explicitly ask me to search the web, "
+            "I send only that search query to a public search endpoint and return source links/snippets. I never send your XROB database or personal records "
+            "to the search provider. Unmatched requests are recorded in the Activity log so the app's built-in knowledge can be improved. 🤍"
         )
 
     meal_rule_queries = {
@@ -9126,104 +9302,6 @@ def _mikasa_weight_progress_reply(raw: str) -> str | None:
 
 
 
-async def _mikasa_local_ai_reply(raw: str, deterministic_fallback: str = '') -> str | None:
-    """Use a private Ollama server only for free-form chat; never execute tools or mutate records."""
-    settings = get_mikasa_brain_settings()
-    if not settings.get('local_ai_enabled') or not settings.get('local_ai_url'):
-        return None
-    import httpx
-    # Keep the prompt grounded in concise XROB facts; never expose credentials,
-    # database paths or raw private activity logs to the model.
-    try:
-        app_summary = summary()
-        weight = build_weight_progress()
-        coaching = _mikasa_coaching_snapshot(7)
-        memories = _mikasa_memory_items(12)
-        agenda = build_today_agenda()
-        recent = rows('SELECT user_text,reply_text FROM mikasa_conversation_log ORDER BY id DESC LIMIT 5')
-        today_iso = date.today().isoformat()
-        routines_context = rows('''SELECT name,category,interval_days,next_due,routine_time,last_done
-                                   FROM routines ORDER BY next_due,name LIMIT 20''')
-        tasks_context = rows('''SELECT title,category,priority,due_date,due_time,status
-                                FROM tasks WHERE lower(status)!='done'
-                                ORDER BY COALESCE(due_date,'9999-12-31'),priority DESC LIMIT 15''')
-        events_context = rows('''SELECT title,category,start_at,end_at FROM events
-                                 WHERE substr(start_at,1,10) BETWEEN ? AND ? ORDER BY start_at LIMIT 12''',
-                              (today_iso, (date.today()+timedelta(days=14)).isoformat()))
-        meal_context = rows('''SELECT dm.plan_date,dm.status,r.name,r.calories_kcal
-                               FROM daily_meals dm JOIN recipes r ON r.id=dm.recipe_id
-                               WHERE dm.plan_date BETWEEN ? AND ? ORDER BY dm.plan_date LIMIT 14''',
-                            (today_iso, (date.today()+timedelta(days=13)).isoformat()))
-        finance_context = finance_overview(date.today().strftime('%Y-%m'))
-        finance_summary = {
-            'month': finance_context['month'], 'income_mad': finance_context['income_mad'],
-            'expenses_mad': finance_context['expense_mad'], 'net_mad': finance_context['net_mad'],
-            'account_balance_mad': finance_context['account_balance_mad'],
-            'accounts': [{'name': a['name'], 'type': a['account_type'], 'balance_mad': a['balance_mad']} for a in finance_context['accounts']],
-            'top_expense_categories': finance_context['categories'][:6],
-            'budgets': [{'category': b['category'], 'limit_mad': b['limit_mad'],
-                         'spent_mad': b['spent_mad'], 'remaining_mad': b['remaining_mad']} for b in finance_context['budgets']],
-        }
-        documents_context = rows('''SELECT name,expiry_date FROM documents
-                                    WHERE expiry_date IS NOT NULL AND expiry_date BETWEEN ? AND ?
-                                    ORDER BY expiry_date LIMIT 10''',
-                                 (today_iso, (date.today()+timedelta(days=90)).isoformat()))
-        record_counts = {table: int(one(f'SELECT COUNT(*) AS n FROM {table}')['n'] or 0)
-                         for table in ('tasks','events','routines','weights','treadmill','workouts','bills','documents','recipes','daily_meals')}
-        context = {
-            'today': today_iso,
-            'latest_weight': app_summary.get('latest_weight'),
-            'weight_progress': {key: weight.get(key) for key in ('direction','change_kg','days_between','all_time_change_kg','latest','previous')},
-            'weekly_activity': {key: coaching.get(key) for key in ('treadmill_sessions','treadmill_minutes','treadmill_distance_km','workout_sessions','gym_minutes','active_days','training_streak_days','completed_tasks','completed_routines')},
-            'agenda': {'open_count': agenda.get('open_count'), 'completed_count': agenda.get('completed_count'),
-                       'items': (agenda.get('items') or [])[:10]},
-            'open_tasks': tasks_context, 'upcoming_routines': routines_context,
-            'upcoming_events': events_context, 'meal_plan': meal_context,
-            'finance': finance_summary,
-            'unpaid_bills': {'count': app_summary.get('unpaid_bills'), 'total_mad': app_summary.get('unpaid_total_mad')},
-            'documents_expiring_soon': documents_context,
-            'record_counts': record_counts,
-            'saved_memories': [{'category': m.get('category'), 'content': m.get('content')} for m in memories],
-            'recent_conversation': [{'user': r.get('user_text'), 'assistant': r.get('reply_text')} for r in reversed(recent)],
-        }
-    except Exception as exc:
-        print(f'Mikasa local context warning: {type(exc).__name__}', flush=True)
-        context = {'today': date.today().isoformat(), 'saved_memories': _mikasa_memory_items(8)}
-    system_prompt = (
-        'You are Mikasa, a warm, intelligent personal assistant inside XROB. Respond in English. '
-        'Be natural, specific, concise and varied; greet the user warmly when appropriate. '
-        'Use the supplied XROB context across planner, routines, fitness, meals, finance, bills and documents to understand progress and priorities. Never invent facts, metrics, completed actions or reminders. '
-        'You cannot call tools, change records, trigger Home Assistant actions, pay bills or schedule reminders from this conversation. '
-        'When the user asks for an action, explain which supported XROB action they can use, or ask them to use the relevant validated command. '
-        'Be encouraging without guilt or exaggerated praise. Weight can fluctuate; discuss trends rather than judging a single reading. '
-        'Do not repeat the full context. Respect saved preferences and avoid medical or financial certainty. '
-        'Custom user instructions: ' + str(settings.get('custom_instructions') or '')[:1800]
-    )
-    model = str(settings.get('local_ai_model') or 'qwen3.5:2b-64k')
-    timeout = max(5, min(60, int(settings.get('local_ai_timeout') or 18)))
-    try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            response = await client.post(settings['local_ai_url'].rstrip('/') + '/api/chat', json={
-                'model': model, 'stream': False,
-                'messages': [
-                    {'role': 'system', 'content': system_prompt + '\n\nCurrent XROB context (JSON):\n' + json.dumps(context, ensure_ascii=False, default=str)[:12000]},
-                    {'role': 'user', 'content': str(raw or '')[:1200]},
-                ],
-                'options': {'temperature': 0.7, 'num_predict': 500},
-            })
-            response.raise_for_status()
-            data = response.json()
-            answer = str((data.get('message') or {}).get('content') or '').strip()
-            answer = re.sub(r'<think>.*?</think>', '', answer, flags=re.S).strip()
-            answer = answer[:4000]
-            if len(answer) < 2:
-                return None
-            return answer
-    except Exception as exc:
-        print(f'Mikasa local AI unavailable; using deterministic response: {type(exc).__name__}: {str(exc)[:180]}', flush=True)
-        return None
-
-
 def _telegram_social_reply(raw: str) -> str | None:
     """Route English social messages and app-aware questions."""
     normalized = mikasa_persona.normalize_english_command(raw)
@@ -9240,7 +9318,7 @@ def _telegram_social_reply(raw: str) -> str | None:
         return weight_reply
     if low in {'how do you work', 'how do you function'}:
         return ('I am Mikasa, the assistant inside XROB. I read the app context supplied to me and perform supported changes through validated handlers. '
-                'I can also search public web results when you explicitly ask, then show you the source links. I can optionally use a private Ollama language model for free-form conversation; it is disabled by default and no cloud model is used. '
+                'I use XROB built-in rules, your saved memories and your live records to understand your plans and progress. I do not connect to an external AI model. '
                 'Requests I cannot match are recorded in the Activity log for review. 💗')
     countdown = _mikasa_event_countdown_reply(normalized)
     if countdown is not None:
@@ -9265,8 +9343,6 @@ def _telegram_social_reply(raw: str) -> str | None:
     if _is_mikasa_next_step_request(normalized):
         return mikasa_persona.today_agenda_reply(build_today_agenda())
     deterministic = mikasa_persona.social_reply(raw, _mikasa_context_for_message(raw))
-    if get_mikasa_brain_settings().get('local_ai_enabled'):
-        return MIKASA_LOCAL_AI_PREFIX + deterministic
     return deterministic
 
 
@@ -9359,13 +9435,8 @@ async def _telegram_command_impl(text: str, source: str = 'telegram') -> str:
         reply = mikasa_persona.command_reply(raw, management)
         intent = 'record_management'
     elif social is not None:
-        if social.startswith(MIKASA_LOCAL_AI_PREFIX):
-            fallback_reply = social[len(MIKASA_LOCAL_AI_PREFIX):].strip()
-            reply = await _mikasa_local_ai_reply(raw, fallback_reply) or fallback_reply
-            intent = 'local_ai_conversation' if reply != fallback_reply else 'conversation'
-        else:
-            reply = social
-            intent = 'conversation'
+        reply = social
+        intent = 'conversation'
         coaching_tail = _mikasa_contextual_coaching_tail(raw)
         if coaching_tail:
             reply = reply.rstrip() + "\n\n" + coaching_tail
