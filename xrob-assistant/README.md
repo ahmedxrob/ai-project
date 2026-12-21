@@ -1,8 +1,8 @@
-# XROB Assistant 2.0.0
+# XROB Assistant 2.0.1
 
 XROB Assistant is a local-first personal life manager for planning, recurring routines, meals, fitness, bills, personal finance and Home Assistant actions. Mikasa is built into the application and works through bundled intent rules, validated command handlers, saved memories and live XROB records. There is no model server, model download or external AI runtime to configure.
 
-## Release 2.0.0
+## Release 2.0.1 hotfix
 
 ### Mikasa built-in intelligence
 - Removed the optional external conversational-model integration and its settings UI. Old saved connection settings are purged during the database migration.
@@ -56,3 +56,10 @@ python -m py_compile rootfs/main.py rootfs/mikasa_persona.py
 ```
 
 Browser rendering, live Telegram message delivery and Home Assistant scene/automation execution still require deployment testing on the user's Home Assistant installation.
+
+
+### 2.0.1 dashboard bootstrap hotfix
+- Moved the dashboard application JavaScript into a versioned same-origin `/static/app.js` asset instead of relying on a large inline script and a manually maintained CSP hash.
+- Added an early startup watchdog and a visible Retry connection banner if JavaScript fails to initialize or the API does not respond.
+- Added bounded API request timeouts and made the connection status update as soon as the summary endpoint responds.
+- The API status in the sidebar can now be clicked or keyboard-activated to retry the dashboard refresh.
