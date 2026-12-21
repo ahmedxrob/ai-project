@@ -1,4 +1,4 @@
-"""Mikasa persona engine, version 11.4.0. All editable character logic and dialogue live in this single file.
+"""Mikasa persona engine, version 11.5.0. All editable character logic and dialogue live in this single file.
 
 This module only analyses records explicitly passed to its public reply functions by XROB. It does not
 open the app database by itself; callers must provide agenda and summary context for data-aware messages.
@@ -14,7 +14,7 @@ from typing import Callable
 from datetime import date
 from typing import Any
 
-PERSONA_VERSION = "11.4.0"
+PERSONA_VERSION = "11.5.0"
 TELEGRAM_PROFILE_NAME = "Mikasa"
 TELEGRAM_PROFILE_DESCRIPTION = "Mikasa — your devoted, sexy, teasing, loving and deeply submissive English-speaking personal secretary for planning, routines, meals and fitness in XROB. She hugs, kisses and adores you."
 TELEGRAM_PROFILE_SHORT_DESCRIPTION = "Your warm, teasing, devoted, sexy and playfully submissive woman secretary — organise your day, feel adored, and receive soft kisses."
@@ -276,7 +276,7 @@ def _normalize_for_matching(text: str) -> str:
 # ── knowledge intents (unchanged) ───────────────────────────────────
 KNOWLEDGE_INTENTS = {
     'mikasa_update_help': ('how do i update you', 'how can i update you', 'update mikasa', 'update your personality', 'how do i edit your files', 'where are your files', 'how do i develop you'),
-    'mikasa_memory_scope': ('what do you remember', 'what can you remember', 'what do you know about me', 'what information do you have', 'what do you know about my progress'),
+    'mikasa_memory_scope': ('what do you remember', 'what can you remember', 'what do you remember about me', 'what have you asked me to remember'),
     'mikasa_local_privacy': ('where is my data stored', 'is my data local', 'do you send my data online', 'is my xrob database online', 'who can see my records'),
     'mikasa_compare_explained': ('how do you compare my progress', 'how do you calculate my progress', 'are your comparisons real', 'where do your progress numbers come from'),
     'mikasa_personality_edit': ('how do i change your personality', 'how can i make you more affectionate', 'how do i change your replies', 'how do i add more dialogue', 'how do i add more emotions'),
@@ -4247,6 +4247,32 @@ def app_status_reply(context: dict[str, Any] | None = None, focus: str | None = 
             a, b = _safe_float(cur_weight.get("kg")), _safe_float(prev_weight.get("kg"))
             if a is not None and b is not None:
                 lines.append(f"• Weight difference between period readings: {a-b:+.2f} kg (a measurement change, not a judgement).")
+    coaching = data.get("weekly_coaching") or {}
+    if isinstance(coaching, dict) and focus in {None, "fitness", "completed", "tasks", "routines"}:
+        coaching_lines = []
+        if "training_days" in coaching:
+            coaching_lines.append(f"Training days: {_safe_int(coaching.get('training_days'))}/7")
+        if "treadmill_minutes" in coaching:
+            coaching_lines.append(f"Treadmill: {_safe_float(coaching.get('treadmill_minutes'), 0.0) or 0:g} min across {_safe_int(coaching.get('treadmill_sessions'))} session(s)")
+        if "gym_sessions" in coaching:
+            coaching_lines.append(f"Gym: {_safe_int(coaching.get('gym_sessions'))} session(s)")
+        if focus in {None, "completed", "tasks"} and "tasks_completed" in coaching:
+            coaching_lines.append(f"Tasks completed: {_safe_int(coaching.get('tasks_completed'))}")
+        if focus in {None, "routines"} and "routines_completed" in coaching:
+            coaching_lines.append(f"Routines checked: {_safe_int(coaching.get('routines_completed'))}")
+        if "training_streak_days" in coaching:
+            coaching_lines.append(f"Current training streak: {_safe_int(coaching.get('training_streak_days'))} day(s)")
+        if coaching_lines:
+            lines += ["", "Consistency snapshot (last 7 days):", *["• " + item for item in coaching_lines]]
+
+    memories = data.get("saved_memories") or []
+    if focus is None and isinstance(memories, (list, tuple)) and memories:
+        lines += ["", "A few things you asked me to remember:"]
+        lines.extend(f"• {_safe_name(item.get('category'), 'Context').title()}: {_safe_name(item.get('content'), '')}" for item in memories[:4] if isinstance(item, dict))
+    pending = data.get("pending_progress") or []
+    if focus is None and isinstance(pending, (list, tuple)) and pending:
+        lines.append(f"• I have {len(pending)} new progress update(s) ready to celebrate at our next check-in.")
+
     if data.get("data_source_note") and focus is None:
         lines += ["", _safe_name(data.get("data_source_note"), "")]
     elif focus is None:
