@@ -1,34 +1,30 @@
-# XROB Assistant 2.2.0
+# XROB Assistant 2.4.0
 
-XROB is a local-first personal life manager with the built-in, deterministic Mikasa assistant. It runs as a Home Assistant add-on and keeps application records in its local SQLite database.
+## 2.4.0 stability and interface release
 
-## Release 2.2.0 — settings and layout refinement
+This release builds on 2.3.0 with a broader dashboard quality pass.
 
-- Moved the weekly Financials report schedule to **Settings → Financial cycle**. Choose any weekday, set the send time, and pause or enable the Telegram report.
-- Moved financial account creation, editing and archiving to **Settings → Financial accounts**.
-- Simplified Financials to focus on cash flow, transactions and bills explicitly marked to appear in Financials.
-- Retired monthly budgets from the interface and API. The startup migration removes the unused `finance_budgets` table while preserving accounts, transactions, payments and bill records.
-- Rebuilt the Overview cards as a balanced two-by-two desktop grid and a single-column mobile layout.
-- Standardized card spacing, wrapping, button groups and history-list heights across the dashboard to reduce uneven tall cards and horizontal overflow.
-- Kept the one-file dashboard JavaScript bundle and dynamically derived Content Security Policy hash.
-- Hardened weekday validation so booleans, decimal values and invalid weekday names are rejected.
+### Dashboard and usability
+- Added explicit button types to static and template-generated controls so non-submit actions cannot accidentally submit forms.
+- Unified workspace spacing, card rhythm, headings, input sizing, focus indicators and responsive behavior across all pages.
+- Improved long-content wrapping and list/card behavior on narrow screens without removing normal vertical spacing between standalone panels.
+- Added accessible naming for the Mikasa photo upload control and verified image alt text, navigation targets and ARIA references.
+- Kept the single inline JavaScript bundle and server-derived Content Security Policy hash.
 
-## Installation
+### Runtime efficiency and reliability
+- Kept API timeouts active until response bodies have been fully read.
+- Avoided sending JSON content-type headers on body-less GET requests.
+- Cancels retried HTTP response bodies and limits retries to safe GET requests.
+- Reduced repeated Settings, photo-gallery and conversation reloads when switching windows or backgrounding the app.
+- Debounced foreground refreshes, refreshes Financials when the app returns to it, and pauses all periodic polling while the tab is hidden.
+- Reduced Mikasa avatar status polling from every 15 seconds to every 60 seconds in the foreground.
+- Preserved coalesced dashboard refreshes and partial-data reporting.
 
-1. Back up `/config/xrob_assistant.db` and your add-on configuration.
-2. Replace the existing add-on source with this archive.
-3. Rebuild/reinstall the add-on image, then restart it.
-4. Hard-refresh the browser after the add-on reports healthy.
-5. Check `/api/health` and confirm the version is `2.2.0`.
+### Compatibility
+- No database schema migration is required.
+- Existing data and add-on options are preserved.
+- Home Assistant API access remains enabled for routine scene/automation/script actions.
 
-Do not delete the existing database. The release preserves personal records and account/transaction history. Only the retired optional monthly budget table is removed during migration.
-
-## Financial report settings
-
-Open **Settings → Financial cycle**. The report is weekly and defaults to Friday at 18:00 in the configured add-on timezone (`Africa/Casablanca` by default). Change the weekday, time or enabled state and select **Save financial cycle**. Telegram must be configured for delivery.
-
-Financial accounts are managed separately under **Settings → Financial accounts**. The Financials page contains cash flow, the selected month's transactions and bills with **Show in Financials** enabled.
-
-## Dashboard architecture
-
-The dashboard is a single `rootfs/www/index.html` file with one inline JavaScript bundle. The backend derives the CSP script hash from the exact HTML bytes served. No external `app.js` or `boot.js` assets are required.
+### Verification
+- Regression suite, Python compilation, JavaScript syntax, YAML validation, HTML structure, CSS parsing, CSP checks and isolated API smoke tests are run for this release.
+- A live interactive browser session and the user's Home Assistant instance are not available in the build environment; their final visual and integration behavior must be confirmed after installation.
