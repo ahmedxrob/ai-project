@@ -13,11 +13,11 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '2.0.0'
+APP_VERSION = '2.0.1'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
-DB = DATA / 'xrob_assistant.db'x
+DB = DATA / 'xrob_assistant.db'
 MIKASA_PHOTO_DIR = DATA / 'mikasa_photos'
 MIKASA_PHOTO_DIR.mkdir(parents=True, exist_ok=True)
 MIKASA_PHOTO_MAX_BYTES = 10 * 1024 * 1024
@@ -814,7 +814,7 @@ async def add_security_and_cache_headers(request, call_next):
     response.headers.setdefault('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
     response.headers.setdefault(
         'Content-Security-Policy',
-        "default-src 'self'; script-src 'self' 'sha256-HxQu/36I+gRUz8PJXj+clhhiAVguFkaZ4OC008bSc/A='; "
+        "default-src 'self'; script-src 'self'; "
         "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
         "object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
     )
