@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '2.6.0'
+APP_VERSION = '2.7.0'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -706,6 +706,15 @@ def init_db():
         # Remove all model-provider settings from previous releases; XROB 2.0
         # uses only its bundled deterministic intelligence and local records.
         c.execute("DELETE FROM telegram_state WHERE key LIKE 'setting:mikasa_local_ai_%'")  # purge retired connection settings
+        # Simplify recurring finance schedules to a single name and an open-ended cadence.
+        # Preserve IDs, account links, run dates and generated ledger history; clear only
+        # the retired notes/description/end-date fields that no longer exist in the UI.
+        recurring_simple_migration = c.execute(
+            "SELECT 1 FROM app_migrations WHERE name='finance_simple_recurring_v1'"
+        ).fetchone()
+        if not recurring_simple_migration:
+            c.execute("UPDATE finance_recurring_transactions SET description=substr(name,1,160),notes='',end_date=NULL")
+            c.execute("INSERT INTO app_migrations(name) VALUES('finance_simple_recurring_v1')")
         # Financial data is introduced additively. Existing bills and payments remain untouched.
         if not c.execute('SELECT 1 FROM finance_accounts LIMIT 1').fetchone():
             c.execute("INSERT INTO finance_accounts(name,account_type,currency,opening_balance,notes) VALUES('Cash','cash','MAD',0,'Default account')")
@@ -5649,9 +5658,11 @@ def _finance_advance_date(current: date, recurrence: str, anchor_day: int | None
 def _validate_finance_recurring_template(data: dict, existing: dict | None = None) -> dict:
     merged = {**(existing or {}), **data}
     name = str(merged.get('name') or merged.get('description') or '').strip()[:100]
-    description = str(merged.get('description') or name).strip()[:160]
-    if not name or not description:
-        raise HTTPException(400, 'Add a name and transaction description.')
+    if not name:
+        raise HTTPException(400, 'Add a name for this automatic transaction.')
+    # Keep the form simple: the schedule name is also the generated ledger label.
+    # Legacy description/notes columns remain for database compatibility only.
+    description = name[:160]
     kind = str(merged.get('transaction_type') or 'expense').strip().lower()
     if kind not in ('income', 'expense', 'transfer'):
         raise HTTPException(400, 'Choose income, expense or transfer.')
@@ -5677,9 +5688,10 @@ def _validate_finance_recurring_template(data: dict, existing: dict | None = Non
     if recurrence not in FINANCE_RECURRENCES:
         raise HTTPException(400, 'Choose weekly, every 2 weeks, monthly, quarterly or yearly.')
     start_date = validate_date_field(merged.get('start_date') or date.today().isoformat(), 'Start date')
-    end_date = validate_date_field(merged.get('end_date'), 'End date') if merged.get('end_date') else None
-    if end_date and end_date < start_date:
-        raise HTTPException(400, 'End date must be on or after the start date.')
+    # Automatic schedules are intentionally simple: they start today (or preserve
+    # their original start date when edited) and continue until paused or deleted.
+    # The old optional end_date column remains in SQLite for compatibility only.
+    end_date = None
     try:
         active_value = merged.get('is_active', True)
         if isinstance(active_value, str):
@@ -5693,7 +5705,7 @@ def _validate_finance_recurring_template(data: dict, existing: dict | None = Non
         'category': category, 'description': description, 'recurrence': recurrence,
         'start_date': start_date, 'end_date': end_date,
         'anchor_day': date.fromisoformat(start_date).day,
-        'notes': str(merged.get('notes') or '')[:1000], 'is_active': is_active,
+        'notes': '', 'is_active': is_active,
     }
 
 
@@ -5944,6 +5956,62 @@ def save_finance_report_settings(payload: Payload):
     return get_finance_report_settings()
 
 
+def _routine_weekly_completion_summary(period_start: date, period_end: date) -> dict[str, int]:
+    '''Estimate scheduled routine occurrences and count completed check-ins in a week.
+
+    Routine cadence is reconstructed from next_due and interval_days. The created_at
+    date bounds the first possible occurrence. Existing completion logs remain the
+    source of truth for the numerator; the denominator represents due opportunities.
+    '''
+    if period_end < period_start:
+        raise ValueError('Routine summary end date must not precede its start date.')
+    scheduled = 0
+    for routine in rows('SELECT id,interval_days,next_due,created_at FROM routines WHERE next_due IS NOT NULL'):
+        try:
+            interval = max(1, int(routine.get('interval_days') or 1))
+            anchor = date.fromisoformat(str(routine.get('next_due') or '')[:10])
+            created_raw = str(routine.get('created_at') or '')[:10]
+            created = date.fromisoformat(created_raw) if created_raw else period_start
+        except (TypeError, ValueError):
+            continue
+        if created > period_end:
+            continue
+        lower = max(period_start, created)
+        # Align the cadence to the *first* occurrence inside the requested window.
+        # next_due normally points into the future, so simply walking forward from it
+        # would miss all prior occurrences and under-count the denominator.
+        if anchor > period_end:
+            steps = (anchor - period_end).days // interval
+            anchor -= timedelta(days=steps * interval)
+            while anchor > period_end:
+                anchor -= timedelta(days=interval)
+        if anchor < lower:
+            steps = (lower - anchor).days // interval
+            anchor += timedelta(days=steps * interval)
+            if anchor < lower:
+                anchor += timedelta(days=interval)
+        else:
+            steps = (anchor - lower).days // interval
+            anchor -= timedelta(days=steps * interval)
+            if anchor < lower:
+                anchor += timedelta(days=interval)
+        while anchor <= period_end:
+            scheduled += 1
+            anchor += timedelta(days=interval)
+
+    completion_row = one('''SELECT COUNT(*) AS n FROM (
+        SELECT DISTINCT routine_id,completed_at FROM routine_logs
+        WHERE completed_at BETWEEN ? AND ?
+    )''', (period_start.isoformat(), period_end.isoformat()))
+    completed_raw = int(completion_row.get('n') or 0) if completion_row else 0
+    # Legacy/manual check-ins may predate a recoverable schedule anchor. Preserve them
+    # rather than displaying a completed count larger than the planned denominator.
+    scheduled = max(scheduled, completed_raw)
+    completed = min(completed_raw, scheduled)
+    percentage = round(completed / scheduled * 100) if scheduled else 0
+    return {'completed': completed, 'scheduled': scheduled, 'percentage': percentage}
+
+
 def build_finance_weekly_report(report_day: date) -> str:
     # Create a grounded seven-day financial digest for the configured report day.
     period_end = report_day - timedelta(days=1)
@@ -5970,6 +6038,9 @@ def build_finance_weekly_report(report_day: date) -> str:
     income = round(float(totals['income'] or 0), 2)
     expenses = round(float(totals['expenses'] or 0), 2)
     net = round(income-expenses, 2)
+    routine_summary = _routine_weekly_completion_summary(period_start, period_end)
+    routine_progress = (f"{routine_summary['completed']}/{routine_summary['scheduled']} "
+                        f"({routine_summary['percentage']}%)" if routine_summary['scheduled'] else 'No routines scheduled')
     lines = [
         '💰 WEEKLY FINANCIAL REPORT',
         f'{period_start.strftime("%d %b")} – {period_end.strftime("%d %b %Y")}',
@@ -5979,6 +6050,9 @@ def build_finance_weekly_report(report_day: date) -> str:
         f'Net cash flow: {net:+.2f} MAD',
         f'Active account balance: {float(balances or 0):.2f} MAD',
         f'Transactions recorded: {int(totals["count"] or 0)}',
+        '',
+        'ROUTINE CONSISTENCY',
+        f'Completed routines: {routine_progress}',
     ]
     if bills:
         lines.extend(['', 'Bills due in the next 7 days:'])
@@ -6895,6 +6969,122 @@ async def reminder_loop():
                 print(f'Reminder scheduler error: {e}', flush=True)
             await asyncio.sleep(15)
 
+def _finance_quick_entry_category(transaction_type: str, label: str) -> str:
+    '''Choose a sensible category from a short label; keep unrecognized labels as Other.'''
+    kind = 'income' if transaction_type == 'income' else 'expense'
+    text_value = re.sub(r'[^a-z0-9]+', ' ', str(label or '').casefold()).strip()
+    categories = FINANCE_CATEGORIES[kind]
+    for category in categories:
+        key = re.sub(r'[^a-z0-9]+', ' ', category.casefold()).strip()
+        if key and (key in text_value or text_value == key):
+            return category
+    aliases = {
+        'income': {
+            'salary': ('salary', 'payroll', 'wage'),
+            'Business': ('business', 'sales'),
+            'Freelance': ('freelance', 'client', 'project'),
+            'Gift': ('gift', 'present'),
+            'Refund': ('refund', 'returned'),
+        },
+        'expense': {
+            'Food & groceries': ('grocery', 'groceries', 'food', 'supermarket', 'market'),
+            'Restaurants': ('restaurant', 'cafe', 'coffee', 'takeaway'),
+            'Transport': ('transport', 'taxi', 'bus', 'train', 'fuel', 'petrol'),
+            'Housing': ('rent', 'housing'),
+            'Utilities': ('electricity', 'water', 'utility'),
+            'Internet & phone': ('internet', 'wifi', 'phone', 'mobile'),
+            'Health': ('health', 'pharmacy', 'doctor'),
+            'Personal care': ('haircut', 'barber', 'shampoo', 'grooming'),
+            'Subscriptions': ('subscription', 'netflix', 'spotify'),
+            'Motorcycle & vehicle': ('motorcycle', 'bike', 'scooter', 'vehicle'),
+            'Bills': ('bill', 'invoice'),
+        },
+    }
+    for category, keywords in aliases[kind].items():
+        if any(keyword in text_value for keyword in keywords):
+            return category
+    return 'Other income' if kind == 'income' else 'Other'
+
+
+def _telegram_save_quick_finance_entry(transaction_type: str, amount_and_label: str) -> str:
+    '''Save a quick income/expense against the first active account, with no bank access.'''
+    match = re.fullmatch(
+        r'\s*(?:(?:MAD|DH|DHS)\s*)?(\d{1,9}(?:[.,]\d{1,2})?)'
+        r'(?:\s*(?:MAD|DH|DHS))?(?:\s+(.+?))?\s*',
+        str(amount_and_label or ''), flags=re.I,
+    )
+    if not match:
+        return 'Please send an amount and optional label, for example: 120 Groceries. You can also send /cancel.'
+    try:
+        amount = _finance_amount(match.group(1))
+    except HTTPException:
+        return 'Enter a positive amount in MAD, for example: 120 Groceries.'
+    label = re.sub(r'\s+', ' ', str(match.group(2) or '').strip())[:160]
+    if not label:
+        label = 'Income' if transaction_type == 'income' else 'Expense'
+    account = one('SELECT id,name FROM finance_accounts WHERE archived=0 ORDER BY id LIMIT 1')
+    if not account:
+        return 'There is no active financial account. Add one in Settings → Financial accounts first.'
+    category = _finance_quick_entry_category(transaction_type, label)
+    with connect() as c:
+        cursor = c.execute('''INSERT INTO finance_transactions
+            (account_id,transaction_type,amount_mad,category,description,transaction_date,notes)
+            VALUES(?,?,?,?,?,?,?)''',
+            (int(account['id']), transaction_type, amount, category, label, date.today().isoformat(), ''))
+        transaction_id = int(cursor.lastrowid)
+    icon = '↙' if transaction_type == 'income' else '↗'
+    return (f'✅ {icon} {transaction_type.title()} saved\n'
+            f'{amount:.2f} MAD · {label}\n'
+            f'Category: {category}\nAccount: {account["name"]}\n\n'
+            f'It is now in this week’s Financials, love. 💗')
+
+
+def _telegram_quick_finance_reply(raw: str) -> str | None:
+    '''Handle the Telegram quick-entry flow and a compact weekly finance summary.'''
+    text_value = str(raw or '').strip()
+    low = text_value.casefold()
+    flow = _telegram_get_flow()
+    if flow and flow.get('flow') == 'finance_quick_entry':
+        if low in {'/cancel', 'cancel', 'stop', '⬅️ back', 'back'}:
+            _telegram_set_state(None)
+            return 'Cancelled. Nothing was added to Financials.'
+        if text_value.startswith('/') and low not in {'/income', '/expense'}:
+            _telegram_set_state(None)
+            return None
+        kind = str((flow.get('data') or {}).get('transaction_type') or 'expense')
+        result = _telegram_save_quick_finance_entry(kind, text_value)
+        if result.startswith('✅') or 'active financial account' in result:
+            _telegram_set_state(None)
+        return result
+
+    direct = re.match(r'^\s*(?:/)?(income|expense)(?:@[a-z0-9_]+)?(?:\s+(.+?))?\s*$', text_value, re.I)
+    label_action = low in {'➕ add income', '➕ income', 'add income'}
+    label_expense = low in {'➖ add expense', '➖ expense', 'add expense'}
+    if direct or label_action or label_expense:
+        kind = direct.group(1).casefold() if direct else ('income' if label_action else 'expense')
+        tail = direct.group(2).strip() if direct and direct.group(2) else ''
+        if not tail:
+            _telegram_set_flow('finance_quick_entry', 'amount', {'transaction_type': kind})
+            prompt = 'income' if kind == 'income' else 'expense'
+            return (f'💰 Quick {prompt}\nSend the amount and an optional label.\n'
+                    f'Example: {"1500 Salary" if kind == "income" else "45 Groceries"}\n'
+                    'Use /cancel to stop.')
+        return _telegram_save_quick_finance_entry(kind, tail)
+
+    if low in {'/finance', '/financeweek', 'finance', 'financials', '💰 financials', '💰 finance'}:
+        start_day = date.today() - timedelta(days=date.today().weekday())
+        overview = finance_weekly_overview(start_day.isoformat())
+        return (f'💰 FINANCIALS · {overview["week_label"]}\n'
+                f'Income: {overview["income_mad"]:.2f} MAD\n'
+                f'Expenses: {overview["expense_mad"]:.2f} MAD\n'
+                f'Net: {overview["net_mad"]:+.2f} MAD\n'
+                f'Account balance: {overview["account_balance_mad"]:.2f} MAD\n'
+                f'Bills due: {overview["bills_due_count"]} · {overview["bills_due_total_mad"]:.2f} MAD\n'
+                f'Transactions: {overview["transaction_count"]}\n\n'
+                'Add a record with /income or /expense.')
+    return None
+
+
 def _telegram_main_keyboard() -> dict:
     """Persistent, grouped shortcuts for the everyday XROB areas.
 
@@ -6908,6 +7098,8 @@ def _telegram_main_keyboard() -> dict:
             [{'text': '🍽 Meals'}, {'text': '🛒 Shopping'}],
             [{'text': '⚖️ Add weight'}, {'text': '🏃 Add treadmill'}],
             [{'text': '📈 Fitness week'}, {'text': '💳 Bills'}],
+            [{'text': '➕ Add income'}, {'text': '➖ Add expense'}],
+            [{'text': '💰 Financials'}],
         ],
         'resize_keyboard': True,
         'is_persistent': True,
@@ -6928,6 +7120,9 @@ _TELEGRAM_CALLBACK_COMMANDS = {
     'xrob:treadmill': '/treadmill',
     'xrob:status': '/status',
     'xrob:memory': '/memory',
+    'xrob:income': '/income',
+    'xrob:expense': '/expense',
+    'xrob:finance': '/finance',
 }
 
 
@@ -6939,6 +7134,8 @@ def _telegram_inline_menu_keyboard() -> dict:
         ('🍽 Meals', 'xrob:meals'), ('🛒 Shopping', 'xrob:shopping'),
         ('📈 Fitness week', 'xrob:fitness'), ('💳 Bills', 'xrob:bills'),
         ('⚖️ Add weight', 'xrob:weight'), ('🏃 Add treadmill', 'xrob:treadmill'),
+        ('➕ Add income', 'xrob:income'), ('➖ Add expense', 'xrob:expense'),
+        ('💰 Financials', 'xrob:finance'),
         ('📊 XROB status', 'xrob:status'), ('🧠 Saved memory', 'xrob:memory'),
     )
     buttons = [[{'text': label, 'callback_data': data} for label, data in labels[index:index + 2]]
@@ -7036,6 +7233,9 @@ def _telegram_bot_commands() -> list[dict[str, str]]:
         {'command': 'routines', 'description': 'Show due routines'},
         {'command': 'meals', 'description': 'Open meals and meal planning'},
         {'command': 'bills', 'description': 'Show unpaid bills'},
+        {'command': 'income', 'description': 'Quickly add income'},
+        {'command': 'expense', 'description': 'Quickly add an expense'},
+        {'command': 'finance', 'description': 'Show this week’s finances'},
         {'command': 'documents', 'description': 'Show document expiry dates'},
         {'command': 'status', 'description': 'Show XROB status'},
         {'command': 'analyse', 'description': 'Analyse your last 7 days of XROB data'},
@@ -8038,6 +8238,9 @@ def _telegram_context_keyboard(default_keyboard: dict) -> dict:
     elif name == 'choose_today_meal_confirm' and step == 'confirm':
         rows = [[{'text': 'YES · Move it'}, {'text': 'NO · Keep it'}], [{'text': '⬅️ Back'}]]
         placeholder = 'Confirm reservation move'
+    elif name == 'finance_quick_entry' and step == 'amount':
+        rows = [[{'text': '/cancel'}]]
+        placeholder = 'Amount + label, e.g. 120 Groceries'
     elif name == 'recipe' and step == 'source':
         rows = [[{'text': '🏠 HOME'}, {'text': '🍴 OUTSIDE'}], [{'text': '/cancel'}]]
         placeholder = 'Choose Home or Outside'
@@ -9008,6 +9211,7 @@ async def _telegram_command_core(text: str) -> str:
             '• weight 89.5\n'
             '• treadmill 30\n'
             '• paid Electricity\n'
+            '• /income 1500 Salary · /expense 45 Groceries · /finance\n'
             '• /meals · /mealplan (upcoming plates)\n'
             '• Reply YES to confirm a plate or NO to move it and all later plates one day.\n'
             '• /shopping · bought tomatoes · /addrecipe · /additem\n'
@@ -9833,6 +10037,14 @@ async def _telegram_command_impl(text: str, source: str = 'telegram') -> str:
     raw = str(text or '').strip()
     if not raw:
         return "Please send your request in English, and I'll help you."
+
+    quick_finance_reply = _telegram_quick_finance_reply(raw)
+    if quick_finance_reply is not None:
+        localized = await _mikasa_localize_for_delivery(quick_finance_reply)
+        operation = 'finance.transaction.quick_entry' if quick_finance_reply.startswith('✅') else 'finance.quick_menu'
+        _record_mikasa_conversation(source, raw, localized, 'finance_quick_entry')
+        _record_mikasa_activity(source, 'finance', 'quick_entry', operation, 'processed', raw, localized)
+        return localized
 
     if mikasa_persona.normalize_english_command(raw) == '__english_only_input__':
         reply = mikasa_persona.fallback_reply(raw)
