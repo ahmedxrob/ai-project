@@ -1,5 +1,5 @@
 from __future__ import annotations
-import asyncio, base64, html, json, os, sqlite3, re, math, random, importlib.util, hashlib, unicodedata, shutil, ipaddress
+import asyncio, base64, html, json, os, sqlite3, re, math, random, importlib.util, hashlib, unicodedata, shutil, ipaddress, calendar
 from contextlib import asynccontextmanager, contextmanager
 from html.parser import HTMLParser
 import threading
@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '2.4.0'
+APP_VERSION = '2.6.0'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -287,6 +287,30 @@ CREATE TABLE IF NOT EXISTS finance_transactions (
 CREATE INDEX IF NOT EXISTS idx_finance_transactions_date ON finance_transactions(transaction_date DESC,id DESC);
 CREATE INDEX IF NOT EXISTS idx_finance_transactions_account ON finance_transactions(account_id,transaction_date DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_finance_transactions_bill ON finance_transactions(related_bill_id) WHERE related_bill_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS finance_recurring_transactions (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ name TEXT NOT NULL,
+ transaction_type TEXT NOT NULL CHECK(transaction_type IN ('income','expense','transfer')),
+ amount_mad REAL NOT NULL CHECK(amount_mad > 0),
+ account_id INTEGER NOT NULL,
+ to_account_id INTEGER,
+ category TEXT NOT NULL DEFAULT 'Other',
+ description TEXT NOT NULL,
+ recurrence TEXT NOT NULL DEFAULT 'weekly' CHECK(recurrence IN ('weekly','biweekly','monthly','quarterly','yearly')),
+ start_date TEXT NOT NULL,
+ next_run_date TEXT NOT NULL,
+ anchor_day INTEGER NOT NULL DEFAULT 1,
+ end_date TEXT,
+ notes TEXT NOT NULL DEFAULT '',
+ is_active INTEGER NOT NULL DEFAULT 1,
+ last_run_date TEXT,
+ last_error TEXT NOT NULL DEFAULT '',
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ FOREIGN KEY(account_id) REFERENCES finance_accounts(id) ON DELETE RESTRICT,
+ FOREIGN KEY(to_account_id) REFERENCES finance_accounts(id) ON DELETE RESTRICT
+);
+CREATE INDEX IF NOT EXISTS idx_finance_recurring_due ON finance_recurring_transactions(is_active,next_run_date,id);
 '''
 
 @contextmanager
@@ -531,6 +555,12 @@ def init_db():
         response_history_columns = {r['name'] for r in c.execute('PRAGMA table_info(mikasa_response_history)').fetchall()}
         if 'recent_variants_json' not in response_history_columns:
             c.execute("ALTER TABLE mikasa_response_history ADD COLUMN recent_variants_json TEXT NOT NULL DEFAULT '[]'")
+        finance_transaction_columns = {r['name'] for r in c.execute('PRAGMA table_info(finance_transactions)').fetchall()}
+        if 'recurring_template_id' not in finance_transaction_columns:
+            c.execute('ALTER TABLE finance_transactions ADD COLUMN recurring_template_id INTEGER')
+        if 'recurring_occurrence_date' not in finance_transaction_columns:
+            c.execute('ALTER TABLE finance_transactions ADD COLUMN recurring_occurrence_date TEXT')
+        c.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_finance_recurring_occurrence ON finance_transactions(recurring_template_id,recurring_occurrence_date) WHERE recurring_template_id IS NOT NULL AND recurring_occurrence_date IS NOT NULL')
         # Retire the old Daily Rating feature completely. This removes only its
         # dedicated table, settings and notification markers; all other XROB data
         # (including recipes, routines, meals, fitness and bills) remains intact.
@@ -782,7 +812,7 @@ async def lifespan(app):
         maintain_meal_schedule()
     except Exception as exc:
         print(f'Initial meal schedule maintenance warning: {exc}', flush=True)
-    background = [asyncio.create_task(meal_schedule_loop()), asyncio.create_task(routine_ha_action_loop())]
+    background = [asyncio.create_task(meal_schedule_loop()), asyncio.create_task(routine_ha_action_loop()), asyncio.create_task(finance_recurring_loop())]
     if TOKEN and ALLOWED_CHAT:
         background.extend([asyncio.create_task(telegram_poll()), asyncio.create_task(reminder_loop())])
     elif TOKEN:
@@ -1899,11 +1929,16 @@ def get_mikasa_brain_settings() -> dict[str, Any]:
     return {
         'runtime': 'built_in',
         'intelligence_mode': 'bundled_rules_and_memory',
+        'memory_retrieval': 'relevance_ranked',
+        'analysis_mode': 'local_saved_data_analytics',
         'language': 'english',
         'tone': values['mikasa_tone'],
         'custom_instructions': mikasa_persona.to_english_text(values['mikasa_custom_instructions']),
         'activity_logging_enabled': values['mikasa_activity_logging_enabled'] == '1',
         'learning_enabled': _telegram_setting_get('mikasa_learning_enabled', '1') == '1',
+        'memory_capacity': MIKASA_MEMORY_MAX_ITEMS,
+        'memory_max_length': MIKASA_MEMORY_MAX_LENGTH,
+        'analysis_available': True,
     }
 
 
@@ -2286,8 +2321,8 @@ def _record_mikasa_conversation(source: str, user_text: str, reply_text: str, in
 
 
 MIKASA_MEMORY_CATEGORIES = {'preference', 'routine', 'context', 'motivation'}
-MIKASA_MEMORY_MAX_ITEMS = 200
-MIKASA_MEMORY_MAX_LENGTH = 400
+MIKASA_MEMORY_MAX_ITEMS = 1000
+MIKASA_MEMORY_MAX_LENGTH = 2000
 
 
 def _normalize_mikasa_memory_content(value: Any) -> str:
@@ -2295,10 +2330,34 @@ def _normalize_mikasa_memory_content(value: Any) -> str:
     return re.sub(r'\s+', ' ', text.strip().casefold())[:MIKASA_MEMORY_MAX_LENGTH]
 
 
-def _mikasa_memory_items(limit: int = 30) -> list[dict[str, Any]]:
-    safe_limit = max(1, min(int(limit), MIKASA_MEMORY_MAX_ITEMS))
+def _mikasa_memory_items(limit: int = 30, offset: int = 0) -> list[dict[str, Any]]:
+    safe_limit = max(1, min(int(limit), 250))
+    safe_offset = max(0, min(int(offset), MIKASA_MEMORY_MAX_ITEMS))
     return rows('''SELECT id,category,content,source,created_at,updated_at
-                  FROM mikasa_memory ORDER BY COALESCE(updated_at,created_at) DESC,id DESC LIMIT ?''', (safe_limit,))
+                  FROM mikasa_memory ORDER BY COALESCE(updated_at,created_at) DESC,id DESC LIMIT ? OFFSET ?''', (safe_limit, safe_offset))
+
+
+def _mikasa_relevant_memories(query: str, limit: int = 16) -> list[dict[str, Any]]:
+    # Retrieve locally saved memories by token relevance, with recent fallback.
+    words = set(re.findall(r'[a-z0-9]{2,}', str(query or '').casefold()))
+    stop = {'the','and','for','with','that','this','you','your','are','was','what','how','can','could','would','please','about','have','has','from','into','when','where','why','mikasa'}
+    words -= stop
+    candidates = rows('''SELECT id,category,content,source,created_at,updated_at FROM mikasa_memory
+                         ORDER BY COALESCE(updated_at,created_at) DESC,id DESC LIMIT ?''', (MIKASA_MEMORY_MAX_ITEMS,))
+    if not words:
+        return candidates[:max(1, min(int(limit), 40))]
+    scored = []
+    for item in candidates:
+        text = str(item.get('content') or '').casefold()
+        tokens = set(re.findall(r'[a-z0-9]{2,}', text))
+        overlap = len(words & tokens)
+        if overlap:
+            scored.append((overlap, item))
+    scored.sort(key=lambda pair: (pair[0], str(pair[1].get('updated_at') or pair[1].get('created_at') or '')), reverse=True)
+    selected = [item for _, item in scored[:max(1, min(int(limit), 40))]]
+    if not selected:
+        selected = candidates[:min(6, max(1, int(limit)))]
+    return selected
 
 
 def _mikasa_add_memory(content: Any, category: Any = 'context', source: str = 'user') -> dict[str, Any]:
@@ -2531,6 +2590,8 @@ def mikasa_context_preview():
         'activity_log_count': int(one('SELECT COUNT(*) AS n FROM mikasa_activity_log')['n']),
         'activity_logging_enabled': get_mikasa_brain_settings()['activity_logging_enabled'],
         'memory_count': int(one('SELECT COUNT(*) AS n FROM mikasa_memory')['n']),
+        'memory_capacity': MIKASA_MEMORY_MAX_ITEMS,
+        'memory_max_length': MIKASA_MEMORY_MAX_LENGTH,
         'memories': _mikasa_memory_items(30),
         'consistency': _mikasa_coaching_snapshot(),
         'pending_progress': _mikasa_pending_progress_events(5),
@@ -2538,8 +2599,17 @@ def mikasa_context_preview():
 
 
 @app.get('/api/mikasa/memory')
-def list_mikasa_memory():
-    return {'items': _mikasa_memory_items(200), 'count': int(one('SELECT COUNT(*) AS n FROM mikasa_memory')['n']),
+def list_mikasa_memory(limit: int = 100, offset: int = 0):
+    # Keep this handler safe for both FastAPI query parsing and internal Python calls.
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 250:
+        raise HTTPException(400, 'Memory page size must be between 1 and 250.')
+    if isinstance(offset, bool) or not isinstance(offset, int) or not 0 <= offset <= MIKASA_MEMORY_MAX_ITEMS:
+        raise HTTPException(400, 'Memory offset is outside the supported range.')
+    count = int(one('SELECT COUNT(*) AS n FROM mikasa_memory')['n'])
+    items = _mikasa_memory_items(limit, offset)
+    return {'items': items, 'count': count, 'limit': limit, 'offset': offset,
+            'has_more': offset + len(items) < count, 'capacity': MIKASA_MEMORY_MAX_ITEMS,
+            'max_memory_length': MIKASA_MEMORY_MAX_LENGTH,
             'categories': sorted(MIKASA_MEMORY_CATEGORIES), 'privacy': 'stored locally in the XROB SQLite database'}
 
 
@@ -2569,6 +2639,99 @@ def clear_mikasa_memory(payload: Payload):
         cur = c.execute('DELETE FROM mikasa_memory')
         deleted = cur.rowcount
     return {'deleted': deleted, 'count': 0}
+
+# Local evidence-based data analysis for Mikasa (no external model required).
+def _mikasa_build_analysis_report(days: int = 7) -> dict[str, Any]:
+    span = max(7, min(int(days), 90))
+    today = date.today()
+    start_day = today - timedelta(days=span - 1)
+    previous_start = start_day - timedelta(days=span)
+    start, end = start_day.isoformat(), today.isoformat()
+    previous_end = (start_day - timedelta(days=1)).isoformat()
+    with connect() as c:
+        treadmill = c.execute('''SELECT COUNT(*) AS sessions,COALESCE(SUM(duration_min),0) AS minutes,
+            COALESCE(SUM(distance_km),0) AS distance FROM treadmill WHERE date BETWEEN ? AND ?''', (start,end)).fetchone()
+        gym = c.execute('''SELECT COUNT(*) AS sessions,COALESCE(SUM(duration_min),0) AS minutes
+            FROM workouts WHERE date BETWEEN ? AND ?''', (start,end)).fetchone()
+        weight_rows = c.execute('SELECT date,kg FROM weights WHERE date BETWEEN ? AND ? ORDER BY date,id', (start,end)).fetchall()
+        previous_weight = c.execute('SELECT date,kg FROM weights WHERE date<? ORDER BY date DESC,id DESC LIMIT 1', (start,)).fetchone()
+        tasks = c.execute("SELECT COUNT(*) AS completed FROM tasks WHERE lower(status)='done' AND substr(COALESCE(completed_at,''),1,10) BETWEEN ? AND ?", (start,end)).fetchone()
+        routines = c.execute('SELECT COUNT(*) AS completed FROM routine_logs WHERE substr(completed_at,1,10) BETWEEN ? AND ?', (start,end)).fetchone()
+        overdue_tasks = c.execute("SELECT COUNT(*) AS n FROM tasks WHERE lower(status)!='done' AND due_date IS NOT NULL AND due_date<?", (today.isoformat(),)).fetchone()
+        open_tasks = c.execute("SELECT COUNT(*) AS n FROM tasks WHERE lower(status)!='done'").fetchone()
+        open_bills = c.execute("SELECT COUNT(*) AS n,COALESCE(SUM(amount_mad),0) AS total FROM bills WHERE status!='paid' AND due_date<=?", (today.isoformat(),)).fetchone()
+        finance = c.execute('''SELECT COALESCE(SUM(CASE WHEN transaction_type='income' THEN amount_mad ELSE 0 END),0) AS income,
+            COALESCE(SUM(CASE WHEN transaction_type='expense' THEN amount_mad ELSE 0 END),0) AS expense,
+            COUNT(*) AS count FROM finance_transactions WHERE transaction_date BETWEEN ? AND ?''', (start,end)).fetchone()
+        previous_finance = c.execute('''SELECT COALESCE(SUM(CASE WHEN transaction_type='income' THEN amount_mad ELSE 0 END),0) AS income,
+            COALESCE(SUM(CASE WHEN transaction_type='expense' THEN amount_mad ELSE 0 END),0) AS expense,
+            COUNT(*) AS count FROM finance_transactions WHERE transaction_date BETWEEN ? AND ?''', (previous_start.isoformat(),previous_end)).fetchone()
+        top_category = c.execute('''SELECT category,SUM(amount_mad) AS total FROM finance_transactions
+            WHERE transaction_type='expense' AND transaction_date BETWEEN ? AND ? GROUP BY category ORDER BY total DESC LIMIT 1''', (start,end)).fetchone()
+        memory_count = c.execute('SELECT COUNT(*) FROM mikasa_memory').fetchone()[0]
+    weight_first = dict(weight_rows[0]) if weight_rows else None
+    weight_latest = dict(weight_rows[-1]) if weight_rows else None
+    change = round(float(weight_latest['kg']) - float(weight_first['kg']), 2) if len(weight_rows) >= 2 else None
+    return {
+        'period_days': span, 'start_date': start, 'end_date': end,
+        'fitness': {'treadmill_sessions': int(treadmill['sessions'] or 0), 'treadmill_minutes': round(float(treadmill['minutes'] or 0),1),
+                    'treadmill_distance_km': round(float(treadmill['distance'] or 0),2), 'gym_sessions': int(gym['sessions'] or 0),
+                    'gym_minutes': round(float(gym['minutes'] or 0),1)},
+        'weight': {'first': weight_first, 'latest': weight_latest, 'period_change_kg': change,
+                   'previous_saved': dict(previous_weight) if previous_weight else None, 'entries': len(weight_rows)},
+        'consistency': {'tasks_completed': int(tasks['completed'] or 0), 'routines_completed': int(routines['completed'] or 0),
+                        'open_tasks': int(open_tasks['n'] or 0), 'overdue_tasks': int(overdue_tasks['n'] or 0)},
+        'finance': {'income_mad': round(float(finance['income'] or 0),2), 'expense_mad': round(float(finance['expense'] or 0),2),
+                    'net_mad': round(float(finance['income'] or 0)-float(finance['expense'] or 0),2),
+                    'transaction_count': int(finance['count'] or 0),
+                    'previous_income_mad': round(float(previous_finance['income'] or 0),2),
+                    'previous_expense_mad': round(float(previous_finance['expense'] or 0),2),
+                    'top_expense_category': dict(top_category) if top_category else None},
+        'attention': {'overdue_bills': int(open_bills['n'] or 0), 'overdue_bill_total_mad': round(float(open_bills['total'] or 0),2)},
+        'memory': {'saved_count': int(memory_count), 'capacity': MIKASA_MEMORY_MAX_ITEMS},
+        'method': 'Calculated only from records explicitly saved in XROB. Missing data is not estimated.'
+    }
+
+
+def _mikasa_analysis_text(days: int = 7) -> str:
+    report = _mikasa_build_analysis_report(days)
+    f = report['fitness']; w = report['weight']; c = report['consistency']; m = report['finance']; a = report['attention']
+    lines = [f'💗 MIKASA · {report["period_days"]}-DAY REVIEW', f'{report["start_date"]} to {report["end_date"]}', '', 'FITNESS']
+    lines.append(f'• Treadmill: {f["treadmill_sessions"]} sessions · {f["treadmill_minutes"]:g} min · {f["treadmill_distance_km"]:g} km')
+    lines.append(f'• Gym: {f["gym_sessions"]} workouts · {f["gym_minutes"]:g} min')
+    if w['latest']:
+        lines.append(f'• Latest weight: {float(w["latest"]["kg"]):.2f} kg on {w["latest"]["date"]}')
+    else:
+        lines.append('• No weigh-ins recorded in this period.')
+    if w['period_change_kg'] is not None:
+        lines.append(f'• Change between first and latest weigh-in in this period: {w["period_change_kg"]:+.2f} kg')
+    lines.extend(['', 'CONSISTENCY', f'• Tasks completed: {c["tasks_completed"]}', f'• Routines completed: {c["routines_completed"]}',
+                  f'• Open tasks: {c["open_tasks"]} · overdue: {c["overdue_tasks"]}', '', 'FINANCES',
+                  f'• Income: {m["income_mad"]:.2f} MAD', f'• Expenses: {m["expense_mad"]:.2f} MAD',
+                  f'• Net: {m["net_mad"]:+.2f} MAD · {m["transaction_count"]} transactions'])
+    if m['top_expense_category']:
+        lines.append(f'• Largest expense category: {m["top_expense_category"]["category"]} ({float(m["top_expense_category"]["total"]):.2f} MAD)')
+    lines.extend(['', 'NEEDS ATTENTION', f'• Overdue unpaid bills: {a["overdue_bills"]} · {a["overdue_bill_total_mad"]:.2f} MAD',
+                  f'• Saved memories: {report["memory"]["saved_count"]}/{report["memory"]["capacity"]}', '',
+                  'This review uses recorded XROB data only. It does not guess missing workouts, weigh-ins or spending.',
+                  'You are building consistency, love. We can choose one realistic next step instead of trying to change everything at once. 💗'])
+    return '\n'.join(lines)
+
+
+def _mikasa_analysis_reply(raw: str) -> str | None:
+    low = _normalize_telegram_command_text(raw)
+    if low not in {'/analyse','/analyze','analyse','analyze','analyse my progress','analyze my progress',
+                   'analyse my data','analyze my data','review my week','weekly analysis','how am i doing overall'}:
+        return None
+    days = 30 if any(term in low for term in ('30','month','monthly')) else 90 if '90' in low else 7
+    return _mikasa_analysis_text(days)
+
+
+@app.get('/api/mikasa/analysis')
+def mikasa_analysis(days: int = Query(default=7, ge=7, le=90)):
+    report = _mikasa_build_analysis_report(days)
+    return {'analysis': report, 'message': _mikasa_analysis_text(days), 'mode': 'local_saved_data_analysis'}
+
 
 @app.post('/api/mikasa/chat')
 async def mikasa_web_chat(payload: Payload):
@@ -5154,6 +5317,8 @@ def archive_finance_account(account_id: int):
             raise HTTPException(409, 'Keep at least one active financial account.')
         if abs(_finance_account_balance(c, account_id)) >= 0.005:
             raise HTTPException(409, 'This account has a remaining balance. Transfer or reconcile it before archiving.')
+        if c.execute('SELECT 1 FROM finance_recurring_transactions WHERE is_active=1 AND (account_id=? OR to_account_id=?) LIMIT 1', (account_id, account_id)).fetchone():
+            raise HTTPException(409, 'This account is used by an active automatic transaction. Pause or edit that schedule first.')
         c.execute('UPDATE finance_accounts SET archived=1 WHERE id=? AND archived=0', (account_id,))
     return {'archived': True, 'id': account_id}
 
@@ -5241,6 +5406,8 @@ def delete_finance_account(account_id: int):
             raise HTTPException(409, 'Keep at least one active account.')
         if c.execute('SELECT 1 FROM finance_transactions WHERE account_id=? OR to_account_id=? LIMIT 1', (account_id, account_id)).fetchone():
             raise HTTPException(409, 'This account has transactions. Archive it or move its transactions before deleting it.')
+        if c.execute('SELECT 1 FROM finance_recurring_transactions WHERE account_id=? OR to_account_id=? LIMIT 1', (account_id, account_id)).fetchone():
+            raise HTTPException(409, 'This account is used by an automatic transaction. Delete that schedule first.')
         c.execute('UPDATE finance_accounts SET archived=1 WHERE id=?', (account_id,))
     return {'deleted': True, 'id': account_id}
 
@@ -5280,13 +5447,24 @@ def _validate_finance_transaction(data: dict, existing: dict | None = None) -> d
 
 
 @app.get('/api/finance/transactions')
-def finance_transactions(month: str | None = None):
+def finance_transactions(month: str | None = None, start_date: str | None = None, end_date: str | None = None):
     month_key = _finance_month(month) if month else None
+    if bool(start_date) != bool(end_date):
+        raise HTTPException(400, 'Both start_date and end_date are required for a date range.')
+    start = validate_date_field(start_date, 'Start date') if start_date else None
+    end = validate_date_field(end_date, 'End date') if end_date else None
+    if start and end and start > end:
+        raise HTTPException(400, 'Start date must be on or before end date.')
+    if month_key and start:
+        raise HTTPException(400, 'Choose a month or a date range, not both.')
     sql = '''SELECT t.*,a.name AS account_name,ta.name AS to_account_name
              FROM finance_transactions t JOIN finance_accounts a ON a.id=t.account_id
              LEFT JOIN finance_accounts ta ON ta.id=t.to_account_id'''
     params: tuple = ()
-    if month_key:
+    if start:
+        sql += ' WHERE t.transaction_date BETWEEN ? AND ?'
+        params = (start, end)
+    elif month_key:
         sql += ' WHERE substr(t.transaction_date,1,7)=?'
         params = (month_key,)
     sql += ' ORDER BY t.transaction_date DESC,t.id DESC LIMIT 1000'
@@ -5294,16 +5472,27 @@ def finance_transactions(month: str | None = None):
 
 
 @app.get('/api/finance/transactions/export.csv')
-def export_finance_transactions(month: str | None = None):
+def export_finance_transactions(month: str | None = None, start_date: str | None = None, end_date: str | None = None):
     import csv
     import io
     month_key = _finance_month(month) if month else None
+    if bool(start_date) != bool(end_date):
+        raise HTTPException(400, 'Both start_date and end_date are required for a date range.')
+    start = validate_date_field(start_date, 'Start date') if start_date else None
+    end = validate_date_field(end_date, 'End date') if end_date else None
+    if start and end and start > end:
+        raise HTTPException(400, 'Start date must be on or before end date.')
+    if month_key and start:
+        raise HTTPException(400, 'Choose a month or a date range, not both.')
     sql = '''SELECT t.transaction_date,t.transaction_type,t.category,t.description,t.amount_mad,
                     a.name AS account_name,ta.name AS to_account_name,t.notes
              FROM finance_transactions t JOIN finance_accounts a ON a.id=t.account_id
              LEFT JOIN finance_accounts ta ON ta.id=t.to_account_id'''
     params: tuple = ()
-    if month_key:
+    if start:
+        sql += ' WHERE t.transaction_date BETWEEN ? AND ?'
+        params = (start, end)
+    elif month_key:
         sql += ' WHERE substr(t.transaction_date,1,7)=?'
         params = (month_key,)
     sql += ' ORDER BY t.transaction_date DESC,t.id DESC'
@@ -5316,7 +5505,6 @@ def export_finance_transactions(month: str | None = None):
         if value is None:
             return ''
         text_value = str(value)
-        # Prevent spreadsheet formula execution from user-authored text fields.
         if text_value.lstrip().startswith(('=', '+', '-', '@', '\t', '\r')):
             return "'" + text_value
         return text_value
@@ -5325,7 +5513,7 @@ def export_finance_transactions(month: str | None = None):
                          safe_cell(record['category']), safe_cell(record['description']),
                          f"{float(record['amount_mad'] or 0):.2f}", safe_cell(record['account_name']),
                          safe_cell(record['to_account_name']), safe_cell(record['notes'])])
-    filename = f'xrob-finances-{month_key or date.today().strftime("%Y-%m")}.csv'
+    filename = f'xrob-finances-{start or month_key or date.today().strftime("%Y-%m-%d")}.csv'
     return Response(content='\ufeff' + output.getvalue(), media_type='text/csv; charset=utf-8',
                     headers={'Content-Disposition': f'attachment; filename="{filename}"', 'Cache-Control': 'no-store'})
 
@@ -5428,6 +5616,263 @@ def finance_overview(month: str | None = None):
             'recent_transactions': recent,
             'unpaid_bills_count': int(unpaid['n'] or 0), 'unpaid_bills_mad': round(float(unpaid['total'] or 0),2),
             'transaction_count': int(totals['count'] or 0), 'category_options': FINANCE_CATEGORIES}
+
+
+# Weekly Financials view and recurring transaction engine.
+FINANCE_RECURRENCES = {'weekly', 'biweekly', 'monthly', 'quarterly', 'yearly'}
+
+
+def _finance_week_start(value: str | None = None) -> date:
+    selected = validate_date_field(value or date.today().isoformat(), 'Week date')
+    parsed = date.fromisoformat(selected)
+    return parsed - timedelta(days=parsed.weekday())
+
+
+def _finance_advance_date(current: date, recurrence: str, anchor_day: int | None = None) -> date:
+    if recurrence == 'weekly':
+        return current + timedelta(days=7)
+    if recurrence == 'biweekly':
+        return current + timedelta(days=14)
+    if recurrence in ('monthly', 'quarterly'):
+        month_index = current.year * 12 + current.month - 1 + (3 if recurrence == 'quarterly' else 1)
+        year, month_zero = divmod(month_index, 12)
+        month = month_zero + 1
+        day = min(int(anchor_day or current.day), calendar.monthrange(year, month)[1])
+        return date(year, month, day)
+    if recurrence == 'yearly':
+        year = current.year + 1
+        day = min(int(anchor_day or current.day), calendar.monthrange(year, current.month)[1])
+        return date(year, current.month, day)
+    raise HTTPException(400, 'Choose a supported recurrence.')
+
+
+def _validate_finance_recurring_template(data: dict, existing: dict | None = None) -> dict:
+    merged = {**(existing or {}), **data}
+    name = str(merged.get('name') or merged.get('description') or '').strip()[:100]
+    description = str(merged.get('description') or name).strip()[:160]
+    if not name or not description:
+        raise HTTPException(400, 'Add a name and transaction description.')
+    kind = str(merged.get('transaction_type') or 'expense').strip().lower()
+    if kind not in ('income', 'expense', 'transfer'):
+        raise HTTPException(400, 'Choose income, expense or transfer.')
+    amount = _finance_amount(merged.get('amount_mad'))
+    try:
+        account_id = int(merged.get('account_id'))
+    except (TypeError, ValueError):
+        raise HTTPException(400, 'Select an account.')
+    if kind == 'transfer':
+        try:
+            to_account_id = int(merged.get('to_account_id'))
+        except (TypeError, ValueError):
+            raise HTTPException(400, 'Select a destination account.')
+        if to_account_id == account_id:
+            raise HTTPException(400, 'A transfer must use two different accounts.')
+        category = 'Transfer'
+    else:
+        to_account_id = None
+        category = str(merged.get('category') or ('Other income' if kind == 'income' else 'Other')).strip()[:80]
+        if category not in FINANCE_CATEGORIES[kind]:
+            category = 'Other income' if kind == 'income' else 'Other'
+    recurrence = str(merged.get('recurrence') or 'weekly').strip().lower()
+    if recurrence not in FINANCE_RECURRENCES:
+        raise HTTPException(400, 'Choose weekly, every 2 weeks, monthly, quarterly or yearly.')
+    start_date = validate_date_field(merged.get('start_date') or date.today().isoformat(), 'Start date')
+    end_date = validate_date_field(merged.get('end_date'), 'End date') if merged.get('end_date') else None
+    if end_date and end_date < start_date:
+        raise HTTPException(400, 'End date must be on or after the start date.')
+    try:
+        active_value = merged.get('is_active', True)
+        if isinstance(active_value, str):
+            active_value = active_value.strip().lower() in ('1', 'true', 'yes', 'on')
+        is_active = 1 if bool(active_value) else 0
+    except Exception:
+        is_active = 1
+    return {
+        'name': name, 'transaction_type': kind, 'amount_mad': amount,
+        'account_id': account_id, 'to_account_id': to_account_id,
+        'category': category, 'description': description, 'recurrence': recurrence,
+        'start_date': start_date, 'end_date': end_date,
+        'anchor_day': date.fromisoformat(start_date).day,
+        'notes': str(merged.get('notes') or '')[:1000], 'is_active': is_active,
+    }
+
+
+def _finance_recurring_item(row: sqlite3.Row | dict) -> dict:
+    item = dict(row)
+    item['amount_mad'] = round(float(item.get('amount_mad') or 0), 2)
+    item['is_active'] = bool(item.get('is_active'))
+    item['generated_count'] = int(item.get('generated_count') or 0)
+    return item
+
+
+@app.get('/api/finance/weekly-overview')
+def finance_weekly_overview(week_start: str | None = None):
+    start_day = _finance_week_start(week_start)
+    end_day = start_day + timedelta(days=6)
+    start, end = start_day.isoformat(), end_day.isoformat()
+    previous_start = start_day - timedelta(days=7)
+    trend = []
+    with connect() as c:
+        accounts = c.execute('SELECT * FROM finance_accounts WHERE archived=0 ORDER BY id').fetchall()
+        balance = round(sum(_finance_account_balance(c, int(row['id'])) for row in accounts), 2)
+        totals = c.execute('''SELECT
+            COALESCE(SUM(CASE WHEN transaction_type='income' THEN amount_mad ELSE 0 END),0) AS income,
+            COALESCE(SUM(CASE WHEN transaction_type='expense' THEN amount_mad ELSE 0 END),0) AS expense,
+            COUNT(*) AS count FROM finance_transactions WHERE transaction_date BETWEEN ? AND ?''', (start, end)).fetchone()
+        previous = c.execute('''SELECT
+            COALESCE(SUM(CASE WHEN transaction_type='income' THEN amount_mad ELSE 0 END),0) AS income,
+            COALESCE(SUM(CASE WHEN transaction_type='expense' THEN amount_mad ELSE 0 END),0) AS expense,
+            COUNT(*) AS count FROM finance_transactions WHERE transaction_date BETWEEN ? AND ?''',
+            (previous_start.isoformat(), (start_day - timedelta(days=1)).isoformat())).fetchone()
+        for offset in range(7, -1, -1):
+            point_start = start_day - timedelta(days=7 * offset)
+            point_end = point_start + timedelta(days=6)
+            row = c.execute('''SELECT
+                COALESCE(SUM(CASE WHEN transaction_type='income' THEN amount_mad ELSE 0 END),0) AS income,
+                COALESCE(SUM(CASE WHEN transaction_type='expense' THEN amount_mad ELSE 0 END),0) AS expense
+                FROM finance_transactions WHERE transaction_date BETWEEN ? AND ?''',
+                (point_start.isoformat(), point_end.isoformat())).fetchone()
+            trend.append({'week_start': point_start.isoformat(), 'week_end': point_end.isoformat(),
+                          'income_mad': round(float(row['income'] or 0), 2),
+                          'expense_mad': round(float(row['expense'] or 0), 2)})
+        bills = [dict(row) for row in c.execute('''SELECT id,name,amount_mad,due_date,status,recurrence,series_id,show_in_finance
+            FROM bills WHERE status!='paid' AND COALESCE(show_in_finance,1)=1 AND due_date BETWEEN ? AND ?
+            ORDER BY due_date,id LIMIT 100''', (start, end)).fetchall()]
+        scheduled = c.execute('SELECT COUNT(*) AS n FROM finance_recurring_transactions WHERE is_active=1').fetchone()
+        transactions_count = int(totals['count'] or 0)
+    income = round(float(totals['income'] or 0), 2)
+    expense = round(float(totals['expense'] or 0), 2)
+    prev_income = round(float(previous['income'] or 0), 2)
+    prev_expense = round(float(previous['expense'] or 0), 2)
+    return {
+        'period': 'weekly', 'week_start': start, 'week_end': end,
+        'week_label': f'{start_day.strftime("%d %b")} – {end_day.strftime("%d %b %Y")}',
+        'currency': 'MAD', 'income_mad': income, 'expense_mad': expense,
+        'net_mad': round(income - expense, 2), 'account_balance_mad': balance,
+        'previous_week': {'income_mad': prev_income, 'expense_mad': prev_expense,
+                          'net_mad': round(prev_income - prev_expense, 2), 'transaction_count': int(previous['count'] or 0)},
+        'trend': trend, 'bills_due': bills, 'bills_due_total_mad': round(sum(float(b['amount_mad'] or 0) for b in bills), 2),
+        'bills_due_count': len(bills), 'transaction_count': transactions_count,
+        'active_recurring_count': int(scheduled['n'] or 0), 'category_options': FINANCE_CATEGORIES,
+    }
+
+
+def _finance_recurring_dict(row: sqlite3.Row | dict) -> dict:
+    return _finance_recurring_item(row)
+
+
+@app.get('/api/finance/recurring-transactions')
+def list_finance_recurring_transactions():
+    return [_finance_recurring_dict(row) for row in rows('''SELECT r.*,a.name AS account_name,ta.name AS to_account_name,
+        (SELECT COUNT(*) FROM finance_transactions t WHERE t.recurring_template_id=r.id) AS generated_count
+        FROM finance_recurring_transactions r JOIN finance_accounts a ON a.id=r.account_id
+        LEFT JOIN finance_accounts ta ON ta.id=r.to_account_id
+        ORDER BY r.is_active DESC,r.next_run_date,r.id''')]
+
+
+@app.post('/api/finance/recurring-transactions')
+def create_finance_recurring_transaction(payload: Payload):
+    data = _validate_finance_recurring_template(payload.data)
+    with connect() as c:
+        for account_id in (data['account_id'], data.get('to_account_id')):
+            if account_id is not None and not c.execute('SELECT 1 FROM finance_accounts WHERE id=? AND archived=0', (account_id,)).fetchone():
+                raise HTTPException(404, 'Selected financial account is unavailable.')
+        cur = c.execute('''INSERT INTO finance_recurring_transactions
+            (name,transaction_type,amount_mad,account_id,to_account_id,category,description,recurrence,start_date,next_run_date,anchor_day,end_date,notes,is_active)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+            (data['name'],data['transaction_type'],data['amount_mad'],data['account_id'],data['to_account_id'],data['category'],data['description'],data['recurrence'],data['start_date'],data['start_date'],data['anchor_day'],data['end_date'],data['notes'],data['is_active']))
+        item = c.execute('''SELECT r.*,a.name AS account_name,ta.name AS to_account_name,0 AS generated_count
+            FROM finance_recurring_transactions r JOIN finance_accounts a ON a.id=r.account_id
+            LEFT JOIN finance_accounts ta ON ta.id=r.to_account_id WHERE r.id=?''', (int(cur.lastrowid),)).fetchone()
+    return _finance_recurring_dict(item)
+
+
+@app.patch('/api/finance/recurring-transactions/{template_id}')
+def update_finance_recurring_transaction(template_id: int, payload: Payload):
+    existing = one('SELECT * FROM finance_recurring_transactions WHERE id=?', (template_id,))
+    if not existing:
+        raise HTTPException(404, 'Automatic transaction not found.')
+    data = _validate_finance_recurring_template(payload.data, existing)
+    schedule_changed = any(key in payload.data for key in ('start_date','recurrence'))
+    next_run = data['start_date'] if schedule_changed else existing['next_run_date']
+    with connect() as c:
+        for account_id in (data['account_id'], data.get('to_account_id')):
+            if account_id is not None and not c.execute('SELECT 1 FROM finance_accounts WHERE id=? AND archived=0', (account_id,)).fetchone():
+                raise HTTPException(404, 'Selected financial account is unavailable.')
+        c.execute('''UPDATE finance_recurring_transactions SET name=?,transaction_type=?,amount_mad=?,account_id=?,to_account_id=?,category=?,description=?,recurrence=?,start_date=?,next_run_date=?,anchor_day=?,end_date=?,notes=?,is_active=?,last_error='',updated_at=CURRENT_TIMESTAMP WHERE id=?''',
+            (data['name'],data['transaction_type'],data['amount_mad'],data['account_id'],data['to_account_id'],data['category'],data['description'],data['recurrence'],data['start_date'],next_run,data['anchor_day'],data['end_date'],data['notes'],data['is_active'],template_id))
+        item = c.execute('''SELECT r.*,a.name AS account_name,ta.name AS to_account_name,
+            (SELECT COUNT(*) FROM finance_transactions t WHERE t.recurring_template_id=r.id) AS generated_count
+            FROM finance_recurring_transactions r JOIN finance_accounts a ON a.id=r.account_id
+            LEFT JOIN finance_accounts ta ON ta.id=r.to_account_id WHERE r.id=?''', (template_id,)).fetchone()
+    return _finance_recurring_dict(item)
+
+
+@app.delete('/api/finance/recurring-transactions/{template_id}')
+def delete_finance_recurring_transaction(template_id: int):
+    with connect() as c:
+        existing = c.execute('SELECT id FROM finance_recurring_transactions WHERE id=?', (template_id,)).fetchone()
+        if not existing:
+            raise HTTPException(404, 'Automatic transaction not found.')
+        generated = int(c.execute('SELECT COUNT(*) FROM finance_transactions WHERE recurring_template_id=?', (template_id,)).fetchone()[0])
+        c.execute('DELETE FROM finance_recurring_transactions WHERE id=?', (template_id,))
+    return {'deleted': True, 'id': template_id, 'generated_transactions_kept': generated}
+
+
+def _process_due_finance_recurring_transactions(today: date | None = None) -> int:
+    """Post due recurring ledger entries once; this never moves real money."""
+    current_day = today or date.today()
+    processed = 0
+    due_ids = [int(row['id']) for row in rows('SELECT id FROM finance_recurring_transactions WHERE is_active=1 AND next_run_date<=? ORDER BY next_run_date,id LIMIT 100', (current_day.isoformat(),))]
+    for template_id in due_ids:
+        for _ in range(100):
+            try:
+                with connect() as c:
+                    c.execute('BEGIN IMMEDIATE')
+                    template = c.execute('SELECT * FROM finance_recurring_transactions WHERE id=? AND is_active=1', (template_id,)).fetchone()
+                    if not template or str(template['next_run_date']) > current_day.isoformat():
+                        break
+                    occurrence = str(template['next_run_date'])
+                    if template['end_date'] and occurrence > str(template['end_date']):
+                        c.execute('UPDATE finance_recurring_transactions SET is_active=0,updated_at=CURRENT_TIMESTAMP WHERE id=?', (template_id,))
+                        break
+                    account_ok = c.execute('SELECT 1 FROM finance_accounts WHERE id=? AND archived=0', (template['account_id'],)).fetchone()
+                    destination_ok = True if not template['to_account_id'] else c.execute('SELECT 1 FROM finance_accounts WHERE id=? AND archived=0', (template['to_account_id'],)).fetchone()
+                    if not account_ok or not destination_ok:
+                        c.execute("UPDATE finance_recurring_transactions SET last_error='Selected account is unavailable; update the schedule.',is_active=0,updated_at=CURRENT_TIMESTAMP WHERE id=?", (template_id,))
+                        break
+                    cur = c.execute('''INSERT OR IGNORE INTO finance_transactions
+                        (account_id,to_account_id,transaction_type,amount_mad,category,description,transaction_date,notes,recurring_template_id,recurring_occurrence_date)
+                        VALUES(?,?,?,?,?,?,?,?,?,?)''',
+                        (template['account_id'],template['to_account_id'],template['transaction_type'],template['amount_mad'],template['category'],template['description'],occurrence,template['notes'],template_id,occurrence))
+                    if cur.rowcount:
+                        processed += 1
+                    next_day = _finance_advance_date(date.fromisoformat(occurrence), str(template['recurrence']), int(template['anchor_day'] or 1))
+                    active = 1
+                    if template['end_date'] and next_day.isoformat() > str(template['end_date']):
+                        active = 0
+                    c.execute('''UPDATE finance_recurring_transactions SET last_run_date=?,next_run_date=?,is_active=?,last_error='',updated_at=CURRENT_TIMESTAMP WHERE id=?''',
+                        (occurrence,next_day.isoformat(),active,template_id))
+                    if not active:
+                        break
+            except sqlite3.OperationalError as exc:
+                print(f'Finance recurring scheduler database warning for {template_id}: {exc}', flush=True)
+                break
+    return processed
+
+
+async def finance_recurring_loop():
+    while True:
+        try:
+            count = await asyncio.to_thread(_process_due_finance_recurring_transactions)
+            if count:
+                print(f'Finance recurring scheduler posted {count} transaction(s).', flush=True)
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            print(f'Finance recurring scheduler warning: {type(exc).__name__}: {exc}', flush=True)
+            await asyncio.sleep(60)
 
 
 # Weekly Financials report settings and configurable weekday scheduler.
@@ -6593,6 +7038,7 @@ def _telegram_bot_commands() -> list[dict[str, str]]:
         {'command': 'bills', 'description': 'Show unpaid bills'},
         {'command': 'documents', 'description': 'Show document expiry dates'},
         {'command': 'status', 'description': 'Show XROB status'},
+        {'command': 'analyse', 'description': 'Analyse your last 7 days of XROB data'},
         {'command': 'memory', 'description': 'Review saved Mikasa memories'},
         {'command': 'fitness', 'description': 'Show current fitness summary'},
         {'command': 'fitnessweek', 'description': 'Show the last 7 days of fitness'},
@@ -8839,7 +9285,7 @@ def _mikasa_contextual_coaching_tail(raw: str) -> str:
         return '\n'.join(notes)
     try:
         snapshot = _mikasa_coaching_snapshot(7)
-        memories = _mikasa_memory_items(12)
+        memories = _mikasa_relevant_memories(raw, 16)
         if snapshot['training_days']:
             note = (f'Your last 7 days show {snapshot["training_days"]} training day(s), '
                     f'{snapshot["treadmill_minutes"]:g} treadmill minute(s), and {snapshot["gym_sessions"]} gym session(s). '
@@ -9144,8 +9590,11 @@ def _mikasa_context_for_message(raw: str) -> dict[str, Any]:
             'i feel tired', 'how am i doing',
         ))
     )
+    relevant_memories = _mikasa_relevant_memories(raw, 16)
     if not needs_context:
-        return {}
+        # Regular questions still receive a small relevant memory set; the full
+        # live application snapshot is reserved for coaching and planning intents.
+        return {'saved_memories': relevant_memories} if relevant_memories else {}
     try:
         agenda = build_today_agenda()
         items = list(agenda.get('items') or [])
@@ -9167,7 +9616,7 @@ def _mikasa_context_for_message(raw: str) -> dict[str, Any]:
             'shopping_open': int(one('SELECT COUNT(*) AS n FROM shopping_items WHERE checked=0')['n'] or 0),
             'weight_progress': build_weight_progress(),
             'weekly_coaching': _mikasa_coaching_snapshot(),
-            'saved_memories': _mikasa_memory_items(8),
+            'saved_memories': relevant_memories,
             'pending_progress': _mikasa_pending_progress_events(3),
         }
     except Exception as exc:
@@ -9296,6 +9745,9 @@ def _telegram_social_reply(raw: str) -> str | None:
         return mikasa_persona.fallback_reply(raw)
     if low in {'today', 'tomorrow', 'tasks', 'bills', 'routines', 'shopping', 'meals', 'fitness', 'what is left today'}:
         return None
+    analysis_reply = _mikasa_analysis_reply(raw)
+    if analysis_reply is not None:
+        return analysis_reply
     comparison_reply = _mikasa_comparison_reply(raw)
     if comparison_reply is not None:
         return comparison_reply
@@ -9393,6 +9845,13 @@ async def _telegram_command_impl(text: str, source: str = 'telegram') -> str:
     if memory_reply is not None:
         localized = await _mikasa_localize_for_delivery(memory_reply)
         _record_mikasa_conversation(source, raw, localized, 'local_memory')
+        return localized
+
+    analysis_reply = _mikasa_analysis_reply(raw)
+    if analysis_reply is not None:
+        localized = await _mikasa_localize_for_delivery(analysis_reply)
+        _record_mikasa_conversation(source, raw, localized, 'local_data_analysis')
+        _record_mikasa_activity(source, 'analysis', 'personal_data_review', 'mikasa.analyse', 'processed', raw, localized)
         return localized
 
     # User-defined exact phrase/reply pairs take priority and remain editable in
