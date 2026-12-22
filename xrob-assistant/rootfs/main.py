@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '2.7.0'
+APP_VERSION = '2.8.0'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -278,8 +278,14 @@ CREATE TABLE IF NOT EXISTS finance_transactions (
  category TEXT NOT NULL DEFAULT 'Other',
  description TEXT NOT NULL,
  transaction_date TEXT NOT NULL,
+ transaction_time TEXT NOT NULL DEFAULT '',
+ telegram_notify_enabled INTEGER NOT NULL DEFAULT 0,
+ telegram_notification_message TEXT NOT NULL DEFAULT '',
+ telegram_notified_at TEXT,
  notes TEXT NOT NULL DEFAULT '',
  related_bill_id INTEGER,
+ recurring_template_id INTEGER,
+ recurring_occurrence_date TEXT,
  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
  FOREIGN KEY(account_id) REFERENCES finance_accounts(id) ON DELETE RESTRICT,
  FOREIGN KEY(to_account_id) REFERENCES finance_accounts(id) ON DELETE RESTRICT
@@ -299,6 +305,9 @@ CREATE TABLE IF NOT EXISTS finance_recurring_transactions (
  recurrence TEXT NOT NULL DEFAULT 'weekly' CHECK(recurrence IN ('weekly','biweekly','monthly','quarterly','yearly')),
  start_date TEXT NOT NULL,
  next_run_date TEXT NOT NULL,
+ run_time TEXT NOT NULL DEFAULT '09:00',
+ notify_telegram INTEGER NOT NULL DEFAULT 1,
+ notification_message TEXT NOT NULL DEFAULT '',
  anchor_day INTEGER NOT NULL DEFAULT 1,
  end_date TEXT,
  notes TEXT NOT NULL DEFAULT '',
@@ -560,6 +569,25 @@ def init_db():
             c.execute('ALTER TABLE finance_transactions ADD COLUMN recurring_template_id INTEGER')
         if 'recurring_occurrence_date' not in finance_transaction_columns:
             c.execute('ALTER TABLE finance_transactions ADD COLUMN recurring_occurrence_date TEXT')
+        finance_transaction_columns = {r['name'] for r in c.execute('PRAGMA table_info(finance_transactions)').fetchall()}
+        transaction_migrations = {
+            'transaction_time': "TEXT NOT NULL DEFAULT ''",
+            'telegram_notify_enabled': 'INTEGER NOT NULL DEFAULT 0',
+            'telegram_notification_message': "TEXT NOT NULL DEFAULT ''",
+            'telegram_notified_at': 'TEXT',
+        }
+        for column, definition in transaction_migrations.items():
+            if column not in finance_transaction_columns:
+                c.execute(f'ALTER TABLE finance_transactions ADD COLUMN {column} {definition}')
+        recurring_columns = {r['name'] for r in c.execute('PRAGMA table_info(finance_recurring_transactions)').fetchall()}
+        recurring_migrations = {
+            'run_time': "TEXT NOT NULL DEFAULT '09:00'",
+            'notify_telegram': 'INTEGER NOT NULL DEFAULT 1',
+            'notification_message': "TEXT NOT NULL DEFAULT ''",
+        }
+        for column, definition in recurring_migrations.items():
+            if column not in recurring_columns:
+                c.execute(f'ALTER TABLE finance_recurring_transactions ADD COLUMN {column} {definition}')
         c.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_finance_recurring_occurrence ON finance_transactions(recurring_template_id,recurring_occurrence_date) WHERE recurring_template_id IS NOT NULL AND recurring_occurrence_date IS NOT NULL')
         # Retire the old Daily Rating feature completely. This removes only its
         # dedicated table, settings and notification markers; all other XROB data
@@ -5688,6 +5716,12 @@ def _validate_finance_recurring_template(data: dict, existing: dict | None = Non
     if recurrence not in FINANCE_RECURRENCES:
         raise HTTPException(400, 'Choose weekly, every 2 weeks, monthly, quarterly or yearly.')
     start_date = validate_date_field(merged.get('start_date') or date.today().isoformat(), 'Start date')
+    run_time = _validate_clock_time(merged.get('run_time') or '09:00', 'Transaction time')
+    notify_value = merged.get('notify_telegram', True)
+    if isinstance(notify_value, str):
+        notify_value = notify_value.strip().lower() in ('1', 'true', 'yes', 'on')
+    notify_telegram = bool(notify_value)
+    notification_message = str(merged.get('notification_message') or '').strip()[:350]
     # Automatic schedules are intentionally simple: they start today (or preserve
     # their original start date when edited) and continue until paused or deleted.
     # The old optional end_date column remains in SQLite for compatibility only.
@@ -5705,6 +5739,8 @@ def _validate_finance_recurring_template(data: dict, existing: dict | None = Non
         'category': category, 'description': description, 'recurrence': recurrence,
         'start_date': start_date, 'end_date': end_date,
         'anchor_day': date.fromisoformat(start_date).day,
+        'run_time': run_time, 'notify_telegram': notify_telegram,
+        'notification_message': notification_message,
         'notes': '', 'is_active': is_active,
     }
 
@@ -5713,6 +5749,9 @@ def _finance_recurring_item(row: sqlite3.Row | dict) -> dict:
     item = dict(row)
     item['amount_mad'] = round(float(item.get('amount_mad') or 0), 2)
     item['is_active'] = bool(item.get('is_active'))
+    item['notify_telegram'] = bool(item.get('notify_telegram', True))
+    item['run_time'] = str(item.get('run_time') or '09:00')
+    item['telegram_configured'] = bool(TOKEN and ALLOWED_CHAT)
     item['generated_count'] = int(item.get('generated_count') or 0)
     return item
 
@@ -5790,9 +5829,9 @@ def create_finance_recurring_transaction(payload: Payload):
             if account_id is not None and not c.execute('SELECT 1 FROM finance_accounts WHERE id=? AND archived=0', (account_id,)).fetchone():
                 raise HTTPException(404, 'Selected financial account is unavailable.')
         cur = c.execute('''INSERT INTO finance_recurring_transactions
-            (name,transaction_type,amount_mad,account_id,to_account_id,category,description,recurrence,start_date,next_run_date,anchor_day,end_date,notes,is_active)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
-            (data['name'],data['transaction_type'],data['amount_mad'],data['account_id'],data['to_account_id'],data['category'],data['description'],data['recurrence'],data['start_date'],data['start_date'],data['anchor_day'],data['end_date'],data['notes'],data['is_active']))
+            (name,transaction_type,amount_mad,account_id,to_account_id,category,description,recurrence,start_date,next_run_date,run_time,notify_telegram,notification_message,anchor_day,end_date,notes,is_active)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+            (data['name'],data['transaction_type'],data['amount_mad'],data['account_id'],data['to_account_id'],data['category'],data['description'],data['recurrence'],data['start_date'],data['start_date'],data['run_time'],int(data['notify_telegram']),data['notification_message'],data['anchor_day'],data['end_date'],data['notes'],data['is_active']))
         item = c.execute('''SELECT r.*,a.name AS account_name,ta.name AS to_account_name,0 AS generated_count
             FROM finance_recurring_transactions r JOIN finance_accounts a ON a.id=r.account_id
             LEFT JOIN finance_accounts ta ON ta.id=r.to_account_id WHERE r.id=?''', (int(cur.lastrowid),)).fetchone()
@@ -5805,14 +5844,16 @@ def update_finance_recurring_transaction(template_id: int, payload: Payload):
     if not existing:
         raise HTTPException(404, 'Automatic transaction not found.')
     data = _validate_finance_recurring_template(payload.data, existing)
-    schedule_changed = any(key in payload.data for key in ('start_date','recurrence'))
-    next_run = data['start_date'] if schedule_changed else existing['next_run_date']
+    start_date_changed = data['start_date'] != str(existing['start_date'])
+    # The edit form always submits its current start date. Do not mistake an
+    # unchanged value for a reset request or replay every historical occurrence.
+    next_run = data['start_date'] if start_date_changed else existing['next_run_date']
     with connect() as c:
         for account_id in (data['account_id'], data.get('to_account_id')):
             if account_id is not None and not c.execute('SELECT 1 FROM finance_accounts WHERE id=? AND archived=0', (account_id,)).fetchone():
                 raise HTTPException(404, 'Selected financial account is unavailable.')
-        c.execute('''UPDATE finance_recurring_transactions SET name=?,transaction_type=?,amount_mad=?,account_id=?,to_account_id=?,category=?,description=?,recurrence=?,start_date=?,next_run_date=?,anchor_day=?,end_date=?,notes=?,is_active=?,last_error='',updated_at=CURRENT_TIMESTAMP WHERE id=?''',
-            (data['name'],data['transaction_type'],data['amount_mad'],data['account_id'],data['to_account_id'],data['category'],data['description'],data['recurrence'],data['start_date'],next_run,data['anchor_day'],data['end_date'],data['notes'],data['is_active'],template_id))
+        c.execute('''UPDATE finance_recurring_transactions SET name=?,transaction_type=?,amount_mad=?,account_id=?,to_account_id=?,category=?,description=?,recurrence=?,start_date=?,next_run_date=?,run_time=?,notify_telegram=?,notification_message=?,anchor_day=?,end_date=?,notes=?,is_active=?,last_error='',updated_at=CURRENT_TIMESTAMP WHERE id=?''',
+            (data['name'],data['transaction_type'],data['amount_mad'],data['account_id'],data['to_account_id'],data['category'],data['description'],data['recurrence'],data['start_date'],next_run,data['run_time'],int(data['notify_telegram']),data['notification_message'],data['anchor_day'],data['end_date'],data['notes'],data['is_active'],template_id))
         item = c.execute('''SELECT r.*,a.name AS account_name,ta.name AS to_account_name,
             (SELECT COUNT(*) FROM finance_transactions t WHERE t.recurring_template_id=r.id) AS generated_count
             FROM finance_recurring_transactions r JOIN finance_accounts a ON a.id=r.account_id
@@ -5831,40 +5872,64 @@ def delete_finance_recurring_transaction(template_id: int):
     return {'deleted': True, 'id': template_id, 'generated_transactions_kept': generated}
 
 
-def _process_due_finance_recurring_transactions(today: date | None = None) -> int:
-    """Post due recurring ledger entries once; this never moves real money."""
-    current_day = today or date.today()
+def _process_due_finance_recurring_transactions(today: date | None = None, now: datetime | None = None) -> int:
+    """Post scheduled ledger entries once the local date *and* time are due."""
+    current = now or datetime.now()
+    current_day = today or current.date()
+    # A date-only call is retained for deterministic legacy tests: all times on
+    # that explicit date are considered due. The live scheduler uses real HH:MM.
+    current_clock = current.strftime('%H:%M') if today is None else '23:59'
+    day_key = current_day.isoformat()
     processed = 0
-    due_ids = [int(row['id']) for row in rows('SELECT id FROM finance_recurring_transactions WHERE is_active=1 AND next_run_date<=? ORDER BY next_run_date,id LIMIT 100', (current_day.isoformat(),))]
+    due_ids = [int(row['id']) for row in rows(
+        "SELECT id FROM finance_recurring_transactions WHERE is_active=1 "
+        "AND (next_run_date<? OR (next_run_date=? AND COALESCE(run_time,'09:00')<=?)) "
+        "ORDER BY next_run_date,run_time,id LIMIT 100",
+        (day_key, day_key, current_clock),
+    )]
     for template_id in due_ids:
         for _ in range(100):
             try:
                 with connect() as c:
                     c.execute('BEGIN IMMEDIATE')
-                    template = c.execute('SELECT * FROM finance_recurring_transactions WHERE id=? AND is_active=1', (template_id,)).fetchone()
-                    if not template or str(template['next_run_date']) > current_day.isoformat():
+                    template = c.execute(
+                        'SELECT * FROM finance_recurring_transactions WHERE id=? AND is_active=1',
+                        (template_id,),
+                    ).fetchone()
+                    if not template:
                         break
                     occurrence = str(template['next_run_date'])
+                    scheduled_time = str(template['run_time'] or '09:00')
+                    if occurrence > day_key or (occurrence == day_key and scheduled_time > current_clock):
+                        break
                     if template['end_date'] and occurrence > str(template['end_date']):
                         c.execute('UPDATE finance_recurring_transactions SET is_active=0,updated_at=CURRENT_TIMESTAMP WHERE id=?', (template_id,))
                         break
                     account_ok = c.execute('SELECT 1 FROM finance_accounts WHERE id=? AND archived=0', (template['account_id'],)).fetchone()
-                    destination_ok = True if not template['to_account_id'] else c.execute('SELECT 1 FROM finance_accounts WHERE id=? AND archived=0', (template['to_account_id'],)).fetchone()
+                    destination_ok = True if not template['to_account_id'] else c.execute(
+                        'SELECT 1 FROM finance_accounts WHERE id=? AND archived=0', (template['to_account_id'],)
+                    ).fetchone()
                     if not account_ok or not destination_ok:
                         c.execute("UPDATE finance_recurring_transactions SET last_error='Selected account is unavailable; update the schedule.',is_active=0,updated_at=CURRENT_TIMESTAMP WHERE id=?", (template_id,))
                         break
                     cur = c.execute('''INSERT OR IGNORE INTO finance_transactions
-                        (account_id,to_account_id,transaction_type,amount_mad,category,description,transaction_date,notes,recurring_template_id,recurring_occurrence_date)
-                        VALUES(?,?,?,?,?,?,?,?,?,?)''',
-                        (template['account_id'],template['to_account_id'],template['transaction_type'],template['amount_mad'],template['category'],template['description'],occurrence,template['notes'],template_id,occurrence))
+                        (account_id,to_account_id,transaction_type,amount_mad,category,description,
+                         transaction_date,transaction_time,telegram_notify_enabled,telegram_notification_message,
+                         notes,recurring_template_id,recurring_occurrence_date)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                        (template['account_id'], template['to_account_id'], template['transaction_type'],
+                         template['amount_mad'], template['category'], template['name'], occurrence,
+                         scheduled_time, int(template['notify_telegram'] or 0),
+                         str(template['notification_message'] or ''), '', template_id, occurrence))
                     if cur.rowcount:
                         processed += 1
                     next_day = _finance_advance_date(date.fromisoformat(occurrence), str(template['recurrence']), int(template['anchor_day'] or 1))
                     active = 1
                     if template['end_date'] and next_day.isoformat() > str(template['end_date']):
                         active = 0
-                    c.execute('''UPDATE finance_recurring_transactions SET last_run_date=?,next_run_date=?,is_active=?,last_error='',updated_at=CURRENT_TIMESTAMP WHERE id=?''',
-                        (occurrence,next_day.isoformat(),active,template_id))
+                    c.execute('''UPDATE finance_recurring_transactions
+                        SET last_run_date=?,next_run_date=?,is_active=?,last_error='',updated_at=CURRENT_TIMESTAMP
+                        WHERE id=?''', (occurrence, next_day.isoformat(), active, template_id))
                     if not active:
                         break
             except sqlite3.OperationalError as exc:
@@ -5873,19 +5938,99 @@ def _process_due_finance_recurring_transactions(today: date | None = None) -> in
     return processed
 
 
+def _pending_finance_recurring_notifications(limit: int = 50) -> list[dict]:
+    safe_limit = max(1, min(int(limit), 100))
+    return [dict(row) for row in rows('''SELECT t.*,a.name AS account_name,ta.name AS to_account_name
+        FROM finance_transactions t
+        JOIN finance_accounts a ON a.id=t.account_id
+        LEFT JOIN finance_accounts ta ON ta.id=t.to_account_id
+        WHERE t.recurring_template_id IS NOT NULL
+          AND t.telegram_notify_enabled=1
+          AND t.telegram_notified_at IS NULL
+        ORDER BY t.transaction_date,t.transaction_time,t.id LIMIT ?''', (safe_limit,))]
+
+
+def _finance_recurring_notification_message(item: dict) -> str:
+    kind = str(item.get('transaction_type') or 'expense').capitalize()
+    amount = f"{float(item.get('amount_mad') or 0):,.2f} MAD"
+    name = str(item.get('description') or item.get('name') or 'Automatic transaction')
+    account = str(item.get('account_name') or 'Account')
+    destination = str(item.get('to_account_name') or '')
+    time_value = str(item.get('transaction_time') or '09:00')
+    date_value = str(item.get('transaction_date') or '')
+    try:
+        date_label = date.fromisoformat(date_value).strftime('%A, %d %B %Y')
+    except ValueError:
+        date_label = date_value or 'Date unavailable'
+    sign = '+' if item.get('transaction_type') == 'income' else '−' if item.get('transaction_type') == 'expense' else ''
+    lines = [
+        '✅ AUTOMATIC TRANSACTION RECORDED',
+        name,
+        f'{kind} · {sign}{amount}',
+        f'📅 Date · {date_label}',
+        f'🕒 Time · {time_value}',
+        f'🏦 Account · {account}' + (f' → {destination}' if destination else ''),
+        '',
+        'The entry is now saved in your XROB Financials ledger. No real money was moved.',
+    ]
+    custom = str(item.get('telegram_notification_message') or '').strip()
+    if custom:
+        replacements = {
+            '{name}': name, '{amount}': amount, '{date}': date_label,
+            '{time}': time_value, '{type}': kind, '{account}': account,
+        }
+        for key, value in replacements.items():
+            custom = custom.replace(key, value)
+        lines.extend(['', custom])
+    return '\n'.join(lines)
+
+
+def _mark_finance_recurring_notification_sent(transaction_id: int) -> bool:
+    with connect() as c:
+        cur = c.execute('''UPDATE finance_transactions SET telegram_notified_at=?
+            WHERE id=? AND telegram_notify_enabled=1 AND telegram_notified_at IS NULL''',
+            (datetime.now().isoformat(timespec='seconds'), int(transaction_id)))
+    return cur.rowcount == 1
+
+
+async def _deliver_finance_recurring_notifications() -> int:
+    """Deliver Telegram receipts and only mark them sent after Telegram accepts them."""
+    if not TOKEN or not ALLOWED_CHAT:
+        return 0
+    pending = await asyncio.to_thread(_pending_finance_recurring_notifications)
+    if not pending:
+        return 0
+    import httpx
+    sent_count = 0
+    async with httpx.AsyncClient(timeout=15) as client:
+        for item in pending:
+            try:
+                await _send_telegram_text(
+                    client, _finance_recurring_notification_message(item),
+                    context='finance_recurring', add_voice=False,
+                )
+                marked = await asyncio.to_thread(_mark_finance_recurring_notification_sent, int(item['id']))
+                sent_count += int(marked)
+            except Exception as exc:
+                print(f"Finance Telegram confirmation failed for transaction {item.get('id')}: {type(exc).__name__}: {exc}", flush=True)
+    return sent_count
+
+
 async def finance_recurring_loop():
     while True:
         try:
             count = await asyncio.to_thread(_process_due_finance_recurring_transactions)
             if count:
                 print(f'Finance recurring scheduler posted {count} transaction(s).', flush=True)
-            await asyncio.sleep(60)
+            notified = await _deliver_finance_recurring_notifications()
+            if notified:
+                print(f'Finance recurring scheduler sent {notified} Telegram confirmation(s).', flush=True)
+            await asyncio.sleep(30)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             print(f'Finance recurring scheduler warning: {type(exc).__name__}: {exc}', flush=True)
-            await asyncio.sleep(60)
-
+            await asyncio.sleep(30)
 
 # Weekly Financials report settings and configurable weekday scheduler.
 def _validate_clock_time(value: Any, label: str = 'Report time') -> str:
@@ -7093,7 +7238,7 @@ def _telegram_main_keyboard() -> dict:
     """
     return {
         'keyboard': [
-            [{'text': '📅 Today'}, {'text': '📆 Tomorrow'}],
+            [{'text': '📅 Today'}, {'text': '📆 Tomorrow'}, {'text': '🗓 Week'}],
             [{'text': '✅ Tasks'}, {'text': '🔁 Routines'}],
             [{'text': '🍽 Meals'}, {'text': '🛒 Shopping'}],
             [{'text': '⚖️ Add weight'}, {'text': '🏃 Add treadmill'}],
@@ -7110,6 +7255,7 @@ def _telegram_main_keyboard() -> dict:
 _TELEGRAM_CALLBACK_COMMANDS = {
     'xrob:today': '/today',
     'xrob:tomorrow': '/tomorrow',
+    'xrob:week': '/agenda',
     'xrob:tasks': '/tasks',
     'xrob:routines': '/routines',
     'xrob:meals': '/meals',
@@ -7129,7 +7275,7 @@ _TELEGRAM_CALLBACK_COMMANDS = {
 def _telegram_inline_menu_keyboard() -> dict:
     """Compact inline navigation for /start and /help; every action is allowlisted."""
     labels = (
-        ('📅 Today', 'xrob:today'), ('📆 Tomorrow', 'xrob:tomorrow'),
+        ('📅 Today', 'xrob:today'), ('📆 Tomorrow', 'xrob:tomorrow'), ('🗓 Week', 'xrob:week'),
         ('✅ Tasks', 'xrob:tasks'), ('🔁 Routines', 'xrob:routines'),
         ('🍽 Meals', 'xrob:meals'), ('🛒 Shopping', 'xrob:shopping'),
         ('📈 Fitness week', 'xrob:fitness'), ('💳 Bills', 'xrob:bills'),
@@ -8593,7 +8739,7 @@ async def _telegram_command_core(text: str) -> str:
         or (low in meal_menu_commands and not guided_yes_no_reply and not guided_confirmation_reply)
         or (_is_today_agenda_request(low) and not guided_yes_no_reply and not guided_confirmation_reply)
         or (_is_tomorrow_agenda_request(low) and not guided_yes_no_reply and not guided_confirmation_reply)
-        or (low in ('⚖️ add weight', '🏃 add treadmill', '📈 fitness week', 'fitness week', 'week') and not guided_yes_no_reply and not guided_confirmation_reply)
+        or (low in ('⚖️ add weight', '🏃 add treadmill', '📈 fitness week', 'fitness week', 'week', '🗓 week', '🗓 this week') and not guided_yes_no_reply and not guided_confirmation_reply)
     )
     meal_checkin_inputs = ('✅ ate it', '✅ i ate it', 'ate it', 'i ate it', 'i eat it', 'yes', 'y', 'yeah', 'yea', 'yep', 'yup', '/yes', '/eaten', '⏭ not today', 'not today', 'no', 'n', 'nope', '/no', '/skip')
     if conversation_active and not guided_confirming and low in meal_checkin_inputs:
@@ -8810,7 +8956,7 @@ async def _telegram_command_core(text: str) -> str:
             return reply
         except (TypeError, ValueError):
             return 'I could not read that item. Send a simple item name, for example rice or tomatoes. Send /cancel to stop.'
-    if state and low not in ('yes', 'y', 'no', 'n') and (low.startswith('/') or _is_today_agenda_request(low) or _is_tomorrow_agenda_request(low) or low in ('✅ tasks','tasks','💳 bills','bills','🔁 routines','routines','🏃 fitness','fitness','📈 fitness week','fitness week','week','⚖️ add weight','🏃 add treadmill','❔ help','help') or low in meal_menu_commands or low.startswith(('weight ','log weight ','treadmill ','run ','walk ','task ','paid ','done ', *meal_interrupt_prefixes))):
+    if state and low not in ('yes', 'y', 'no', 'n') and (low.startswith('/') or _is_today_agenda_request(low) or _is_tomorrow_agenda_request(low) or low in ('✅ tasks','tasks','💳 bills','bills','🔁 routines','routines','🏃 fitness','fitness','📈 fitness week','fitness week','week','🗓 week','🗓 this week','⚖️ add weight','🏃 add treadmill','❔ help','help') or low in meal_menu_commands or low.startswith(('weight ','log weight ','treadmill ','run ','walk ','task ','paid ','done ', *meal_interrupt_prefixes))):
         _telegram_set_state(None)
         state = None
     if low in ('⚖️ add weight', 'add weight', '/weight', 'weight'):
@@ -9078,7 +9224,7 @@ async def _telegram_command_core(text: str) -> str:
         lines.append('Quick log: tap Add weight or Add treadmill.')
         return '\n'.join(lines)
 
-    if low in ('📆 next 7 days', 'next', 'next 7 days', 'agenda', '/agenda', 'show my agenda', 'show my calendar', 'what appointments do i have', 'what is on this week'):
+    if low in ('📆 next 7 days', '🗓 week', '🗓 this week', 'next', 'next 7 days', 'agenda', '/agenda', 'show my agenda', 'show my calendar', 'what appointments do i have', 'what is on this week'):
         end = (today + timedelta(days=7)).isoformat()
         items: list[tuple[str, str]] = []
         for event in rows('SELECT title,start_at FROM events WHERE substr(start_at,1,10)>=? AND substr(start_at,1,10)<=?', (today_iso, end)):
