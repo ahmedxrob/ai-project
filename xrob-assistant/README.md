@@ -1,4 +1,21 @@
-# XROB Assistant 2.9.0
+# XROB Assistant 2.10.0
+
+## 2.10.0 — Premium Overview redesign
+
+- Redesigned the Overview hero, statistic cards and five existing information cards with a unified premium dark-green visual system.
+- Improved card hierarchy, borders, spacing, typography, contrast, hover feedback and focus visibility.
+- Refined the responsive layout for desktop, tablet and mobile, including a balanced full-width Daily progress section.
+- Consolidated the new visual treatment into Overview-scoped CSS; no other application page was intentionally restyled.
+- Preserved existing Overview markup, data bindings, API calls, navigation actions and application behavior.
+- No database migration or new dependency is required.
+
+## Upgrade
+
+1. Back up `/config/xrob_assistant.db` and the add-on configuration.
+2. Replace the add-on source with this release and rebuild/reinstall the add-on image.
+3. Restart XROB Assistant and hard-refresh the browser.
+4. Keep the existing database; this release does not require a database migration.
+
 
 ## 2.9.0 — Overview, Fitness and Mikasa navigation refinement
 
