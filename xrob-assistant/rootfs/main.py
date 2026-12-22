@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '2.8.0'
+APP_VERSION = '2.9.1'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -726,6 +726,14 @@ def init_db():
         if not group_migration:
             c.execute("UPDATE routines SET routine_group='mikasa' WHERE COALESCE(ha_action_type,'none')!='none'")
             c.execute("INSERT INTO app_migrations(name) VALUES('routine_groups_v1')")
+        # Remove stale Home Assistant configuration from personal routines
+        # created by releases that allowed hidden HA fields to leak through.
+        personal_ha_cleanup = c.execute("SELECT 1 FROM app_migrations WHERE name='personal_routine_ha_cleanup_v1'").fetchone()
+        if not personal_ha_cleanup:
+            c.execute("""UPDATE routines SET ha_action_type='none',ha_entity_id='',ha_action_timing='due',
+                         ha_notification_message='',ha_notify_telegram=0
+                         WHERE routine_group='personal' AND COALESCE(ha_action_type,'none')!='none'""")
+            c.execute("INSERT INTO app_migrations(name) VALUES('personal_routine_ha_cleanup_v1')")
         action_log_columns = {r['name'] for r in c.execute('PRAGMA table_info(routine_ha_action_log)').fetchall()}
         if 'notification_sent' not in action_log_columns:
             c.execute('ALTER TABLE routine_ha_action_log ADD COLUMN notification_sent INTEGER NOT NULL DEFAULT 0')
@@ -4107,13 +4115,24 @@ def create_resource(resource: str, payload: Payload):
         data.setdefault('ha_action_type', 'none')
         data.setdefault('ha_entity_id', '')
         data.setdefault('ha_action_timing', 'due')
-        data.setdefault('routine_group', 'personal')
+        # Backward compatibility: an explicitly configured HA action without
+        # a group means a Mikasa routine. Otherwise new routines are personal.
+        if 'routine_group' not in data:
+            data['routine_group'] = 'mikasa' if data['ha_action_type'] != 'none' else 'personal'
         data.setdefault('ha_notification_message', '')
         data.setdefault('ha_notify_telegram', 1)
         if data['routine_group'] not in ('mikasa', 'personal'):
             raise HTTPException(400, 'Routine group must be Mikasa routines or My routines.')
         data['ha_notification_message'] = str(data.get('ha_notification_message') or '').strip()[:500]
         data['ha_notify_telegram'] = 1 if data.get('ha_notify_telegram') is True or str(data.get('ha_notify_telegram')).strip().lower() in ('1','true','yes','on') else 0
+        # Home Assistant is exclusively a Mikasa-routine capability. Ignore
+        # stale/forged hidden form values for personal routines before validation.
+        if data['routine_group'] == 'personal':
+            data['ha_action_type'] = 'none'
+            data['ha_entity_id'] = ''
+            data['ha_action_timing'] = 'due'
+            data['ha_notification_message'] = ''
+            data['ha_notify_telegram'] = 0
         data.setdefault('interval_days', 1)
         data.setdefault('next_due', date.today().isoformat())
         try:
@@ -4129,8 +4148,6 @@ def create_resource(resource: str, payload: Payload):
         validate_routine_schedule(data)
         normalize_routine_rollover(data)
         data['ha_action_type'], data['ha_entity_id'] = _ha_validate_target(data.get('ha_action_type'), data.get('ha_entity_id'))
-        if 'routine_group' not in payload.data and data['ha_action_type'] != 'none':
-            data['routine_group'] = 'mikasa'
         if data.get('ha_action_timing') not in ('due', 'completed', 'both'):
             raise HTTPException(400, 'Home Assistant trigger must be due, completed or both.')
         if data['keep_schedule_on_late'] and data['interval_days'] < 2:
@@ -4446,8 +4463,17 @@ def update_resource(resource: str, item_id: int, payload: Payload):
                 raise HTTPException(400, 'Routine repeat interval must be a whole number from 1 to 365 days.')
         validate_routine_schedule(data, existing_routine)
         normalize_routine_rollover(data, existing_routine)
-        effective_action_type = data.get('ha_action_type', existing_routine.get('ha_action_type') or 'none')
-        effective_entity_id = data.get('ha_entity_id', existing_routine.get('ha_entity_id') or '')
+        effective_group = data.get('routine_group', existing_routine.get('routine_group') or 'personal')
+        if effective_group == 'personal':
+            # Personal routines never carry or execute Home Assistant actions,
+            # including when editing a legacy row with stale HA configuration.
+            data.update({'ha_action_type': 'none', 'ha_entity_id': '',
+                         'ha_action_timing': 'due', 'ha_notification_message': '',
+                         'ha_notify_telegram': 0})
+            effective_action_type, effective_entity_id = 'none', ''
+        else:
+            effective_action_type = data.get('ha_action_type', existing_routine.get('ha_action_type') or 'none')
+            effective_entity_id = data.get('ha_entity_id', existing_routine.get('ha_entity_id') or '')
         data['ha_action_type'], data['ha_entity_id'] = _ha_validate_target(effective_action_type, effective_entity_id)
         effective_timing = data.get('ha_action_timing', existing_routine.get('ha_action_timing') or 'due')
         if effective_timing not in ('due', 'completed', 'both'):
@@ -6243,10 +6269,12 @@ def _ha_validate_target(action_type: str, entity_id: str) -> tuple[str, str]:
     action_type = str(action_type or 'none').strip().lower()
     entity_id = str(entity_id or '').strip().lower()
     expected = {'scene': 'scene', 'automation': 'automation', 'script': 'script'}
-    if action_type not in expected:
-        raise HTTPException(400, 'Choose scene, automation, script or none.')
+    # 'none' is a valid state for personal routines; handle it before the
+    # entity-domain allowlist, which intentionally contains only HA domains.
     if action_type == 'none':
         return action_type, ''
+    if action_type not in expected:
+        raise HTTPException(400, 'Choose scene, automation, script or none.')
     if not re.fullmatch(r'[a-z0-9_]+\.[a-z0-9_]+', entity_id) or entity_id.split('.',1)[0] != expected[action_type]:
         raise HTTPException(400, f'Choose a valid {expected[action_type]}. entity_id.')
     return action_type, entity_id
@@ -6369,6 +6397,8 @@ async def _execute_routine_ha_action(routine_id: int, timing: str, run_date: str
     routine = one('SELECT * FROM routines WHERE id=?', (routine_id,))
     if not routine:
         raise HTTPException(404, 'Routine not found.')
+    if routine.get('routine_group') != 'mikasa':
+        raise HTTPException(409, 'Home Assistant actions are only available for Mikasa routines.')
     action_type, entity_id = _ha_validate_target(routine.get('ha_action_type') or 'none', routine.get('ha_entity_id') or '')
     if action_type == 'none':
         raise HTTPException(409, 'This routine has no Home Assistant action configured.')
@@ -6435,7 +6465,7 @@ async def run_routine_ha_action(routine_id: int):
 
 async def _process_due_routine_ha_actions(now: datetime, client=None) -> None:
     current_day = now.date().isoformat()
-    for routine in rows("SELECT id,next_due,routine_time,ha_action_type,ha_action_timing FROM routines WHERE ha_action_type!='none' AND ha_action_type IS NOT NULL"):
+    for routine in rows("SELECT id,next_due,routine_time,ha_action_type,ha_action_timing FROM routines WHERE routine_group='mikasa' AND ha_action_type!='none' AND ha_action_type IS NOT NULL"):
         if str(routine.get('ha_action_timing') or 'due') not in ('due','both'):
             continue
         scheduled_day = str(routine.get('next_due') or '')
@@ -7239,8 +7269,7 @@ def _telegram_main_keyboard() -> dict:
     return {
         'keyboard': [
             [{'text': '📅 Today'}, {'text': '📆 Tomorrow'}, {'text': '🗓 Week'}],
-            [{'text': '✅ Tasks'}, {'text': '🔁 Routines'}],
-            [{'text': '🍽 Meals'}, {'text': '🛒 Shopping'}],
+            [{'text': '🔁 Routines'}, {'text': '🍽 Meals'}],
             [{'text': '⚖️ Add weight'}, {'text': '🏃 Add treadmill'}],
             [{'text': '📈 Fitness week'}, {'text': '💳 Bills'}],
             [{'text': '➕ Add income'}, {'text': '➖ Add expense'}],
@@ -7248,7 +7277,7 @@ def _telegram_main_keyboard() -> dict:
         ],
         'resize_keyboard': True,
         'is_persistent': True,
-        'input_field_placeholder': 'Choose an area or type a message',
+        'input_field_placeholder': 'Ask Mikasa or choose a shortcut',
     }
 
 
@@ -7276,10 +7305,9 @@ def _telegram_inline_menu_keyboard() -> dict:
     """Compact inline navigation for /start and /help; every action is allowlisted."""
     labels = (
         ('📅 Today', 'xrob:today'), ('📆 Tomorrow', 'xrob:tomorrow'), ('🗓 Week', 'xrob:week'),
-        ('✅ Tasks', 'xrob:tasks'), ('🔁 Routines', 'xrob:routines'),
-        ('🍽 Meals', 'xrob:meals'), ('🛒 Shopping', 'xrob:shopping'),
-        ('📈 Fitness week', 'xrob:fitness'), ('💳 Bills', 'xrob:bills'),
+        ('🔁 Routines', 'xrob:routines'), ('🍽 Meals', 'xrob:meals'),
         ('⚖️ Add weight', 'xrob:weight'), ('🏃 Add treadmill', 'xrob:treadmill'),
+        ('📈 Fitness week', 'xrob:fitness'), ('💳 Bills', 'xrob:bills'),
         ('➕ Add income', 'xrob:income'), ('➖ Add expense', 'xrob:expense'),
         ('💰 Financials', 'xrob:finance'),
         ('📊 XROB status', 'xrob:status'), ('🧠 Saved memory', 'xrob:memory'),
