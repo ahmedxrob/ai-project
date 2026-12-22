@@ -1,30 +1,39 @@
-# XROB Assistant 2.4.0
+# XROB Assistant 2.6.0
 
-## 2.4.0 stability and interface release
+## 2.6.0 — weekly finance, automatic ledger transactions and deeper local Mikasa analysis
 
-This release builds on 2.3.0 with a broader dashboard quality pass.
+### Financials
+- Replaced the month selector with a Monday–Sunday weekly view and previous/next week navigation.
+- Added an eight-week cash-flow history and a focused list of unpaid Financials-visible bills due in the selected week.
+- Added recurring automatic transactions for income, expenses and transfers (weekly, every two weeks, monthly, quarterly or yearly).
+- Automatic transactions create local XROB ledger entries only. They do not connect to bank accounts, initiate payments or move real money.
+- Recurring occurrences use a unique template/date key and an atomic scheduler to prevent duplicate entries after restarts or overlapping worker runs.
+- Pausing, editing or deleting a schedule never deletes transactions already recorded. Deleting a schedule preserves its historical ledger entries.
+- Kept the existing weekly Telegram financial report schedule and CSV export, updated the export to the selected week.
 
-### Dashboard and usability
-- Added explicit button types to static and template-generated controls so non-submit actions cannot accidentally submit forms.
-- Unified workspace spacing, card rhythm, headings, input sizing, focus indicators and responsive behavior across all pages.
-- Improved long-content wrapping and list/card behavior on narrow screens without removing normal vertical spacing between standalone panels.
-- Added accessible naming for the Mikasa photo upload control and verified image alt text, navigation targets and ARIA references.
-- Kept the single inline JavaScript bundle and server-derived Content Security Policy hash.
+### Mikasa built-in intelligence
+- Expanded local conversational memory to 1,000 entries and 2,000 characters per entry.
+- Added paginated memory retrieval and relevance-ranked memory selection for ordinary questions, greetings and coaching context.
+- Added local 7-, 30- and 90-day analysis covering treadmill, gym, weight records, completed tasks, routines, finance transactions and overdue items.
+- Added `/analyse` and the Personal Data Analysis panel in the Mikasa memory workspace.
+- No Ollama, local model server, external generative model or cloud AI dependency was added. Analytics are calculated deterministically from saved XROB records; unknown or missing data is not estimated.
 
-### Runtime efficiency and reliability
-- Kept API timeouts active until response bodies have been fully read.
-- Avoided sending JSON content-type headers on body-less GET requests.
-- Cancels retried HTTP response bodies and limits retries to safe GET requests.
-- Reduced repeated Settings, photo-gallery and conversation reloads when switching windows or backgrounding the app.
-- Debounced foreground refreshes, refreshes Financials when the app returns to it, and pauses all periodic polling while the tab is hidden.
-- Reduced Mikasa avatar status polling from every 15 seconds to every 60 seconds in the foreground.
-- Preserved coalesced dashboard refreshes and partial-data reporting.
 
-### Compatibility
-- No database schema migration is required.
-- Existing data and add-on options are preserved.
-- Home Assistant API access remains enabled for routine scene/automation/script actions.
+### 2.6.0 visual QA and polish
+- Fixed the empty weekly cash-flow chart so its empty-state message spans the chart instead of occupying a single grid column and reserving unused chart height.
+- Reduced the floating Mikasa shortcut to a compact avatar button; its label expands on desktop hover so it obscures less page content.
+- Ran the complete dashboard in headless Chromium against an in-process FastAPI test server at 1440px desktop, 820px tablet and 390px mobile widths. All 10 pages loaded without horizontal overflow, browser console errors, failed requests or HTTP errors.
+- Exercised the Add transaction and Add automatic transaction dialogs and Mikasa Memory tab in the browser.
+- Final automated suite: 84 tests passed; the health endpoint returned HTTP 200 and reported version 2.6.0 with a connected SQLite database.
+
+### Compatibility and safety
+- Additive SQLite migration adds recurring schedule storage and nullable transaction source fields; existing records remain intact.
+- Existing month-based finance API remains available for compatibility; the Financials page now uses weekly endpoints.
+- CSV formula-injection protection is retained.
+- Accounts used by recurring schedules cannot be archived/deleted until those schedules are paused or removed.
+- User-facing labels make it explicit that automatic transactions record ledger entries only.
 
 ### Verification
-- Regression suite, Python compilation, JavaScript syntax, YAML validation, HTML structure, CSS parsing, CSP checks and isolated API smoke tests are run for this release.
-- A live interactive browser session and the user's Home Assistant instance are not available in the build environment; their final visual and integration behavior must be confirmed after installation.
+- The release includes tests for recurring date calculations, idempotent posting, generated-transaction retention, weekly overview boundaries, memory pagination/relevance and the Mikasa analysis API.
+- Python, JavaScript, HTML, CSS and YAML validation plus isolated database/API smoke checks are performed before packaging.
+- A live Home Assistant browser session, live Telegram delivery and external bank behavior are not available in the build environment and are not claimed as tested.
