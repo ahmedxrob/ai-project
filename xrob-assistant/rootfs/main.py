@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.0.3'
+APP_VERSION = '3.0.4'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -377,6 +377,19 @@ CREATE TABLE IF NOT EXISTS ha_energy_samples (
  grid_sensor_id TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_ha_energy_samples_time ON ha_energy_samples(sampled_at DESC);
+CREATE TABLE IF NOT EXISTS ha_solar_forecasts (
+ target_hour TEXT PRIMARY KEY, fetched_at TEXT NOT NULL,
+ cloud_cover_pct REAL, irradiance_wm2 REAL, temperature_c REAL,
+ base_kwh REAL NOT NULL DEFAULT 0, correction_factor REAL NOT NULL DEFAULT 1,
+ predicted_kwh REAL NOT NULL DEFAULT 0, actual_kwh REAL,
+ actual_sample_count INTEGER NOT NULL DEFAULT 0, learned_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_ha_solar_forecasts_fetched ON ha_solar_forecasts(fetched_at DESC);
+CREATE TABLE IF NOT EXISTS ha_solar_learning (
+ cloud_band TEXT PRIMARY KEY, correction_factor REAL NOT NULL DEFAULT 1,
+ sample_count INTEGER NOT NULL DEFAULT 0, mae_percent REAL NOT NULL DEFAULT 0,
+ updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS ha_tag_scans (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  tag_id TEXT NOT NULL,
@@ -1239,7 +1252,7 @@ async def lifespan(app):
         asyncio.create_task(_supervise_background_service('finance-recurring', finance_recurring_loop), name='finance-recurring'),
         asyncio.create_task(_supervise_background_service('automatic-backups', _automatic_backup_loop), name='automatic-backups'),
         asyncio.create_task(_supervise_background_service('energy-sampler', _energy_sampler_loop), name='energy-sampler'),
-        asyncio.create_task(_supervise_background_service('home-assistant-nfc', home_assistant_tag_listener_loop), name='home-assistant-nfc'),
+        asyncio.create_task(_supervise_background_service('solar-forecast', _solar_forecast_loop), name='solar-forecast'),
     ]
     if TOKEN and ALLOWED_CHAT:
         background.extend([
@@ -1290,7 +1303,7 @@ async def add_security_and_cache_headers(request, call_next):
     SYSTEM_RUNTIME['last_request_at'] = datetime.now().astimezone().isoformat(timespec='seconds')
     if AUTH_ENABLED:
         path = request.url.path
-        allowed = path in {'/login', '/api/auth/login', '/api/auth/session'} or path.startswith('/static/')
+        allowed = path in {'/login', '/api/auth/login', '/api/auth/session', '/api/routines/nfc/iphone/complete'} or path.startswith('/static/')
         authenticated = _validate_session_token(request.cookies.get(SESSION_COOKIE_NAME))
         if not allowed and not authenticated:
             if path == '/' or (not path.startswith('/api/') and request.method == 'GET'):
@@ -5472,7 +5485,7 @@ def delete_resource(resource: str, item_id: int, delete_series: bool = Query(Fal
 # Legacy exercises table is retained to protect existing records; no UI currently uses it.
 
 async def _complete_routine_record(routine_id: int, source: str = 'manual') -> dict[str, Any]:
-    # Complete a routine from a manual tap or a Home Assistant NFC scan.
+    # Complete a routine from the dashboard or a signed iPhone Shortcuts NFC request.
     if source not in ('manual', 'nfc'):
         source = 'manual'
     routine = one('SELECT * FROM routines WHERE id=?', (routine_id,))
@@ -5528,7 +5541,7 @@ async def complete_routine(routine_id: int):
 @app.post('/api/routines/{routine_id}/tomorrow')
 def move_routine_to_tomorrow(routine_id: int):
     """Move the next due date to tomorrow without creating or changing a completion log."""
-    tomorrow = (date.today() + timedelta(days=1)).isoformat()
+    tomorrow = (datetime.now().astimezone().date() + timedelta(days=1)).isoformat()
     with connect() as c:
         c.execute('BEGIN IMMEDIATE')
         routine = c.execute('SELECT id,name,next_due FROM routines WHERE id=?', (routine_id,)).fetchone()
@@ -7222,22 +7235,25 @@ def _normalize_nfc_tag_id(value: Any) -> str:
 
 def _energy_config() -> dict[str, Any]:
     config = {key: _telegram_setting_get(f'energy_{key}_sensor', '') for key in ENERGY_SENSOR_FIELDS}
-    raw_capacity = _telegram_setting_get('energy_battery_usable_kwh', '3.0')
-    try:
-        capacity = float(raw_capacity)
-        if not math.isfinite(capacity) or not 0.1 <= capacity <= 100:
-            capacity = 3.0
-    except (TypeError, ValueError, OverflowError):
-        capacity = 3.0
-    config['battery_usable_kwh'] = capacity
-    raw_reserve = _telegram_setting_get('energy_battery_min_soc_pct', '50')
-    try:
-        reserve = float(raw_reserve)
-        if not math.isfinite(reserve) or not 0 <= reserve <= 95:
-            reserve = 50.0
-    except (TypeError, ValueError, OverflowError):
-        reserve = 50.0
-    config['battery_min_soc_pct'] = reserve
+    numeric_defaults = {
+        'battery_usable_kwh': ('energy_battery_usable_kwh', '3.0', 0.1, 100.0, 3.0),
+        'battery_min_soc_pct': ('energy_battery_min_soc_pct', '50', 0.0, 95.0, 50.0),
+        'pv_capacity_kw': ('energy_pv_capacity_kw', '2.32', 0.1, 100.0, 2.32),
+        'pv_panel_tilt_deg': ('energy_pv_panel_tilt_deg', '25', 0.0, 90.0, 25.0),
+        'pv_panel_azimuth_deg': ('energy_pv_panel_azimuth_deg', '180', 0.0, 360.0, 180.0),
+        'pv_performance_ratio': ('energy_pv_performance_ratio', '0.78', 0.3, 1.0, 0.78),
+        'location_lat': ('energy_location_lat', '34.68', -90.0, 90.0, 34.68),
+        'location_lon': ('energy_location_lon', '-1.91', -180.0, 180.0, -1.91),
+    }
+    for field, (setting, default, minimum, maximum, fallback) in numeric_defaults.items():
+        try:
+            value = float(_telegram_setting_get(setting, default))
+            if not math.isfinite(value) or not minimum <= value <= maximum:
+                raise ValueError()
+        except (TypeError, ValueError, OverflowError):
+            value = fallback
+        config[field] = value
+    config['location_name'] = _telegram_setting_get('energy_location_name', 'Oujda, Morocco')[:80]
     return config
 
 
@@ -7474,6 +7490,230 @@ def _energy_daily_history(days: int = 14) -> list[dict[str, Any]]:
     return result
 
 
+_SOLAR_FORECAST_API = 'https://api.open-meteo.com/v1/forecast'
+
+
+def _solar_cloud_band(cloud_cover: float | None) -> str:
+    if cloud_cover is None:
+        return 'mixed'
+    if cloud_cover <= 25:
+        return 'clear'
+    if cloud_cover <= 65:
+        return 'mixed'
+    return 'cloudy'
+
+
+def _solar_learning_factor(cloud_band: str) -> tuple[float, int, float | None]:
+    row = one('SELECT correction_factor,sample_count,mae_percent FROM ha_solar_learning WHERE cloud_band=?', (cloud_band,))
+    if not row or int(row['sample_count'] or 0) < 3:
+        return 1.0, int(row['sample_count'] or 0) if row else 0, float(row['mae_percent']) if row and row['mae_percent'] is not None else None
+    return max(0.65, min(1.35, float(row['correction_factor']))), int(row['sample_count']), float(row['mae_percent']) if row['mae_percent'] is not None else None
+
+
+def _settle_solar_forecast_learning() -> int:
+    '''Compare completed forecast hours with sampled PV energy; update gentle per-cloud calibration.'''
+    now = datetime.now().astimezone()
+    pending = rows('''SELECT target_hour,cloud_cover_pct,predicted_kwh FROM ha_solar_forecasts
+                      WHERE learned_at IS NULL AND target_hour<? ORDER BY target_hour LIMIT 96''',
+                   (now.isoformat(timespec='minutes'),))
+    settled = 0
+    for item in pending:
+        try:
+            start = datetime.fromisoformat(str(item['target_hour']))
+            end = start + timedelta(hours=1)
+        except (TypeError, ValueError):
+            continue
+        # Each stored delta belongs to the interval ending at sampled_at, so use
+        # (hour_start, hour_end] rather than including the previous hour's boundary.
+        sample = one('''SELECT COALESCE(SUM(pv_delta_kwh),0) AS actual,COUNT(*) AS n,
+                             MIN(sampled_at) AS first_sample,MAX(sampled_at) AS last_sample
+                        FROM ha_energy_samples WHERE sampled_at>? AND sampled_at<=? AND pv_valid=1''',
+                     (start.isoformat(timespec='seconds'), end.isoformat(timespec='seconds')))
+        count = int(sample['n'] or 0) if sample else 0
+        if not sample or not sample.get('first_sample') or not sample.get('last_sample'):
+            continue
+        try:
+            first_sample = datetime.fromisoformat(sample['first_sample'])
+            last_sample = datetime.fromisoformat(sample['last_sample'])
+            # The first stored delta covers the five minutes before its timestamp.
+            coverage_seconds = (last_sample - first_sample).total_seconds() + 300.0
+            start_gap_seconds = (first_sample - start).total_seconds() - 300.0
+            end_gap_seconds = (end - last_sample).total_seconds()
+        except (TypeError, ValueError, OverflowError):
+            continue
+        # Only calibrate near-complete hours. A short cloud of readings must not
+        # be compared with a full-hour forecast as that would train the model low.
+        if count < 10 or coverage_seconds < 50 * 60 or start_gap_seconds > 10 * 60 or end_gap_seconds > 5 * 60:
+            continue
+        actual = max(0.0, float(sample['actual'] or 0)) * (3600.0 / coverage_seconds)
+        predicted = max(0.0, float(item['predicted_kwh'] or 0))
+        band = _solar_cloud_band(float(item['cloud_cover_pct']) if item['cloud_cover_pct'] is not None else None)
+        with connect() as c:
+            c.execute('''UPDATE ha_solar_forecasts SET actual_kwh=?,actual_sample_count=?,learned_at=?
+                         WHERE target_hour=? AND learned_at IS NULL''',
+                      (round(actual, 5), count, now.isoformat(timespec='seconds'), item['target_hour']))
+            if c.execute('SELECT changes()').fetchone()[0] == 0:
+                continue
+            if predicted >= 0.08:
+                old = c.execute('SELECT correction_factor,sample_count,mae_percent FROM ha_solar_learning WHERE cloud_band=?', (band,)).fetchone()
+                old_factor = float(old['correction_factor']) if old else 1.0
+                old_count = int(old['sample_count'] or 0) if old else 0
+                old_mae = float(old['mae_percent'] or 0) if old else 0.0
+                observed_ratio = max(0.25, min(1.8, actual / predicted))
+                # Conservative online update: one hour changes the forecast model by at most 12% of the error.
+                new_factor = max(0.65, min(1.35, old_factor + 0.12 * (observed_ratio - old_factor)))
+                error_pct = min(250.0, abs(actual - predicted) / max(predicted, 0.1) * 100.0)
+                new_count = old_count + 1
+                new_mae = error_pct if old_count == 0 else (old_mae * old_count + error_pct) / new_count
+                c.execute('''INSERT INTO ha_solar_learning(cloud_band,correction_factor,sample_count,mae_percent,updated_at)
+                             VALUES(?,?,?,?,?) ON CONFLICT(cloud_band) DO UPDATE SET
+                             correction_factor=excluded.correction_factor,sample_count=excluded.sample_count,
+                             mae_percent=excluded.mae_percent,updated_at=excluded.updated_at''',
+                          (band, round(new_factor, 5), new_count, round(new_mae, 2), now.isoformat(timespec='seconds')))
+        settled += 1
+    return settled
+
+
+async def _fetch_and_store_solar_forecast() -> dict[str, Any]:
+    import httpx
+    config = _energy_config()
+    timezone = os.getenv('TZ', 'Africa/Casablanca') or 'Africa/Casablanca'
+    params = {
+        'latitude': config['location_lat'], 'longitude': config['location_lon'],
+        'hourly': 'global_tilted_irradiance,shortwave_radiation,cloud_cover,temperature_2m',
+        'tilt': config['pv_panel_tilt_deg'], 'azimuth': config['pv_panel_azimuth_deg'],
+        'forecast_days': 3, 'timezone': timezone,
+    }
+    async with httpx.AsyncClient(timeout=18.0, follow_redirects=True) as client:
+        response = await client.get(_SOLAR_FORECAST_API, params=params,
+                                    headers={'User-Agent': f'XROB-Assistant/{APP_VERSION}'})
+        response.raise_for_status()
+        payload = response.json()
+    hourly = payload.get('hourly') or {}
+    times = hourly.get('time') or []
+    irradiance_values = hourly.get('global_tilted_irradiance') or hourly.get('shortwave_radiation') or []
+    clouds = hourly.get('cloud_cover') or []
+    temperatures = hourly.get('temperature_2m') or []
+    if not times or not irradiance_values:
+        raise RuntimeError('Weather service returned no hourly solar irradiance data.')
+    now = datetime.now().astimezone()
+    capacity = float(config['pv_capacity_kw'])
+    performance = float(config['pv_performance_ratio'])
+    fetched = now.isoformat(timespec='seconds')
+    stored = 0
+    with connect() as c:
+        for index, stamp in enumerate(times):
+            try:
+                target = datetime.fromisoformat(str(stamp))
+                if target.tzinfo is None:
+                    target = target.replace(tzinfo=now.tzinfo)
+                target_key = target.isoformat(timespec='minutes')
+                irradiance = float(irradiance_values[index]) if index < len(irradiance_values) and irradiance_values[index] is not None else None
+                cloud = float(clouds[index]) if index < len(clouds) and clouds[index] is not None else None
+                temp = float(temperatures[index]) if index < len(temperatures) and temperatures[index] is not None else None
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if irradiance is None or not math.isfinite(irradiance):
+                continue
+            irradiance = max(0.0, min(1400.0, irradiance))
+            cloud = max(0.0, min(100.0, cloud)) if cloud is not None and math.isfinite(cloud) else None
+            temp = temp if temp is not None and math.isfinite(temp) else None
+            temp_factor = max(0.80, min(1.02, 1.0 - (0.004 * ((temp if temp is not None else 25.0) - 25.0))))
+            base_kw = min(capacity * 1.05, max(0.0, capacity * (irradiance / 1000.0) * performance * temp_factor))
+            base_kwh = base_kw  # hourly mean kW integrated over one hour equals kWh
+            band = _solar_cloud_band(cloud)
+            factor, _n, _mae = _solar_learning_factor(band)
+            predicted = min(capacity * 1.05, max(0.0, base_kwh * factor))
+            c.execute('''INSERT INTO ha_solar_forecasts(target_hour,fetched_at,cloud_cover_pct,irradiance_wm2,
+                         temperature_c,base_kwh,correction_factor,predicted_kwh)
+                         VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(target_hour) DO UPDATE SET
+                         fetched_at=excluded.fetched_at,cloud_cover_pct=excluded.cloud_cover_pct,
+                         irradiance_wm2=excluded.irradiance_wm2,temperature_c=excluded.temperature_c,
+                         base_kwh=excluded.base_kwh,correction_factor=excluded.correction_factor,
+                         predicted_kwh=excluded.predicted_kwh
+                         WHERE ha_solar_forecasts.learned_at IS NULL''',
+                      (target_key, fetched, cloud, irradiance, temp, round(base_kwh, 5), round(factor, 5), round(predicted, 5)))
+            stored += 1
+        c.execute('DELETE FROM ha_solar_forecasts WHERE target_hour<?', ((now - timedelta(days=90)).isoformat(timespec='minutes'),))
+    _settle_solar_forecast_learning()
+    return {'fetched_at': fetched, 'stored_hours': stored, 'timezone': timezone, 'source': 'Open-Meteo'}
+
+
+def _solar_forecast_payload(error: str = '') -> dict[str, Any]:
+    now = datetime.now().astimezone()
+    tomorrow = (now.date() + timedelta(days=1)).isoformat()
+    forecast_rows = rows('''SELECT target_hour,cloud_cover_pct,irradiance_wm2,temperature_c,
+                           base_kwh,correction_factor,predicted_kwh,actual_kwh,actual_sample_count,learned_at,fetched_at
+                           FROM ha_solar_forecasts WHERE substr(target_hour,1,10)=? ORDER BY target_hour''', (tomorrow,))
+    learning_rows = rows('SELECT cloud_band,sample_count,mae_percent,correction_factor FROM ha_solar_learning ORDER BY cloud_band')
+    samples = sum(int(item['sample_count'] or 0) for item in learning_rows)
+    weighted_errors = [(float(item['mae_percent']), int(item['sample_count'])) for item in learning_rows if item['mae_percent'] is not None and int(item['sample_count'] or 0)>0]
+    mae = sum(value * count for value, count in weighted_errors) / sum(count for _value, count in weighted_errors) if weighted_errors else None
+    hours = []
+    for item in forecast_rows:
+        try:
+            target = datetime.fromisoformat(item['target_hour'])
+            label = target.strftime('%H:%M')
+        except (TypeError, ValueError):
+            label = str(item['target_hour'])[-5:]
+        hours.append({'time': label, 'target_hour': item['target_hour'],
+                      'cloud_cover_pct': item['cloud_cover_pct'], 'irradiance_wm2': item['irradiance_wm2'],
+                      'temperature_c': item['temperature_c'], 'base_kwh': item['base_kwh'],
+                      'correction_factor': item['correction_factor'], 'predicted_kwh': item['predicted_kwh'],
+                      'predicted_kw': item['predicted_kwh'], 'actual_kwh': item['actual_kwh'],
+                      'actual_sample_count': item['actual_sample_count'], 'learned': bool(item['learned_at'])})
+    total = sum(float(item['predicted_kwh'] or 0) for item in forecast_rows)
+    peak = max(hours, key=lambda item: float(item['predicted_kw'] or 0), default=None)
+    latest = one('SELECT MAX(fetched_at) AS fetched_at FROM ha_solar_forecasts')
+    verified_rows = rows('''SELECT target_hour,predicted_kwh,actual_kwh,actual_sample_count
+                            FROM ha_solar_forecasts WHERE learned_at IS NOT NULL
+                            ORDER BY target_hour DESC LIMIT 168''')
+    daily_verification: dict[str, dict[str, Any]] = {}
+    for item in verified_rows:
+        day_key = str(item.get('target_hour') or '')[:10]
+        if not day_key:
+            continue
+        bucket = daily_verification.setdefault(day_key, {'date': day_key, 'predicted_kwh': 0.0,
+                                                          'actual_kwh': 0.0, 'hours': 0, 'samples': 0})
+        bucket['predicted_kwh'] += float(item.get('predicted_kwh') or 0)
+        bucket['actual_kwh'] += float(item.get('actual_kwh') or 0)
+        bucket['hours'] += 1
+        bucket['samples'] += int(item.get('actual_sample_count') or 0)
+    recent_verification = []
+    for day_key in sorted(daily_verification)[-7:]:
+        bucket = daily_verification[day_key]
+        predicted_day = float(bucket['predicted_kwh'])
+        actual_day = float(bucket['actual_kwh'])
+        bucket['predicted_kwh'] = round(predicted_day, 2)
+        bucket['actual_kwh'] = round(actual_day, 2)
+        bucket['error_percent'] = round(abs(actual_day - predicted_day) / max(predicted_day, 0.1) * 100, 1)
+        recent_verification.append(bucket)
+    verified_hours = sum(int(item['hours']) for item in recent_verification)
+    return {'available': bool(hours), 'date': tomorrow, 'hours': hours,
+            'expected_kwh': round(total, 2), 'peak_kw': round(float(peak['predicted_kw']), 2) if peak else None,
+            'peak_time': peak['time'] if peak else None, 'learning_samples': samples,
+            'verified_hours': verified_hours, 'recent_verification': recent_verification,
+            'mean_absolute_error_pct': round(mae, 1) if mae is not None else None,
+            'learning_status': 'Personal calibration active' if samples >= 3 else 'Building your personal baseline',
+            'updated_at': latest.get('fetched_at') if latest else None,
+            'source': 'Open-Meteo · hourly tilted-plane irradiance + cloud cover',
+            'error': error[:240] if error else ''}
+
+
+async def _solar_forecast_loop() -> None:
+    while True:
+        try:
+            _settle_solar_forecast_learning()
+            await _fetch_and_store_solar_forecast()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            _record_system_event('warning', 'solar-forecast', 'Solar weather forecast refresh failed.', f'{type(exc).__name__}: {str(exc)[:260]}')
+            _LOGGER.warning('Solar forecast refresh failed: %s', exc)
+        await asyncio.sleep(3 * 60 * 60)
+
+
+
 @app.get('/api/energy/sensors')
 async def home_assistant_energy_sensors():
     if not _ha_api_ready():
@@ -7491,13 +7731,16 @@ async def home_assistant_energy_sensors():
 
 @app.post('/api/energy/config')
 async def save_energy_config(payload: Payload):
-    if not _ha_api_ready():
-        raise HTTPException(503, 'Home Assistant API access is not enabled.')
     data = payload.data or {}
-    unknown = set(data) - set(ENERGY_SENSOR_FIELDS) - {'battery_usable_kwh', 'battery_min_soc_pct'}
+    allowed_fields = set(ENERGY_SENSOR_FIELDS) | {'battery_usable_kwh','battery_min_soc_pct','pv_capacity_kw','pv_panel_tilt_deg','pv_panel_azimuth_deg','pv_performance_ratio','location_lat','location_lon','location_name'}
+    unknown = set(data) - allowed_fields
     if unknown:
-        raise HTTPException(400, 'Unknown energy sensor setting.')
-    states = await _ha_read_all_states()
+        raise HTTPException(400, 'Unknown energy setting.')
+    sensor_values = {field: str(data.get(field) or '').strip() for field in ENERGY_SENSOR_FIELDS if field in data}
+    needs_ha_validation = any(sensor_values.values())
+    if needs_ha_validation and not _ha_api_ready():
+        raise HTTPException(503, 'Home Assistant API access is not enabled; solar system settings can still be saved without sensor mappings.')
+    states = await _ha_read_all_states() if needs_ha_validation else []
     available = {str(item.get('entity_id')): item for item in states if item.get('entity_id')}
     updates = {}
     for field in ENERGY_SENSOR_FIELDS:
@@ -7527,15 +7770,65 @@ async def save_energy_config(payload: Payload):
         except (TypeError, ValueError, OverflowError):
             raise HTTPException(400, 'Minimum battery reserve must be between 0 and 95 percent.')
         updates['battery_min_soc_pct'] = str(round(minimum_soc, 1))
+    solar_numeric = {
+        'pv_capacity_kw': (0.1, 100.0, 'energy_pv_capacity_kw', 'PV array capacity must be between 0.1 and 100 kWp.'),
+        'pv_panel_tilt_deg': (0.0, 90.0, 'energy_pv_panel_tilt_deg', 'Panel tilt must be between 0 and 90 degrees.'),
+        'pv_panel_azimuth_deg': (0.0, 360.0, 'energy_pv_panel_azimuth_deg', 'Panel azimuth must be between 0 and 360 degrees (0 north, 90 east, 180 south, 270 west).'),
+        'pv_performance_ratio': (0.3, 1.0, 'energy_pv_performance_ratio', 'Performance ratio must be between 0.3 and 1.0.'),
+        'location_lat': (-90.0, 90.0, 'energy_location_lat', 'Latitude must be between -90 and 90.'),
+        'location_lon': (-180.0, 180.0, 'energy_location_lon', 'Longitude must be between -180 and 180.'),
+    }
+    for field, (minimum, maximum, setting, message) in solar_numeric.items():
+        if field in data:
+            try:
+                value = float(data[field])
+                if not math.isfinite(value) or not minimum <= value <= maximum:
+                    raise ValueError()
+            except (TypeError, ValueError, OverflowError):
+                raise HTTPException(400, message)
+            updates[field] = str(round(value, 4))
+    if 'location_name' in data:
+        name = str(data.get('location_name') or '').strip()[:80]
+        if not name:
+            raise HTTPException(400, 'Location name cannot be empty.')
+        updates['location_name'] = name
     for field, value in updates.items():
         if field in ENERGY_SENSOR_FIELDS:
             setting = f'energy_{field}_sensor'
-        elif field == 'battery_usable_kwh':
-            setting = 'energy_battery_usable_kwh'
+        elif field in ('battery_usable_kwh','battery_min_soc_pct'):
+            setting = 'energy_' + field
         else:
-            setting = 'energy_battery_min_soc_pct'
+            setting = field.replace('pv_', 'energy_pv_').replace('location_', 'energy_location_') if field != 'location_name' else 'energy_location_name'
         _telegram_setting_set(setting, str(value))
     return {'saved': True, 'config': _energy_config()}
+
+
+@app.get('/api/energy/forecast')
+async def home_assistant_solar_forecast(force: bool = False):
+    cached = one('SELECT MAX(fetched_at) AS fetched_at FROM ha_solar_forecasts')
+    stale = True
+    if cached and cached.get('fetched_at'):
+        try:
+            stale = (datetime.now().astimezone() - datetime.fromisoformat(cached['fetched_at'])).total_seconds() > 3 * 3600
+        except (TypeError, ValueError):
+            stale = True
+    error = ''
+    if force or stale or not rows('SELECT target_hour FROM ha_solar_forecasts WHERE substr(target_hour,1,10)=? LIMIT 1', ((datetime.now().astimezone().date()+timedelta(days=1)).isoformat(),)):
+        try:
+            await _fetch_and_store_solar_forecast()
+        except Exception as exc:
+            error = f'{type(exc).__name__}: {str(exc)[:180]}'
+            _LOGGER.warning('Solar forecast API request failed: %s', error)
+    return _solar_forecast_payload(error)
+
+
+@app.get('/api/energy/overview')
+def home_assistant_energy_overview():
+    latest = one('SELECT sampled_at,pv_power_w,load_power_w,battery_soc_pct FROM ha_energy_samples ORDER BY sampled_at DESC,id DESC LIMIT 1')
+    tomorrow = (datetime.now().astimezone().date()+timedelta(days=1)).isoformat()
+    forecast = rows('SELECT predicted_kwh FROM ha_solar_forecasts WHERE substr(target_hour,1,10)=?', (tomorrow,))
+    return {'latest': latest, 'tomorrow_kwh': round(sum(float(x['predicted_kwh'] or 0) for x in forecast), 2) if forecast else None,
+            'forecast_hours': len(forecast), 'forecast_date': tomorrow}
 
 
 @app.get('/api/energy/dashboard')
@@ -7703,6 +7996,68 @@ async def home_assistant_tag_listener_loop() -> None:
             _record_system_event('warning', 'home-assistant-nfc', 'NFC event listener disconnected.', f'{type(exc).__name__}: {str(exc)[:300]}')
             _LOGGER.warning('Home Assistant NFC listener reconnecting: %s', exc)
             await asyncio.sleep(20)
+
+
+def _iphone_nfc_token(create: bool = True) -> str:
+    token = _telegram_setting_get('iphone_nfc_token', '')
+    if not token and create:
+        token = secrets.token_urlsafe(32)
+        _telegram_setting_set('iphone_nfc_token', token)
+    return token
+
+
+@app.get('/api/routines/nfc/iphone/settings')
+def iphone_nfc_settings(request: Request):
+    token = _iphone_nfc_token(create=True)
+    base = str(request.base_url).rstrip('/')
+    return {'token': token, 'endpoint': base + '/api/routines/nfc/iphone/complete',
+            'status': 'ready', 'message': 'Use this signed endpoint from an iPhone Shortcuts NFC automation.'}
+
+
+@app.post('/api/routines/nfc/iphone/rotate')
+def iphone_nfc_rotate_token():
+    token = secrets.token_urlsafe(32)
+    _telegram_setting_set('iphone_nfc_token', token)
+    return {'token': token, 'status': 'ready'}
+
+
+@app.get('/api/routines/nfc/iphone/status')
+def iphone_nfc_status():
+    latest = one("SELECT tag_name,scanned_at,result,routine_id FROM ha_tag_scans WHERE device_id='iPhone Shortcuts' ORDER BY id DESC LIMIT 1")
+    return {'status': 'ready' if _iphone_nfc_token(create=False) else 'needs_setup',
+            'token_configured': bool(_iphone_nfc_token(create=False)), 'last_scan': latest,
+            'message': 'Scan an NFC tag with your iPhone Shortcuts automation. XROB receives the signed request directly.'}
+
+
+@app.post('/api/routines/nfc/iphone/complete')
+async def iphone_nfc_complete(request: Request, payload: Payload):
+    expected = _iphone_nfc_token(create=False)
+    supplied = request.headers.get('x-xrob-nfc-token', '')
+    if not expected or not supplied or not hmac.compare_digest(expected, supplied):
+        raise HTTPException(401, 'Invalid iPhone NFC token.')
+    data = payload.data or {}
+    try:
+        routine_id = int(data.get('routine_id'))
+    except (TypeError, ValueError, OverflowError):
+        raise HTTPException(400, 'A valid routine_id is required.')
+    routine = one("SELECT id,name,nfc_tag_id FROM routines WHERE id=?", (routine_id,))
+    if not routine:
+        raise HTTPException(404, 'Routine not found.')
+    if not str(routine.get('nfc_tag_id') or '').strip():
+        raise HTTPException(409, 'This routine has not been enabled for iPhone NFC. Add an iPhone tag label in the routine settings first.')
+    stamp = datetime.now().astimezone().isoformat(timespec='seconds')
+    try:
+        result = await _complete_routine_record(routine_id, 'nfc')
+        state = 'already_completed' if result.get('already_completed_today') else 'completed'
+    except Exception:
+        _LOGGER.exception('iPhone NFC routine completion failed for routine %s', routine_id)
+        raise
+    with connect() as c:
+        c.execute('''INSERT INTO ha_tag_scans(tag_id,tag_name,device_id,scanned_at,routine_id,result)
+                     VALUES(?,?,?,?,?,?)''', (str(routine.get('nfc_tag_id') or f'iphone-routine:{routine_id}')[:120], str(routine['name'])[:120], 'iPhone Shortcuts', stamp, routine_id, state))
+        c.execute('DELETE FROM ha_tag_scans WHERE id NOT IN (SELECT id FROM ha_tag_scans ORDER BY id DESC LIMIT 100)')
+    return {'accepted': True, 'result': state, 'routine_id': routine_id, 'routine_name': routine['name'],
+            'message': f"{routine['name']} was {'already completed today' if state == 'already_completed' else 'marked complete'}."}
 
 
 @app.get('/api/routines/nfc/status')
@@ -9024,7 +9379,7 @@ def _apply_meal_cook_reminder_action(reminder_id: int, action: str) -> str:
             c.execute("UPDATE meal_cook_reminders SET status='snoozed' WHERE id=? AND status='open'", (int(reminder_id),))
             return f"I’ve snoozed {reminder['name']}. I’ll stay quiet until you replenish it; a new reminder can appear after that stock runs out again."
 
-        tomorrow = (date.today() + timedelta(days=1)).isoformat()
+        tomorrow = (datetime.now().astimezone().date() + timedelta(days=1)).isoformat()
         existing = c.execute('''SELECT id,status FROM meal_cook_reminders
             WHERE recipe_id=? AND due_date=? AND id!=?''',
             (int(reminder['recipe_id']), tomorrow, int(reminder_id))).fetchone()
@@ -9037,6 +9392,15 @@ def _apply_meal_cook_reminder_action(reminder_id: int, action: str) -> str:
         else:
             c.execute("UPDATE meal_cook_reminders SET due_date=? WHERE id=? AND status='open'", (tomorrow, int(reminder_id)))
         return f"I’ve moved the {reminder['name']} preparation reminder to tomorrow. Your meal stock and plan are unchanged."
+
+
+@app.post('/api/meal-cook-reminders/{reminder_id}/action')
+def meal_cook_reminder_action(reminder_id: int, payload: Payload):
+    action = str((payload.data or {}).get('action') or '').strip().lower()
+    if action not in ('snooze', 'tomorrow'):
+        raise HTTPException(400, 'Choose snooze or tomorrow.')
+    message = _apply_meal_cook_reminder_action(reminder_id, action)
+    return {'success': True, 'action': action, 'reminder_id': reminder_id, 'message': message}
 
 
 def _telegram_commit_offset(update_id: int) -> int:
