@@ -4,6 +4,9 @@ from contextlib import asynccontextmanager, contextmanager
 from html.parser import HTMLParser
 import threading
 import time as clock
+import secrets, hmac, logging, tempfile, traceback, uuid
+from logging.handlers import RotatingFileHandler
+from fastapi.responses import RedirectResponse, HTMLResponse, JSONResponse
 from datetime import datetime, date, timedelta, time
 from pathlib import Path
 from typing import Any
@@ -13,7 +16,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '2.11.0'
+APP_VERSION = '2.12.0'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -37,7 +40,25 @@ _DATABASE_BACKUP_LOCK = threading.Lock()
 _MANUAL_BACKUP_LOCK = threading.Lock()
 _LAST_MANUAL_BACKUP_AT = 0.0
 MANUAL_BACKUP_COOLDOWN_SECONDS = 60
-DATABASE_BACKUP_RETENTION = 14
+DATABASE_BACKUP_RETENTION = max(3, min(60, int(os.getenv('XROB_BACKUP_RETENTION', '14') or '14')))
+AUTO_BACKUPS_ENABLED = os.getenv('XROB_AUTO_BACKUPS', 'true').strip().lower() in ('1','true','yes','on')
+LOGIN_USERNAME = os.getenv('XROB_LOGIN_USERNAME', '').strip()
+LOGIN_PASSWORD = os.getenv('XROB_LOGIN_PASSWORD', '')
+AUTH_ENABLED = bool(LOGIN_USERNAME and LOGIN_PASSWORD)
+SESSION_COOKIE_NAME = 'xrob_session'
+SESSION_MAX_AGE_SECONDS = 12 * 60 * 60
+_AUTH_ATTEMPTS: dict[str, list[float]] = {}
+_SYSTEM_NOTIFY_LAST: dict[str, float] = {}
+SYSTEM_RUNTIME: dict[str, Any] = {'started_at': None, 'background_tasks': {}, 'last_backup_verification': None, 'request_count': 0, 'last_request_at': None}
+_LOGGER = logging.getLogger('xrob.system')
+_LOGGER.setLevel(logging.INFO)
+if not _LOGGER.handlers:
+    try:
+        _handler = RotatingFileHandler(DATA / 'xrob_runtime.log', maxBytes=1_000_000, backupCount=4, encoding='utf-8')
+        _handler.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(message)s'))
+        _LOGGER.addHandler(_handler)
+    except OSError:
+        pass
 
 _MIKASA_REQUIRED_API = (
     'PERSONA_VERSION', 'TELEGRAM_PROFILE_DESCRIPTION', 'TELEGRAM_PROFILE_SHORT_DESCRIPTION',
@@ -320,6 +341,15 @@ CREATE TABLE IF NOT EXISTS finance_recurring_transactions (
  FOREIGN KEY(to_account_id) REFERENCES finance_accounts(id) ON DELETE RESTRICT
 );
 CREATE INDEX IF NOT EXISTS idx_finance_recurring_due ON finance_recurring_transactions(is_active,next_run_date,id);
+CREATE TABLE IF NOT EXISTS system_events (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ severity TEXT NOT NULL DEFAULT 'info',
+ component TEXT NOT NULL DEFAULT 'application',
+ message TEXT NOT NULL,
+ details TEXT NOT NULL DEFAULT '',
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_system_events_created ON system_events(created_at DESC,id DESC);
 '''
 
 @contextmanager
@@ -450,7 +480,17 @@ def _create_database_backup(*, force: bool = False) -> Path | None:
                 if wal_path.is_file():
                     database_mtime = max(database_mtime, wal_path.stat().st_mtime)
                 if todays.stat().st_mtime >= database_mtime:
-                    return todays
+                    # Also verify a pre-existing same-day snapshot (for example,
+                    # one made before an earlier build added restore drills).
+                    try:
+                        _verify_database_backup(todays)
+                        return todays
+                    except Exception as verify_error:
+                        # Keep the suspect file for diagnostics, but make a new
+                        # verified snapshot rather than letting one bad backup
+                        # block all future automatic backups.
+                        _record_system_event('error', 'backup', f'Existing snapshot failed restore verification: {todays.name}', str(verify_error))
+                        _LOGGER.warning('Existing snapshot %s failed restore verification; creating a replacement.', todays.name)
             except OSError:
                 pass
 
@@ -470,6 +510,13 @@ def _create_database_backup(*, force: bool = False) -> Path | None:
             destination.close()
             source.close()
         os.replace(temporary, target)
+        try:
+            verification = _verify_database_backup(target)
+            _record_system_event('info', 'backup', f'Backup created and restore-tested: {target.name}', json.dumps(verification))
+        except Exception as exc:
+            _record_system_event('error', 'backup', 'Backup restore verification failed.', str(exc))
+            _LOGGER.exception('Backup restore verification failed for %s', target.name)
+            raise
 
         # Keep a bounded history. If pruning fails, retain the new good backup
         # and log a warning rather than failing the user's main operation.
@@ -484,6 +531,166 @@ def _create_database_backup(*, force: bool = False) -> Path | None:
 def _latest_database_backup() -> Path | None:
     files = _database_backup_files()
     return files[0] if files else None
+
+
+def _verify_database_backup(backup_path: Path) -> dict[str, Any]:
+    """Perform a non-destructive restore drill into a temporary SQLite file."""
+    backup_path = Path(backup_path).resolve()
+    if not backup_path.is_file() or backup_path.stat().st_size <= 0:
+        raise RuntimeError('Backup file is missing or empty.')
+    required_tables = {'tasks', 'events', 'telegram_state', 'finance_accounts'}
+    with tempfile.TemporaryDirectory(prefix='.xrob-restore-test-', dir=str(backup_path.parent)) as temp_dir:
+        restored_path = Path(temp_dir) / 'restored.db'
+        source = sqlite3.connect(str(backup_path), timeout=30)
+        restored = sqlite3.connect(str(restored_path), timeout=30)
+        try:
+            source.execute('PRAGMA busy_timeout=30000')
+            source.backup(restored, pages=256, sleep=0.05)
+            integrity = restored.execute('PRAGMA quick_check').fetchone()
+            if not integrity or str(integrity[0]).lower() != 'ok':
+                raise RuntimeError('Restored database failed SQLite quick_check.')
+            tables = {str(row[0]) for row in restored.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            missing = sorted(required_tables - tables)
+            if missing:
+                raise RuntimeError('Restored database is missing required tables: ' + ', '.join(missing))
+            table_count = len(tables)
+            core_table_counts = {
+                table: int(restored.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0])
+                for table in sorted(required_tables)
+            }
+        finally:
+            restored.close()
+            source.close()
+    result = {'restorable': True, 'integrity': 'ok', 'tables_verified': table_count, 'core_table_counts': core_table_counts, 'checked_at': datetime.now().astimezone().isoformat(timespec='seconds')}
+    SYSTEM_RUNTIME['last_backup_verification'] = result
+    return result
+
+
+def _redact_sensitive_text(value: Any) -> str:
+    text = str(value or '')
+    for secret in (TOKEN, ALLOWED_CHAT, LOGIN_PASSWORD):
+        if secret:
+            text = text.replace(secret, '[REDACTED]')
+    return text
+
+
+def _record_system_event(severity: str, component: str, message: str, details: str = '') -> None:
+    """Persist a bounded, private operational event without interrupting app work."""
+    try:
+        safe_message = _redact_sensitive_text(message)[:500]
+        safe_details = _redact_sensitive_text(details)[:6000]
+        with connect() as c:
+            c.execute('INSERT INTO system_events(severity,component,message,details) VALUES(?,?,?,?)',
+                      (str(severity or 'info')[:16], str(component or 'application')[:48], safe_message, safe_details))
+            c.execute("DELETE FROM system_events WHERE id NOT IN (SELECT id FROM system_events ORDER BY id DESC LIMIT 200)")
+    except Exception:
+        try:
+            _LOGGER.exception('Could not persist system event: %s', str(message)[:160])
+        except Exception:
+            pass
+
+
+def _session_secret() -> bytes:
+    secret_path = DATA / '.xrob_session_secret'
+    try:
+        if not secret_path.exists():
+            fd = os.open(str(secret_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+                handle.write(secrets.token_urlsafe(48))
+        try:
+            os.chmod(secret_path, 0o600)
+        except OSError:
+            pass
+        return secret_path.read_bytes().strip()
+    except FileExistsError:
+        return secret_path.read_bytes().strip()
+
+
+def _session_signing_key() -> bytes:
+    # Changing credentials invalidates existing sessions without storing the password.
+    secret = _session_secret()
+    credential_fingerprint = hashlib.sha256((LOGIN_USERNAME + ':' + LOGIN_PASSWORD).encode('utf-8')).digest()
+    return hmac.new(secret, credential_fingerprint, hashlib.sha256).digest()
+
+
+def _create_session_token(now: int | None = None) -> str:
+    issued = int(now if now is not None else clock.time())
+    payload = base64.urlsafe_b64encode(f'{LOGIN_USERNAME}|{issued}'.encode()).decode().rstrip('=')
+    signature = hmac.new(_session_signing_key(), payload.encode(), hashlib.sha256).hexdigest()
+    return payload + '.' + signature
+
+
+def _validate_session_token(token: str | None, now: int | None = None) -> bool:
+    if not AUTH_ENABLED or not token or '.' not in token:
+        return not AUTH_ENABLED
+    payload, supplied = token.rsplit('.', 1)
+    expected = hmac.new(_session_signing_key(), payload.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(supplied, expected):
+        return False
+    try:
+        decoded = base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)).decode()
+        username, issued_text = decoded.rsplit('|', 1)
+        issued = int(issued_text)
+    except (ValueError, UnicodeDecodeError):
+        return False
+    current = int(now if now is not None else clock.time())
+    return username == LOGIN_USERNAME and issued <= current + 60 and current - issued <= SESSION_MAX_AGE_SECONDS
+
+
+def _auth_attempt_allowed(client_key: str) -> bool:
+    now = clock.monotonic()
+    attempts = [stamp for stamp in _AUTH_ATTEMPTS.get(client_key, []) if now - stamp < 300]
+    _AUTH_ATTEMPTS[client_key] = attempts
+    return len(attempts) < 10
+
+
+def _record_auth_failure(client_key: str) -> None:
+    _AUTH_ATTEMPTS.setdefault(client_key, []).append(clock.monotonic())
+
+
+async def _notify_mikasa_system_event(kind: str, summary: str, *, dedupe_key: str | None = None) -> bool:
+    """Send a short operational message to the configured private Telegram chat."""
+    if not TOKEN or not ALLOWED_CHAT:
+        return False
+    key = dedupe_key or f'{kind}:{summary[:100]}'
+    now = clock.monotonic()
+    if now - _SYSTEM_NOTIFY_LAST.get(key, -10_000) < 300:
+        return False
+    _SYSTEM_NOTIFY_LAST[key] = now
+    message = f'Mikasa 💗 · XROB {kind}\n{summary[:900]}\nTime: {datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")}'
+    try:
+        import httpx
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            response = await client.post(f'https://api.telegram.org/bot{TOKEN}/sendMessage', json={
+                'chat_id': ALLOWED_CHAT, 'text': message, 'disable_web_page_preview': True
+            })
+            response.raise_for_status()
+            payload = response.json()
+            if not payload.get('ok'):
+                raise RuntimeError(str(payload.get('description') or 'Telegram rejected the message'))
+        return True
+    except Exception as exc:
+        _LOGGER.warning('Telegram system notification failed (%s): %s', kind, type(exc).__name__)
+        return False
+
+
+async def _automatic_backup_loop() -> None:
+    while True:
+        await asyncio.sleep(900)
+        if not AUTO_BACKUPS_ENABLED:
+            continue
+        try:
+            today_prefix = datetime.now().astimezone().strftime('xrob_assistant-%Y%m%d-')
+            if not any(path.name.startswith(today_prefix) for path in _database_backup_files()):
+                backup = _create_database_backup(force=False)
+                if backup:
+                    await _notify_mikasa_system_event('backup', f'Automatic daily backup completed and restore-tested: {backup.name}.', dedupe_key='daily-backup:' + datetime.now().astimezone().strftime('%Y%m%d'))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            _record_system_event('error', 'backup', 'Automatic backup failed.', f'{type(exc).__name__}: {exc}')
+            _LOGGER.exception('Automatic backup failed')
+            await _notify_mikasa_system_event('backup warning', 'Automatic backup failed. Open Application Health & Diagnostics for details.', dedupe_key='backup-failure:' + datetime.now().astimezone().strftime('%Y%m%d'))
 
 
 def _enable_database_wal() -> None:
@@ -849,19 +1056,85 @@ TABLES = {
  'shopping_items': ('shopping_items', ['name','checked','source']),
 }
 
+async def _supervise_background_service(name: str, worker, *, retry_delay: float = 10.0) -> None:
+    """Keep long-running app workers alive and report failures before retrying."""
+    while True:
+        try:
+            SYSTEM_RUNTIME.setdefault('background_tasks', {})[name] = 'running'
+            await worker()
+            # These workers are designed to run continuously; a clean return is
+            # therefore treated as an unexpected stop and retried.
+            raise RuntimeError('The background worker returned unexpectedly.')
+        except asyncio.CancelledError:
+            SYSTEM_RUNTIME.setdefault('background_tasks', {})[name] = 'stopped'
+            raise
+        except Exception as exc:
+            SYSTEM_RUNTIME.setdefault('background_tasks', {})[name] = 'recovering'
+            _record_system_event('error', 'background-task', f'Background service {name} failed; retrying.', f'{type(exc).__name__}: {exc}')
+            _LOGGER.exception('Background service %s failed; retrying in %.0f seconds', name, retry_delay)
+            try:
+                await _notify_mikasa_system_event('service error', f'The {name} background service encountered an error and is retrying automatically. Check Application Health & Diagnostics if it continues.', dedupe_key='background:' + name)
+                await asyncio.sleep(max(0.1, retry_delay))
+            except asyncio.CancelledError:
+                SYSTEM_RUNTIME.setdefault('background_tasks', {})[name] = 'stopped'
+                raise
+
+
 @asynccontextmanager
 async def lifespan(app):
+    if bool(LOGIN_USERNAME) != bool(LOGIN_PASSWORD):
+        raise RuntimeError('Login is only enabled when both login_username and login_password are configured.')
     init_db()
+    # The first daily snapshot is created after migrations, then verified through a temporary restore.
+    if AUTO_BACKUPS_ENABLED:
+        try:
+            _create_database_backup(force=False)
+        except Exception as exc:
+            _record_system_event('error', 'backup', 'Startup backup failed.', f'{type(exc).__name__}: {exc}')
+            _LOGGER.exception('Startup backup failed')
     _record_mikasa_learning_persona_version(str(getattr(mikasa_persona, 'PERSONA_VERSION', 'unknown')))
     try:
         maintain_meal_schedule()
     except Exception as exc:
-        print(f'Initial meal schedule maintenance warning: {exc}', flush=True)
-    background = [asyncio.create_task(meal_schedule_loop()), asyncio.create_task(routine_ha_action_loop()), asyncio.create_task(finance_recurring_loop())]
+        _record_system_event('warning', 'meal-scheduler', 'Initial meal schedule maintenance failed.', str(exc))
+        _LOGGER.exception('Initial meal schedule maintenance failed')
+    background = [
+        asyncio.create_task(_supervise_background_service('meal-schedule', meal_schedule_loop), name='meal-schedule'),
+        asyncio.create_task(_supervise_background_service('routine-ha-actions', routine_ha_action_loop), name='routine-ha-actions'),
+        asyncio.create_task(_supervise_background_service('finance-recurring', finance_recurring_loop), name='finance-recurring'),
+        asyncio.create_task(_supervise_background_service('automatic-backups', _automatic_backup_loop), name='automatic-backups'),
+    ]
     if TOKEN and ALLOWED_CHAT:
-        background.extend([asyncio.create_task(telegram_poll()), asyncio.create_task(reminder_loop())])
+        background.extend([
+            asyncio.create_task(_supervise_background_service('telegram-poll', telegram_poll), name='telegram-poll'),
+            asyncio.create_task(_supervise_background_service('reminders', reminder_loop), name='reminders'),
+        ])
     elif TOKEN:
-        print('Telegram bot token is set but allowed chat ID is empty; bot disabled for safety.', flush=True)
+        _LOGGER.warning('Telegram token is set but allowed chat ID is empty; bot disabled for safety.')
+    SYSTEM_RUNTIME['started_at'] = datetime.now().astimezone().isoformat(timespec='seconds')
+    SYSTEM_RUNTIME['background_tasks'] = {task.get_name(): 'running' for task in background}
+    for task in background:
+        def _on_task_done(done, task_name=task.get_name()):
+            if done.cancelled():
+                SYSTEM_RUNTIME['background_tasks'][task_name] = 'stopped'
+                return
+            error = done.exception()
+            if error is not None:
+                SYSTEM_RUNTIME['background_tasks'][task_name] = 'failed'
+                _record_system_event('error', 'background-task', f'Background service {task_name} stopped unexpectedly.', f'{type(error).__name__}: {error}')
+                _LOGGER.error('Background service %s stopped unexpectedly', task_name, exc_info=(type(error), error, error.__traceback__))
+                try:
+                    asyncio.get_running_loop().create_task(_notify_mikasa_system_event('service error', f'The {task_name} background service stopped unexpectedly. Check Application Health & Diagnostics.', dedupe_key='background:' + task_name))
+                except RuntimeError:
+                    pass
+            else:
+                SYSTEM_RUNTIME['background_tasks'][task_name] = 'stopped'
+        task.add_done_callback(_on_task_done)
+    if TOKEN and ALLOWED_CHAT:
+        sent = await _notify_mikasa_system_event('started', f'XROB Assistant {APP_VERSION} is online. Database initialized; automatic backups are {"enabled" if AUTO_BACKUPS_ENABLED else "disabled"}. Open Application Health & Diagnostics for the current status.', dedupe_key='startup:' + str(SYSTEM_RUNTIME['started_at']))
+        _record_system_event('info', 'startup', 'Application started.', f'Telegram startup notice sent: {sent}')
+    else:
+        _record_system_event('info', 'startup', 'Application started.', 'Telegram notifications are not configured.')
     try:
         yield
     finally:
@@ -876,7 +1149,24 @@ app.mount('/static', StaticFiles(directory=WWW), name='static')
 
 @app.middleware('http')
 async def add_security_and_cache_headers(request, call_next):
-    response = await call_next(request)
+    SYSTEM_RUNTIME['request_count'] = int(SYSTEM_RUNTIME.get('request_count') or 0) + 1
+    SYSTEM_RUNTIME['last_request_at'] = datetime.now().astimezone().isoformat(timespec='seconds')
+    if AUTH_ENABLED:
+        path = request.url.path
+        allowed = path in {'/login', '/api/auth/login', '/api/auth/session'} or path.startswith('/static/')
+        authenticated = _validate_session_token(request.cookies.get(SESSION_COOKIE_NAME))
+        if not allowed and not authenticated:
+            if path == '/' or (not path.startswith('/api/') and request.method == 'GET'):
+                return RedirectResponse('/login', status_code=303)
+            return JSONResponse({'detail': 'Authentication required.'}, status_code=401)
+        if path == '/login' and authenticated:
+            return RedirectResponse('/', status_code=303)
+    try:
+        response = await call_next(request)
+    except Exception:
+        # The registered exception handler logs and reports the error; middleware
+        # still allows Starlette's error handling to produce the 500 response.
+        raise
     response.headers.setdefault('X-Content-Type-Options', 'nosniff')
     response.headers.setdefault('Referrer-Policy', 'same-origin')
     response.headers.setdefault('X-Frame-Options', 'SAMEORIGIN')
@@ -905,6 +1195,81 @@ async def add_security_and_cache_headers(request, call_next):
     if request.url.path == '/' or request.url.path.startswith('/api/'):
         response.headers['Cache-Control'] = 'no-store'
     return response
+
+
+@app.get('/login')
+def login_page():
+    login_path = WWW / 'login.html'
+    if not AUTH_ENABLED:
+        return RedirectResponse('/', status_code=303)
+    if not login_path.is_file():
+        raise HTTPException(500, 'Login page assets are missing.')
+    return FileResponse(login_path, headers={'Cache-Control': 'no-store'})
+
+
+@app.get('/api/auth/session')
+def auth_session(request: Request):
+    return {'enabled': AUTH_ENABLED, 'authenticated': (not AUTH_ENABLED) or _validate_session_token(request.cookies.get(SESSION_COOKIE_NAME))}
+
+
+@app.post('/api/auth/login')
+def auth_login(payload: Payload, request: Request, response: Response):
+    if not AUTH_ENABLED:
+        return {'authenticated': True, 'enabled': False}
+    client_key = (request.client.host if request.client else 'unknown')[:80]
+    if not _auth_attempt_allowed(client_key):
+        raise HTTPException(429, 'Too many login attempts. Wait five minutes and try again.')
+    username = str(payload.data.get('username') or '')
+    password = str(payload.data.get('password') or '')
+    valid_user = hmac.compare_digest(username.encode(), LOGIN_USERNAME.encode())
+    valid_password = hmac.compare_digest(password.encode(), LOGIN_PASSWORD.encode())
+    if not (valid_user and valid_password):
+        _record_auth_failure(client_key)
+        _record_system_event('warning', 'authentication', 'Failed login attempt.', f'Client: {client_key}')
+        raise HTTPException(401, 'The username or password is incorrect.')
+    _AUTH_ATTEMPTS.pop(client_key, None)
+    response.set_cookie(SESSION_COOKIE_NAME, _create_session_token(), max_age=SESSION_MAX_AGE_SECONDS, httponly=True, secure=(request.url.scheme == 'https'), samesite='strict', path='/')
+    _record_system_event('info', 'authentication', 'Successful login.', f'Client: {client_key}')
+    return {'authenticated': True, 'expires_in_seconds': SESSION_MAX_AGE_SECONDS}
+
+
+@app.post('/api/auth/logout')
+def auth_logout(response: Response):
+    response.delete_cookie(SESSION_COOKIE_NAME, path='/', httponly=True, samesite='strict')
+    return {'authenticated': False}
+
+
+@app.exception_handler(Exception)
+async def handle_unexpected_exception(request: Request, exc: Exception):
+    trace = _redact_sensitive_text(''.join(traceback.format_exception(type(exc), exc, exc.__traceback__))[-5500:])
+    message = f'{request.method} {request.url.path} failed: {type(exc).__name__}'
+    _LOGGER.error('%s\n%s', message, trace)
+    _record_system_event('error', 'http', message, trace)
+    await _notify_mikasa_system_event('application error', f'{request.method} {request.url.path} failed with {type(exc).__name__}. Check Application Health & Diagnostics and the add-on log for the technical details.', dedupe_key='http-error:' + request.url.path + ':' + type(exc).__name__)
+    return JSONResponse({'detail': 'An unexpected application error occurred. The event was recorded; check Application Health & Diagnostics.'}, status_code=500)
+
+
+@app.exception_handler(HTTPException)
+async def handle_http_exception(request: Request, exc: HTTPException):
+    if int(exc.status_code) >= 500:
+        message = f'{request.method} {request.url.path} returned HTTP {exc.status_code}.'
+        detail = _redact_sensitive_text(exc.detail or 'Internal server error')
+        _LOGGER.error('%s %s', message, detail)
+        _record_system_event('error', 'http', message, detail)
+        await _notify_mikasa_system_event('application error', f'{request.method} {request.url.path} returned HTTP {exc.status_code}. Check Application Health & Diagnostics and the add-on log.', dedupe_key='http-status:' + request.url.path + ':' + str(exc.status_code))
+    return JSONResponse({'detail': exc.detail}, status_code=exc.status_code, headers=exc.headers)
+
+
+@app.post('/api/system/client-error')
+async def report_client_error(payload: Payload, request: Request):
+    data = payload.data
+    message = re.sub(r'[\r\n\t]+', ' ', str(data.get('message') or 'Unknown browser error')).strip()[:500]
+    source = re.sub(r'[\r\n\t]+', ' ', str(data.get('source') or 'browser')).strip()[:240]
+    stack = _redact_sensitive_text(data.get('stack') or '')[:2000]
+    fingerprint = hashlib.sha256((message + '|' + source).encode()).hexdigest()[:16]
+    _record_system_event('error', 'browser', message, f'Source: {source}\n{stack}')
+    await _notify_mikasa_system_event('application error', f'The XROB browser interface reported an error: {message}. Open Application Health & Diagnostics for details.', dedupe_key='browser-error:' + fingerprint)
+    return {'recorded': True}
 
 
 @app.get('/')
@@ -963,7 +1328,38 @@ def system_diagnostics():
         'latest_backup_modified': datetime.fromtimestamp(backup.stat().st_mtime).astimezone().isoformat(timespec='minutes') if backup else None,
         'free_disk_bytes': free_bytes,
         'telegram_configured': bool(TOKEN and ALLOWED_CHAT),
+        'authentication_enabled': AUTH_ENABLED,
+        'automatic_backups_enabled': AUTO_BACKUPS_ENABLED,
+        'backup_retention': DATABASE_BACKUP_RETENTION,
+        'last_backup_verification': SYSTEM_RUNTIME.get('last_backup_verification'),
+        'started_at': SYSTEM_RUNTIME.get('started_at'),
+        'background_tasks': dict(SYSTEM_RUNTIME.get('background_tasks') or {}),
+        'request_count': int(SYSTEM_RUNTIME.get('request_count') or 0),
+        'last_request_at': SYSTEM_RUNTIME.get('last_request_at'),
+        'log_file': 'xrob_runtime.log' if (DATA / 'xrob_runtime.log').is_file() else None,
     }
+
+
+@app.get('/api/system/events')
+def system_events(limit: int = Query(30, ge=1, le=100)):
+    with connect() as c:
+        rows = c.execute('SELECT id,severity,component,message,details,created_at FROM system_events ORDER BY id DESC LIMIT ?', (limit,)).fetchall()
+    return [dict(row) for row in rows]
+
+
+@app.post('/api/system/backup/verify')
+def verify_latest_database_backup():
+    backup = _latest_database_backup()
+    if not backup:
+        raise HTTPException(404, 'No database backup is available to test.')
+    try:
+        result = _verify_database_backup(backup)
+        _record_system_event('info', 'backup', f'Restore drill passed for {backup.name}.', json.dumps(result))
+        return {'filename': backup.name, **result}
+    except Exception as exc:
+        _record_system_event('error', 'backup', f'Restore drill failed for {backup.name}.', f'{type(exc).__name__}: {exc}')
+        _LOGGER.exception('Restore drill failed for %s', backup.name)
+        raise HTTPException(500, 'Backup restore verification failed. The original database was not changed.')
 
 
 @app.post('/api/system/backup')
