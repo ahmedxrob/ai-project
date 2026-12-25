@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '2.10.1'
+APP_VERSION = '2.10.2'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -5425,6 +5425,42 @@ def create_finance_account(payload: Payload):
         item = dict(c.execute('SELECT * FROM finance_accounts WHERE id=?', (account_id,)).fetchone())
         item['balance_mad'] = _finance_account_balance(c, account_id)
     return item
+
+
+@app.patch('/api/finance/accounts/{account_id}/balance')
+def set_finance_account_balance(account_id: int, payload: Payload):
+    """Set an account's current balance while keeping its transaction ledger intact.
+
+    This adjusts the opening-balance baseline by the exact amount needed after
+    existing income, expense and transfer movements have been accounted for.
+    """
+    if 'balance_mad' not in payload.data:
+        raise HTTPException(400, 'Current balance is required.')
+    try:
+        target_balance = float(payload.data.get('balance_mad'))
+        if not math.isfinite(target_balance) or abs(target_balance) > 1_000_000_000:
+            raise ValueError()
+        target_balance = round(target_balance, 2)
+    except (TypeError, ValueError, OverflowError):
+        raise HTTPException(400, 'Current balance must be a valid amount between -1,000,000,000 and 1,000,000,000 MAD.')
+    with connect() as c:
+        c.execute('BEGIN IMMEDIATE')
+        account = c.execute('SELECT opening_balance FROM finance_accounts WHERE id=? AND archived=0', (account_id,)).fetchone()
+        if not account:
+            raise HTTPException(404, 'Active financial account not found.')
+        opening_balance = float(account['opening_balance'] or 0)
+        previous_balance = _finance_account_balance(c, account_id)
+        recorded_movements = round(previous_balance - opening_balance, 2)
+        new_opening_balance = round(target_balance - recorded_movements, 2)
+        c.execute('UPDATE finance_accounts SET opening_balance=? WHERE id=? AND archived=0',
+                  (new_opening_balance, account_id))
+        result = dict(c.execute('SELECT * FROM finance_accounts WHERE id=?', (account_id,)).fetchone())
+        result['balance_mad'] = _finance_account_balance(c, account_id)
+    return {
+        'account': result,
+        'previous_balance_mad': previous_balance,
+        'balance_mad': result['balance_mad'],
+    }
 
 
 @app.patch('/api/finance/accounts/{account_id}')
