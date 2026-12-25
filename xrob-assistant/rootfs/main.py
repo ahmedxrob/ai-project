@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '2.13.1'
+APP_VERSION = '3.0.0'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -5715,9 +5715,15 @@ def summary():
 # -----------------------------------------------------------------------------
 FINANCE_CATEGORIES = {
     'income': ['Salary', 'Business', 'Freelance', 'Gift', 'Refund', 'Interest', 'Other income'],
-    'expense': ['Food & groceries', 'Restaurants', 'Transport', 'Housing', 'Utilities', 'Internet & phone',
-                'Health', 'Personal care', 'Shopping', 'Entertainment', 'Subscriptions', 'Education',
-                'Motorcycle & vehicle', 'Bills', 'Travel', 'Other'],
+    # Concise user-facing expense categories. Historical labels remain readable.
+    'expense': ['Cafés / Restaurants', 'Clothes', 'Housing', 'Personal care',
+                'Bills', 'Motorcycle and car', 'Shopping', 'Other'],
+}
+
+# Preserve historical categories when an existing transaction or schedule is edited.
+LEGACY_EXPENSE_CATEGORIES = {
+    'Food & groceries', 'Restaurants', 'Transport', 'Utilities', 'Internet & phone',
+    'Health', 'Entertainment', 'Subscriptions', 'Education', 'Motorcycle & vehicle', 'Travel',
 }
 
 
@@ -5935,7 +5941,12 @@ def _validate_finance_transaction(data: dict, existing: dict | None = None) -> d
     else:
         to_account_id = None
         allowed_categories = FINANCE_CATEGORIES[kind]
-        if category not in allowed_categories:
+        legacy_existing_category = (
+            kind == 'expense' and existing is not None
+            and category == str(existing.get('category') or '')
+            and category in LEGACY_EXPENSE_CATEGORIES
+        )
+        if category not in allowed_categories and not legacy_existing_category:
             category = 'Other income' if kind == 'income' else 'Other'
     return {'account_id': account_id, 'to_account_id': to_account_id, 'transaction_type': kind,
             'amount_mad': amount, 'category': category, 'description': description,
@@ -6325,7 +6336,12 @@ def _validate_finance_recurring_template(data: dict, existing: dict | None = Non
     else:
         to_account_id = None
         category = str(merged.get('category') or ('Other income' if kind == 'income' else 'Other')).strip()[:80]
-        if category not in FINANCE_CATEGORIES[kind]:
+        legacy_existing_category = (
+            kind == 'expense' and existing is not None
+            and category == str(existing.get('category') or '')
+            and category in LEGACY_EXPENSE_CATEGORIES
+        )
+        if category not in FINANCE_CATEGORIES[kind] and not legacy_existing_category:
             category = 'Other income' if kind == 'income' else 'Other'
     recurrence = str(merged.get('recurrence') or 'weekly').strip().lower()
     if recurrence not in FINANCE_RECURRENCES:
@@ -7751,17 +7767,14 @@ def _finance_quick_entry_category(transaction_type: str, label: str) -> str:
             'Refund': ('refund', 'returned'),
         },
         'expense': {
-            'Food & groceries': ('grocery', 'groceries', 'food', 'supermarket', 'market'),
-            'Restaurants': ('restaurant', 'cafe', 'coffee', 'takeaway'),
-            'Transport': ('transport', 'taxi', 'bus', 'train', 'fuel', 'petrol'),
-            'Housing': ('rent', 'housing'),
-            'Utilities': ('electricity', 'water', 'utility'),
-            'Internet & phone': ('internet', 'wifi', 'phone', 'mobile'),
-            'Health': ('health', 'pharmacy', 'doctor'),
-            'Personal care': ('haircut', 'barber', 'shampoo', 'grooming'),
-            'Subscriptions': ('subscription', 'netflix', 'spotify'),
-            'Motorcycle & vehicle': ('motorcycle', 'bike', 'scooter', 'vehicle'),
-            'Bills': ('bill', 'invoice'),
+            'Cafés / Restaurants': ('cafe', 'cafes', 'coffee', 'coffees', 'restaurant', 'restaurants', 'takeaway', 'food out'),
+            'Clothes': ('clothes', 'clothing', 'shoes', 'shirt', 'trousers', 'jacket'),
+            'Housing': ('rent', 'housing', 'apartment', 'house'),
+            'Personal care': ('personal care', 'haircut', 'barber', 'shampoo', 'grooming', 'cosmetics'),
+            'Bills': ('bill', 'bills', 'invoice', 'electricity', 'water', 'internet', 'wifi', 'phone', 'mobile', 'utility'),
+            'Motorcycle and car': ('motorcycle', 'motorbike', 'bike', 'scooter', 'car', 'vehicle', 'fuel', 'petrol', 'gasoline', 'maintenance'),
+            'Shopping': ('shopping', 'shop', 'supermarket', 'groceries', 'grocery', 'market', 'purchase'),
+            'Other': ('other', 'miscellaneous'),
         },
     }
     for category, keywords in aliases[kind].items():
