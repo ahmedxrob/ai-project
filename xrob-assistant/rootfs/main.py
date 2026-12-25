@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.0.4'
+APP_VERSION = '3.0.5'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -2557,16 +2557,14 @@ def get_mikasa_brain_settings() -> dict[str, Any]:
         _telegram_setting_set('mikasa_language', 'english')
     return {
         'runtime': 'built_in',
-        'intelligence_mode': 'bundled_rules_and_memory',
-        'memory_retrieval': 'relevance_ranked',
+        'intelligence_mode': 'bundled_rules_and_live_records',
+        'memory_retrieval': 'disabled',
         'analysis_mode': 'local_saved_data_analytics',
         'language': 'english',
         'tone': values['mikasa_tone'],
         'custom_instructions': mikasa_persona.to_english_text(values['mikasa_custom_instructions']),
         'activity_logging_enabled': values['mikasa_activity_logging_enabled'] == '1',
         'learning_enabled': _telegram_setting_get('mikasa_learning_enabled', '1') == '1',
-        'memory_capacity': MIKASA_MEMORY_MAX_ITEMS,
-        'memory_max_length': MIKASA_MEMORY_MAX_LENGTH,
         'analysis_available': True,
     }
 
@@ -2949,83 +2947,8 @@ def _record_mikasa_conversation(source: str, user_text: str, reply_text: str, in
         print(f'Mikasa conversation log warning: {type(exc).__name__}', flush=True)
 
 
-MIKASA_MEMORY_CATEGORIES = {'preference', 'routine', 'context', 'motivation'}
-MIKASA_MEMORY_MAX_ITEMS = 1000
-MIKASA_MEMORY_MAX_LENGTH = 2000
-
-
-def _normalize_mikasa_memory_content(value: Any) -> str:
-    text = unicodedata.normalize('NFKC', str(value or ''))
-    return re.sub(r'\s+', ' ', text.strip().casefold())[:MIKASA_MEMORY_MAX_LENGTH]
-
-
-def _mikasa_memory_items(limit: int = 30, offset: int = 0) -> list[dict[str, Any]]:
-    safe_limit = max(1, min(int(limit), 250))
-    safe_offset = max(0, min(int(offset), MIKASA_MEMORY_MAX_ITEMS))
-    return rows('''SELECT id,category,content,source,created_at,updated_at
-                  FROM mikasa_memory ORDER BY COALESCE(updated_at,created_at) DESC,id DESC LIMIT ? OFFSET ?''', (safe_limit, safe_offset))
-
-
-def _mikasa_relevant_memories(query: str, limit: int = 16) -> list[dict[str, Any]]:
-    # Retrieve locally saved memories by token relevance, with recent fallback.
-    words = set(re.findall(r'[a-z0-9]{2,}', str(query or '').casefold()))
-    stop = {'the','and','for','with','that','this','you','your','are','was','what','how','can','could','would','please','about','have','has','from','into','when','where','why','mikasa'}
-    words -= stop
-    candidates = rows('''SELECT id,category,content,source,created_at,updated_at FROM mikasa_memory
-                         ORDER BY COALESCE(updated_at,created_at) DESC,id DESC LIMIT ?''', (MIKASA_MEMORY_MAX_ITEMS,))
-    if not words:
-        return candidates[:max(1, min(int(limit), 40))]
-    scored = []
-    for item in candidates:
-        text = str(item.get('content') or '').casefold()
-        tokens = set(re.findall(r'[a-z0-9]{2,}', text))
-        overlap = len(words & tokens)
-        if overlap:
-            scored.append((overlap, item))
-    scored.sort(key=lambda pair: (pair[0], str(pair[1].get('updated_at') or pair[1].get('created_at') or '')), reverse=True)
-    selected = [item for _, item in scored[:max(1, min(int(limit), 40))]]
-    if not selected:
-        selected = candidates[:min(6, max(1, int(limit)))]
-    return selected
-
-
-def _mikasa_add_memory(content: Any, category: Any = 'context', source: str = 'user') -> dict[str, Any]:
-    clean = re.sub(r'\s+', ' ', str(content or '').strip())
-    if len(clean) < 2 or len(clean) > MIKASA_MEMORY_MAX_LENGTH:
-        raise ValueError(f'Memory must contain 2–{MIKASA_MEMORY_MAX_LENGTH} characters.')
-    selected_category = str(category or 'context').strip().lower()
-    if selected_category not in MIKASA_MEMORY_CATEGORIES:
-        raise ValueError('Choose preference, routine, personal context or motivation.')
-    normalized = _normalize_mikasa_memory_content(clean)
-    with connect() as c:
-        existing = c.execute('SELECT id FROM mikasa_memory WHERE normalized_content=?', (normalized,)).fetchone()
-        if not existing:
-            total = int(c.execute('SELECT COUNT(*) FROM mikasa_memory').fetchone()[0])
-            if total >= MIKASA_MEMORY_MAX_ITEMS:
-                raise ValueError('Saved memory is full. Remove an old entry before adding another.')
-        c.execute('''INSERT INTO mikasa_memory(category,content,normalized_content,source,updated_at)
-                     VALUES(?,?,?,?,CURRENT_TIMESTAMP)
-                     ON CONFLICT(normalized_content) DO UPDATE SET
-                       category=excluded.category,content=excluded.content,source=excluded.source,
-                       updated_at=CURRENT_TIMESTAMP''',
-                  (selected_category, clean, normalized, str(source or 'user')[:32]))
-        row = c.execute('''SELECT id,category,content,source,created_at,updated_at
-                           FROM mikasa_memory WHERE normalized_content=?''', (normalized,)).fetchone()
-    return dict(row) if row else {'category': selected_category, 'content': clean}
-
-
-def _delete_mikasa_memory_match(query: str) -> tuple[int, list[dict[str, Any]]]:
-    normalized = _normalize_mikasa_memory_content(query)
-    if len(normalized) < 2:
-        return 0, []
-    items = rows('SELECT id,category,content FROM mikasa_memory ORDER BY id DESC')
-    matches = [item for item in items if normalized in _normalize_mikasa_memory_content(item.get('content'))]
-    if len(matches) == 1:
-        with connect() as c:
-            c.execute('DELETE FROM mikasa_memory WHERE id=?', (int(matches[0]['id']),))
-        return 1, matches
-    return 0, matches
-
+# Legacy mikasa_memory table is intentionally retained for database compatibility only.
+# Mikasa no longer stores, retrieves, or exposes a separate personal-memory list.
 
 def _record_mikasa_progress_event(event_type: str, event_key: str, title: str,
                                   details: dict[str, Any] | None = None,
@@ -3158,48 +3081,6 @@ def _mikasa_react_to_progress_event(event_id: int | None) -> str:
     return _mikasa_progress_event_text(event)
 
 
-def _mikasa_memory_command_reply(raw: str) -> str | None:
-    value = str(raw or '').strip()
-    low = _normalize_telegram_command_text(value)
-    remember = re.match(r'(?i)^(?:remember(?: that)?|save to memory(?: that)?|keep in mind(?: that)?)\s+(.+)$', value)
-    forget = re.match(r'(?i)^(?:forget|remove from memory|delete memory)(?: that)?\s+(.+)$', value)
-    if remember:
-        content = remember.group(1).strip().strip(' .')
-        category = 'context' if re.search(r'\b(goal|target|aim|want to achieve)\b', content, re.I) else \
-                   'preference' if re.search(r'\b(prefer|i like|i dislike|i hate)\b', content, re.I) else \
-                   'routine' if re.search(r'\b(every day|every week|usually|schedule|routine)\b', content, re.I) else 'context'
-        try:
-            saved = _mikasa_add_memory(content, category, source='conversation')
-            return f'💾 I saved this in my local memory under {saved["category"]}: “{saved["content"]}”. You can review or delete it in Mikasa → Memory & coaching. I will use it when it is relevant. 💗'
-        except ValueError as exc:
-            return str(exc)
-    if forget:
-        query = forget.group(1).strip().strip(' .')
-        deleted, matches = _delete_mikasa_memory_match(query)
-        if deleted:
-            return f'Understood, love. I removed “{matches[0]["content"]}” from my saved memory. 💗'
-        if len(matches) > 1:
-            return 'I found several memories containing that phrase. Please quote more of the exact wording so I remove only the one you mean:\n' + '\n'.join(f'• {item["content"]}' for item in matches[:8])
-        return "I couldn't find a saved memory matching that wording. You can review all saved entries in Mikasa → Memory & coaching."
-    memory_aliases = {
-        '/memory', '/memories', 'my memories', 'show my memories', 'show saved memories', 'list memories',
-        'what do you remember', 'what do you remember about me',
-        'what have you remembered about me', 'what did i ask you to remember',
-    }
-    is_memory_command = bool(re.fullmatch(r'/mem(?:ory|ories)(?:@[a-z0-9_]+)?', low))
-    if low in memory_aliases or is_memory_command or low.startswith(('what do you remember about my ', 'what do you remember regarding ')):
-        items = _mikasa_memory_items(20)
-        if not items:
-            return ('My saved conversational memory is empty right now. Tell me “remember that …” for a preference or useful personal context, '
-                    'and I will store it locally. Your live XROB records—weight, treadmill, tasks, routines, meals and the other app sections—remain available separately. 💗')
-        lines = ['Here is what I have saved in my local memory:']
-        lines.extend(f'• **{item["category"].title()}** · {item["content"]}' for item in items)
-        if len(items) >= 20:
-            lines.append('• I am showing the 20 most recently updated entries.')
-        return '\n'.join(lines) + '\n\nYou can add one with “remember that …” or remove one with “forget …”. 💗'
-    return None
-
-
 @app.get('/api/mikasa/context-preview')
 def mikasa_context_preview():
     domains = []
@@ -3218,56 +3099,10 @@ def mikasa_context_preview():
         'privacy': 'local_database',
         'activity_log_count': int(one('SELECT COUNT(*) AS n FROM mikasa_activity_log')['n']),
         'activity_logging_enabled': get_mikasa_brain_settings()['activity_logging_enabled'],
-        'memory_count': int(one('SELECT COUNT(*) AS n FROM mikasa_memory')['n']),
-        'memory_capacity': MIKASA_MEMORY_MAX_ITEMS,
-        'memory_max_length': MIKASA_MEMORY_MAX_LENGTH,
-        'memories': _mikasa_memory_items(30),
         'consistency': _mikasa_coaching_snapshot(),
         'pending_progress': _mikasa_pending_progress_events(5),
     }
 
-
-@app.get('/api/mikasa/memory')
-def list_mikasa_memory(limit: int = 100, offset: int = 0):
-    # Keep this handler safe for both FastAPI query parsing and internal Python calls.
-    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 250:
-        raise HTTPException(400, 'Memory page size must be between 1 and 250.')
-    if isinstance(offset, bool) or not isinstance(offset, int) or not 0 <= offset <= MIKASA_MEMORY_MAX_ITEMS:
-        raise HTTPException(400, 'Memory offset is outside the supported range.')
-    count = int(one('SELECT COUNT(*) AS n FROM mikasa_memory')['n'])
-    items = _mikasa_memory_items(limit, offset)
-    return {'items': items, 'count': count, 'limit': limit, 'offset': offset,
-            'has_more': offset + len(items) < count, 'capacity': MIKASA_MEMORY_MAX_ITEMS,
-            'max_memory_length': MIKASA_MEMORY_MAX_LENGTH,
-            'categories': sorted(MIKASA_MEMORY_CATEGORIES), 'privacy': 'stored locally in the XROB SQLite database'}
-
-
-@app.post('/api/mikasa/memory')
-def create_mikasa_memory(payload: Payload):
-    try:
-        item = _mikasa_add_memory(payload.data.get('content'), payload.data.get('category', 'context'), source='dashboard')
-    except ValueError as exc:
-        raise HTTPException(400, str(exc))
-    return {'item': item, 'count': int(one('SELECT COUNT(*) AS n FROM mikasa_memory')['n'])}
-
-
-@app.delete('/api/mikasa/memory/{item_id}')
-def delete_mikasa_memory(item_id: int):
-    with connect() as c:
-        cur = c.execute('DELETE FROM mikasa_memory WHERE id=?', (item_id,))
-    if cur.rowcount == 0:
-        raise HTTPException(404, 'Saved memory not found.')
-    return {'deleted': True, 'id': item_id, 'count': int(one('SELECT COUNT(*) AS n FROM mikasa_memory')['n'])}
-
-
-@app.delete('/api/mikasa/memory')
-def clear_mikasa_memory(payload: Payload):
-    if str(payload.data.get('confirm') or '') != 'DELETE ALL':
-        raise HTTPException(400, 'Send confirm=DELETE ALL to clear saved memory.')
-    with connect() as c:
-        cur = c.execute('DELETE FROM mikasa_memory')
-        deleted = cur.rowcount
-    return {'deleted': deleted, 'count': 0}
 
 # Local evidence-based data analysis for Mikasa (no external model required).
 def _mikasa_build_analysis_report(days: int = 7) -> dict[str, Any]:
@@ -3297,7 +3132,6 @@ def _mikasa_build_analysis_report(days: int = 7) -> dict[str, Any]:
             COUNT(*) AS count FROM finance_transactions WHERE transaction_date BETWEEN ? AND ?''', (previous_start.isoformat(),previous_end)).fetchone()
         top_category = c.execute('''SELECT category,SUM(amount_mad) AS total FROM finance_transactions
             WHERE transaction_type='expense' AND transaction_date BETWEEN ? AND ? GROUP BY category ORDER BY total DESC LIMIT 1''', (start,end)).fetchone()
-        memory_count = c.execute('SELECT COUNT(*) FROM mikasa_memory').fetchone()[0]
     weight_first = dict(weight_rows[0]) if weight_rows else None
     weight_latest = dict(weight_rows[-1]) if weight_rows else None
     change = round(float(weight_latest['kg']) - float(weight_first['kg']), 2) if len(weight_rows) >= 2 else None
@@ -3317,7 +3151,6 @@ def _mikasa_build_analysis_report(days: int = 7) -> dict[str, Any]:
                     'previous_expense_mad': round(float(previous_finance['expense'] or 0),2),
                     'top_expense_category': dict(top_category) if top_category else None},
         'attention': {'overdue_bills': int(open_bills['n'] or 0), 'overdue_bill_total_mad': round(float(open_bills['total'] or 0),2)},
-        'memory': {'saved_count': int(memory_count), 'capacity': MIKASA_MEMORY_MAX_ITEMS},
         'method': 'Calculated only from records explicitly saved in XROB. Missing data is not estimated.'
     }
 
@@ -3340,8 +3173,7 @@ def _mikasa_analysis_text(days: int = 7) -> str:
                   f'• Net: {m["net_mad"]:+.2f} MAD · {m["transaction_count"]} transactions'])
     if m['top_expense_category']:
         lines.append(f'• Largest expense category: {m["top_expense_category"]["category"]} ({float(m["top_expense_category"]["total"]):.2f} MAD)')
-    lines.extend(['', 'NEEDS ATTENTION', f'• Overdue unpaid bills: {a["overdue_bills"]} · {a["overdue_bill_total_mad"]:.2f} MAD',
-                  f'• Saved memories: {report["memory"]["saved_count"]}/{report["memory"]["capacity"]}', '',
+    lines.extend(['', 'NEEDS ATTENTION', f'• Overdue unpaid bills: {a["overdue_bills"]} · {a["overdue_bill_total_mad"]:.2f} MAD', '',
                   'This review uses recorded XROB data only. It does not guess missing workouts, weigh-ins or spending.',
                   'You are building consistency, love. We can choose one realistic next step instead of trying to change everything at once. 💗'])
     return '\n'.join(lines)
@@ -6574,7 +6406,7 @@ FINANCE_RECURRENCES = {'weekly', 'biweekly', 'monthly', 'quarterly', 'yearly'}
 def _finance_week_start(value: str | None = None) -> date:
     selected = validate_date_field(value or date.today().isoformat(), 'Week date')
     parsed = date.fromisoformat(selected)
-    return parsed - timedelta(days=parsed.weekday())
+    return parsed - timedelta(days=(parsed.weekday() - 3) % 7)
 
 
 def _finance_advance_date(current: date, recurrence: str, anchor_day: int | None = None) -> date:
@@ -6723,6 +6555,12 @@ def finance_weekly_overview(week_start: str | None = None):
         bills = [dict(row) for row in c.execute('''SELECT id,name,amount_mad,due_date,status,recurrence,series_id,show_in_finance
             FROM bills WHERE status!='paid' AND COALESCE(show_in_finance,1)=1 AND due_date BETWEEN ? AND ?
             ORDER BY due_date,id LIMIT 100''', (start, end)).fetchall()]
+        transactions = [dict(row) for row in c.execute('''SELECT t.*,a.name AS account_name,ta.name AS to_account_name
+            FROM finance_transactions t JOIN finance_accounts a ON a.id=t.account_id
+            LEFT JOIN finance_accounts ta ON ta.id=t.to_account_id
+            WHERE t.transaction_date BETWEEN ? AND ?
+            ORDER BY t.transaction_date DESC,COALESCE(t.transaction_time,'00:00') DESC,t.id DESC LIMIT 100''',
+            (start, end)).fetchall()]
         scheduled = c.execute('SELECT COUNT(*) AS n FROM finance_recurring_transactions WHERE is_active=1').fetchone()
         transactions_count = int(totals['count'] or 0)
     income = round(float(totals['income'] or 0), 2)
@@ -6736,7 +6574,7 @@ def finance_weekly_overview(week_start: str | None = None):
         'net_mad': round(income - expense, 2), 'account_balance_mad': balance,
         'previous_week': {'income_mad': prev_income, 'expense_mad': prev_expense,
                           'net_mad': round(prev_income - prev_expense, 2), 'transaction_count': int(previous['count'] or 0)},
-        'trend': trend, 'daily': daily, 'bills_due': bills, 'bills_due_total_mad': round(sum(float(b['amount_mad'] or 0) for b in bills), 2),
+        'trend': trend, 'daily': daily, 'transactions': transactions, 'bills_due': bills, 'bills_due_total_mad': round(sum(float(b['amount_mad'] or 0) for b in bills), 2),
         'bills_due_count': len(bills), 'transaction_count': transactions_count,
         'active_recurring_count': int(scheduled['n'] or 0), 'category_options': FINANCE_CATEGORIES,
     }
@@ -7824,11 +7662,17 @@ async def home_assistant_solar_forecast(force: bool = False):
 
 @app.get('/api/energy/overview')
 def home_assistant_energy_overview():
-    latest = one('SELECT sampled_at,pv_power_w,load_power_w,battery_soc_pct FROM ha_energy_samples ORDER BY sampled_at DESC,id DESC LIMIT 1')
     tomorrow = (datetime.now().astimezone().date()+timedelta(days=1)).isoformat()
-    forecast = rows('SELECT predicted_kwh FROM ha_solar_forecasts WHERE substr(target_hour,1,10)=?', (tomorrow,))
-    return {'latest': latest, 'tomorrow_kwh': round(sum(float(x['predicted_kwh'] or 0) for x in forecast), 2) if forecast else None,
-            'forecast_hours': len(forecast), 'forecast_date': tomorrow}
+    forecast = rows('''SELECT target_hour,predicted_kw,predicted_kwh,cloud_cover_pct,irradiance_wm2
+                       FROM ha_solar_forecasts WHERE substr(target_hour,1,10)=? ORDER BY target_hour''', (tomorrow,))
+    daylight = [item for item in forecast if float(item.get('irradiance_wm2') or 0) >= 25]
+    peak = max(forecast, key=lambda item: float(item.get('predicted_kw') or 0), default=None)
+    clouds = [float(item['cloud_cover_pct']) for item in daylight if item.get('cloud_cover_pct') is not None]
+    return {'tomorrow_kwh': round(sum(float(x['predicted_kwh'] or 0) for x in forecast), 2) if forecast else None,
+            'forecast_hours': len(forecast), 'forecast_date': tomorrow,
+            'forecast_peak_kw': round(float(peak['predicted_kw'] or 0), 2) if peak else None,
+            'forecast_peak_time': str(peak.get('target_hour') or '')[11:16] if peak else None,
+            'forecast_cloud_pct': round(sum(clouds) / len(clouds)) if clouds else None}
 
 
 @app.get('/api/energy/dashboard')
@@ -7913,91 +7757,6 @@ async def home_assistant_energy_dashboard():
                 'config': _energy_config(), 'days': _energy_daily_history(14), 'insights': []}
 
 
-async def _process_home_assistant_tag_scan(event_data: dict[str, Any]) -> dict[str, Any]:
-    if not isinstance(event_data, dict):
-        return {'accepted': False, 'reason': 'invalid_event_data'}
-    try:
-        tag_id = _normalize_nfc_tag_id(event_data.get('tag_id'))
-    except HTTPException:
-        # An unrelated or malformed HA event must not tear down the WebSocket listener.
-        return {'accepted': False, 'reason': 'invalid_tag_id'}
-    if not tag_id:
-        return {'accepted': False, 'reason': 'missing_tag_id'}
-    tag_name = str(event_data.get('name') or '').strip()[:120]
-    device_id = str(event_data.get('device_id') or '').strip()[:128]
-    stamp = datetime.now().astimezone().isoformat(timespec='seconds')
-    routine = one('SELECT id,name FROM routines WHERE nfc_tag_id=? LIMIT 1', (tag_id,))
-    routine_id = int(routine['id']) if routine else None
-    with connect() as c:
-        c.execute('''INSERT INTO ha_tag_scans(tag_id,tag_name,device_id,scanned_at,routine_id,result)
-                     VALUES(?,?,?,?,?,?)''', (tag_id, tag_name, device_id, stamp, routine_id, 'processing' if routine else 'unassigned'))
-        scan_id = int(c.execute('SELECT last_insert_rowid()').fetchone()[0])
-        c.execute('DELETE FROM ha_tag_scans WHERE id NOT IN (SELECT id FROM ha_tag_scans ORDER BY id DESC LIMIT 100)')
-    if routine:
-        try:
-            result = await _complete_routine_record(routine_id, 'nfc')
-            status = 'already_completed' if result.get('already_completed_today') else 'completed'
-            with connect() as c:
-                c.execute('UPDATE ha_tag_scans SET result=? WHERE id=?', (status, scan_id))
-            return {'accepted': True, 'tag_id': tag_id, 'routine_id': routine_id,
-                    'routine_name': routine['name'], 'result': status}
-        except Exception as exc:
-            with connect() as c:
-                c.execute('UPDATE ha_tag_scans SET result=? WHERE id=?', ('failed', scan_id))
-            _LOGGER.exception('NFC routine completion failed for routine %s', routine_id)
-            return {'accepted': False, 'tag_id': tag_id, 'routine_id': routine_id,
-                    'result': 'failed', 'message': str(exc)[:200]}
-    return {'accepted': True, 'tag_id': tag_id, 'result': 'unassigned', 'message': 'Tag scanned; link it to a routine in XROB.'}
-
-
-async def home_assistant_tag_listener_loop() -> None:
-    '''Subscribe to Home Assistant tag_scanned events and complete linked routines.'''
-    while True:
-        if not _ha_api_ready():
-            SYSTEM_RUNTIME['home_assistant_nfc'] = {'status': 'disabled', 'message': 'Enable homeassistant_api: true.'}
-            await asyncio.sleep(60)
-            continue
-        try:
-            import websockets
-            token = os.getenv('SUPERVISOR_TOKEN', '').strip()
-            SYSTEM_RUNTIME['home_assistant_nfc'] = {'status': 'connecting', 'message': 'Connecting to Home Assistant events…'}
-            async with websockets.connect('ws://supervisor/core/api/websocket', ping_interval=20,
-                                          ping_timeout=20, close_timeout=5, max_size=1_000_000) as socket:
-                hello = json.loads(await socket.recv())
-                if hello.get('type') != 'auth_required':
-                    raise RuntimeError('Home Assistant WebSocket did not request authentication.')
-                await socket.send(json.dumps({'type': 'auth', 'access_token': token}))
-                auth = json.loads(await socket.recv())
-                if auth.get('type') != 'auth_ok':
-                    raise RuntimeError(str(auth.get('message') or 'Home Assistant WebSocket authentication failed.'))
-                await socket.send(json.dumps({'id': 1, 'type': 'subscribe_events', 'event_type': 'tag_scanned'}))
-                subscribed = False
-                while True:
-                    message = json.loads(await socket.recv())
-                    if message.get('type') == 'result' and message.get('id') == 1:
-                        if not message.get('success'):
-                            raise RuntimeError(str((message.get('error') or {}).get('message') or 'Could not subscribe to tag_scanned events.'))
-                        subscribed = True
-                        SYSTEM_RUNTIME['home_assistant_nfc'] = {'status': 'connected', 'message': 'Listening for NFC scans.'}
-                        continue
-                    if message.get('type') == 'event' and subscribed:
-                        event = message.get('event') or {}
-                        if event.get('event_type') == 'tag_scanned':
-                            result = await _process_home_assistant_tag_scan(event.get('data') or {})
-                            SYSTEM_RUNTIME['home_assistant_nfc'] = {
-                                'status': 'connected', 'message': 'Listening for NFC scans.',
-                                'last_scan': {'tag_id': result.get('tag_id'), 'routine_name': result.get('routine_name'),
-                                              'result': result.get('result'), 'at': datetime.now().astimezone().isoformat(timespec='seconds')},
-                            }
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            SYSTEM_RUNTIME['home_assistant_nfc'] = {'status': 'reconnecting', 'message': f'{type(exc).__name__}: {str(exc)[:180]}'}
-            _record_system_event('warning', 'home-assistant-nfc', 'NFC event listener disconnected.', f'{type(exc).__name__}: {str(exc)[:300]}')
-            _LOGGER.warning('Home Assistant NFC listener reconnecting: %s', exc)
-            await asyncio.sleep(20)
-
-
 def _iphone_nfc_token(create: bool = True) -> str:
     token = _telegram_setting_get('iphone_nfc_token', '')
     if not token and create:
@@ -8007,18 +7766,22 @@ def _iphone_nfc_token(create: bool = True) -> str:
 
 
 @app.get('/api/routines/nfc/iphone/settings')
-def iphone_nfc_settings(request: Request):
-    token = _iphone_nfc_token(create=True)
+def iphone_nfc_settings(request: Request, include_token: bool = False):
+    token = _iphone_nfc_token(create=include_token)
     base = str(request.base_url).rstrip('/')
-    return {'token': token, 'endpoint': base + '/api/routines/nfc/iphone/complete',
-            'status': 'ready', 'message': 'Use this signed endpoint from an iPhone Shortcuts NFC automation.'}
+    result = {'endpoint': base + '/api/routines/nfc/iphone/complete',
+              'token_configured': bool(token or _iphone_nfc_token(create=False)),
+              'status': 'ready', 'message': 'Use the routine-specific setup copied from Routines in an iPhone Shortcuts NFC automation.'}
+    if include_token:
+        result['token'] = token
+    return result
 
 
 @app.post('/api/routines/nfc/iphone/rotate')
 def iphone_nfc_rotate_token():
     token = secrets.token_urlsafe(32)
     _telegram_setting_set('iphone_nfc_token', token)
-    return {'token': token, 'status': 'ready'}
+    return {'status': 'ready', 'message': 'Security token rotated. Copy the setup again for each linked routine.'}
 
 
 @app.get('/api/routines/nfc/iphone/status')
@@ -8058,22 +7821,6 @@ async def iphone_nfc_complete(request: Request, payload: Payload):
         c.execute('DELETE FROM ha_tag_scans WHERE id NOT IN (SELECT id FROM ha_tag_scans ORDER BY id DESC LIMIT 100)')
     return {'accepted': True, 'result': state, 'routine_id': routine_id, 'routine_name': routine['name'],
             'message': f"{routine['name']} was {'already completed today' if state == 'already_completed' else 'marked complete'}."}
-
-
-@app.get('/api/routines/nfc/status')
-def home_assistant_nfc_status():
-    state = dict(SYSTEM_RUNTIME.get('home_assistant_nfc') or {'status': 'starting', 'message': 'NFC listener status is starting.'})
-    pending = one("SELECT COUNT(*) AS n FROM ha_tag_scans WHERE result='unassigned'") or {'n': 0}
-    latest = one('SELECT tag_id,tag_name,device_id,scanned_at,result,routine_id FROM ha_tag_scans ORDER BY id DESC LIMIT 1')
-    state.update({'enabled': _ha_api_ready(), 'unassigned_scans': int(pending.get('n') or 0), 'last_scan': latest})
-    return state
-
-
-@app.get('/api/routines/nfc/scans')
-def home_assistant_nfc_scans(unassigned: bool = False, limit: int = Query(10, ge=1, le=50)):
-    if unassigned:
-        return rows("SELECT id,tag_id,tag_name,device_id,scanned_at,result FROM ha_tag_scans WHERE result='unassigned' ORDER BY id DESC LIMIT ?", (limit,))
-    return rows('SELECT id,tag_id,tag_name,device_id,scanned_at,result,routine_id FROM ha_tag_scans ORDER BY id DESC LIMIT ?', (limit,))
 
 
 @app.get('/api/home-assistant/status')
@@ -9090,7 +8837,7 @@ def _telegram_quick_finance_reply(raw: str) -> str | None:
         return _telegram_save_quick_finance_entry(kind, tail)
 
     if low in {'/finance', '/financeweek', 'finance', 'financials', '💰 financials', '💰 finance'}:
-        start_day = date.today() - timedelta(days=date.today().weekday())
+        start_day = _finance_week_start(date.today().isoformat())
         overview = finance_weekly_overview(start_day.isoformat())
         return (f'💰 FINANCIALS · {overview["week_label"]}\n'
                 f'Income: {overview["income_mad"]:.2f} MAD\n'
@@ -9318,7 +9065,6 @@ _TELEGRAM_CALLBACK_COMMANDS = {
     'xrob:weight': '/weight',
     'xrob:treadmill': '/treadmill',
     'xrob:status': '/status',
-    'xrob:memory': '/memory',
     'xrob:income': '/income',
     'xrob:expense': '/expense',
     'xrob:finance': '/finance',
@@ -9334,7 +9080,7 @@ def _telegram_inline_menu_keyboard() -> dict:
         (('💳 Bills', 'xrob:bills'),),
         (('➕ Add income', 'xrob:income'), ('➖ Add expense', 'xrob:expense')),
         (('📈 Fitness week', 'xrob:fitness'), ('💰 Financials', 'xrob:finance')),
-        (('📊 XROB status', 'xrob:status'), ('🧠 Saved memory', 'xrob:memory')),
+        (('📊 XROB status', 'xrob:status'),),
     )
     buttons = [[{'text': label, 'callback_data': data} for label, data in row] for row in rows]
     return {'inline_keyboard': buttons}
@@ -9520,7 +9266,6 @@ def _telegram_bot_commands() -> list[dict[str, str]]:
         {'command': 'documents', 'description': 'Show document expiry dates'},
         {'command': 'status', 'description': 'Show XROB status'},
         {'command': 'analyse', 'description': 'Analyse your last 7 days of XROB data'},
-        {'command': 'memory', 'description': 'Review saved Mikasa memories'},
         {'command': 'fitness', 'description': 'Show current fitness summary'},
         {'command': 'fitnessweek', 'description': 'Show the last 7 days of fitness'},
         {'command': 'weight', 'description': 'Log your weight'},
@@ -11677,9 +11422,6 @@ def _telegram_capabilities_message() -> str:
         "• Ask how much you spent, your savings rate, account balances, biggest expense or recurring monthly commitments.\n"
         "• I spent 45 on Groceries · I earned 1500 Salary · compare my finances vs last month.\n"
         "Transfers are excluded from income and expense totals; estimates are labelled.\n\n"
-        "🧠 LOCAL MEMORY\n• /memory or 'what do you remember about me' — review saved notes.\n"
-        "• 'remember that I prefer gentle reminders' — save a preference or useful personal detail.\n"
-        "• 'forget gentle reminders' — remove a matching note.\n\n"
         "🌐 WEB RESEARCH\n• search web latest solar battery technology — I return public search-result links and snippets.\n"
         "Only the search terms are sent to DuckDuckGo when you explicitly ask for a web search; your XROB records are not sent. "
         "Search snippets are leads, not verified page contents.\n\n"
@@ -11775,7 +11517,6 @@ def _mikasa_contextual_coaching_tail(raw: str) -> str:
         return '\n'.join(notes)
     try:
         snapshot = _mikasa_coaching_snapshot(7)
-        memories = _mikasa_relevant_memories(raw, 16)
         if snapshot['training_days']:
             note = (f'Your last 7 days show {snapshot["training_days"]} training day(s), '
                     f'{snapshot["treadmill_minutes"]:g} treadmill minute(s), and {snapshot["gym_sessions"]} gym session(s). '
@@ -11797,9 +11538,6 @@ def _mikasa_contextual_coaching_tail(raw: str) -> str:
                     'I am cheering for steady effort, not perfection. What would make today a little better?',
                 )
                 note = baseline[_select_mikasa_response_variant('coaching:greeting-baseline', len(baseline))]
-        preference = next((item for item in memories if item.get('category') in {'preference', 'motivation'}), None)
-        if preference:
-            note += f' I also remember your preference: “{preference["content"]}”.'
         return note + ' 💗'
     except Exception as exc:
         print(f'Mikasa coaching context warning: {type(exc).__name__}', flush=True)
@@ -11922,7 +11660,6 @@ def _mikasa_app_status_context() -> dict[str, Any]:
         'weight_progress': data.get('weight_progress'),
         'recent_treadmill': data.get('recent_treadmill'),
         'weekly_coaching': _mikasa_coaching_snapshot(),
-        'saved_memories': _mikasa_memory_items(12),
         'pending_progress': _mikasa_pending_progress_events(5),
         'today_meal': data.get('today_meal'),
         'next_meal': data.get('next_meal'),
@@ -12080,11 +11817,8 @@ def _mikasa_context_for_message(raw: str) -> dict[str, Any]:
             'i feel tired', 'how am i doing',
         ))
     )
-    relevant_memories = _mikasa_relevant_memories(raw, 16)
     if not needs_context:
-        # Regular questions still receive a small relevant memory set; the full
-        # live application snapshot is reserved for coaching and planning intents.
-        return {'saved_memories': relevant_memories} if relevant_memories else {}
+        return {}
     try:
         agenda = build_today_agenda()
         items = list(agenda.get('items') or [])
@@ -12106,7 +11840,6 @@ def _mikasa_context_for_message(raw: str) -> dict[str, Any]:
             'shopping_open': int(one('SELECT COUNT(*) AS n FROM shopping_items WHERE checked=0')['n'] or 0),
             'weight_progress': build_weight_progress(),
             'weekly_coaching': _mikasa_coaching_snapshot(),
-            'saved_memories': relevant_memories,
             'pending_progress': _mikasa_pending_progress_events(3),
         }
     except Exception as exc:
@@ -12247,7 +11980,7 @@ def _telegram_social_reply(raw: str) -> str | None:
         return weight_reply
     if low in {'how do you work', 'how do you function'}:
         return ('I am Mikasa, the assistant inside XROB. I read the app context supplied to me and perform supported changes through validated handlers. '
-                'I use XROB built-in rules, your saved memories and your live records to understand your plans and progress. I do not connect to an external AI model. '
+                'I use XROB built-in rules and your live app records to understand your plans and progress. I do not connect to an external AI model. '
                 'Requests I cannot match are recorded in the Activity log for review. 💗')
     countdown = _mikasa_event_countdown_reply(normalized)
     if countdown is not None:
@@ -12347,10 +12080,10 @@ async def _telegram_command_impl(text: str, source: str = 'telegram') -> str:
                                 'Non-English message', reply)
         return reply
 
-    memory_reply = _mikasa_memory_command_reply(raw)
-    if memory_reply is not None:
-        localized = await _mikasa_localize_for_delivery(memory_reply)
-        _record_mikasa_conversation(source, raw, localized, 'local_memory')
+    if re.match(r'(?i)^(?:remember(?: that)?|save to memory(?: that)?|keep in mind(?: that)?|forget(?: that)?|remove from memory|delete memory)\s+', raw.strip()) or _normalize_telegram_command_text(raw) in {'/memory', '/memories', 'my memories', 'show my memories', 'show saved memories', 'list memories'}:
+        reply = 'I no longer keep a separate personal-memory list, love. 💗 I can use your saved XROB records—routines, meals, fitness, planner items and finances—whenever you ask.'
+        localized = await _mikasa_localize_for_delivery(reply)
+        _record_mikasa_conversation(source, raw, localized, 'memory_feature_retired')
         return localized
 
     analysis_reply = _mikasa_analysis_reply(raw)
