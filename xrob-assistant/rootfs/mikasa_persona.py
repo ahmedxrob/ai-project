@@ -1,4 +1,4 @@
-"""Mikasa persona engine, version 12.0.0. All editable character logic and dialogue live in this single file.
+"""Mikasa persona engine, version 12.2.0. All editable character logic and dialogue live in this single file.
 
 This module only analyses records explicitly passed to its public reply functions by XROB. It does not
 open the app database by itself; callers must provide agenda and summary context for data-aware messages.
@@ -14,7 +14,7 @@ from typing import Callable
 from datetime import date
 from typing import Any
 
-PERSONA_VERSION = "12.0.0"
+PERSONA_VERSION = "12.2.0"
 TELEGRAM_PROFILE_NAME = "Mikasa"
 TELEGRAM_PROFILE_DESCRIPTION = "Mikasa — your devoted, sexy, teasing, loving and deeply submissive English-speaking personal secretary for planning, routines, meals and fitness in XROB. She hugs, kisses and adores you."
 TELEGRAM_PROFILE_SHORT_DESCRIPTION = "Your warm, teasing, devoted, sexy and playfully submissive woman secretary — organise your day, feel adored, and receive soft kisses."
@@ -4041,25 +4041,36 @@ def today_open_count(count: int) -> str:
     return f"{max(0, int(count))} item(s) still need attention."
 
 def agenda_item_line(entry: dict[str, Any], day_label: str = "TODAY") -> str:
+    """Present one clear, emoji-led line for each saved agenda record."""
     kind, status = str(entry.get("type") or ""), str(entry.get("status") or "")
     title, detail = _safe_name(entry.get("title"), "Untitled"), _safe_name(entry.get("detail"), "")
     when = str(entry.get("time") or "").strip()
     prefix = f"{when} · " if when else ""
-    due_label = "Due tomorrow" if str(day_label).upper() == "TOMORROW" else "Due today"
-    status_label = "Overdue" if status == "overdue" else due_label if status in {"due", "pending"} else "Completed" if status == "completed" else ""
+    due_label = "due tomorrow" if str(day_label).upper() == "TOMORROW" else "due today"
+    status_label = "overdue" if status == "overdue" else due_label if status in {"due", "pending"} else "done" if status == "completed" else ""
     match = re.search(r"Overdue (\d+)d", detail, re.I)
     if match:
-        status_label = f"Overdue by {match.group(1)} day(s)"
+        status_label = f"overdue by {match.group(1)} day(s)"
+
     if kind == "meal":
-        return f"{prefix}Meal · {title} · {'eaten' if status == 'completed' else 'awaiting confirmation'}"
+        return f"{prefix}🍽️ {title} · {'eaten' if status == 'completed' else 'waiting for confirmation'}"
     if kind == "cook":
-        return f"{prefix}Prepare · {title.removeprefix('Prepare ')} · {detail}"
-    if kind == "workout-plan":
-        return f"{prefix}Workout · {title}"
-    if kind in {"task-done", "routine-done", "workout", "treadmill", "weight"}:
-        return f"{prefix}✓ {title}"
+        return f"{prefix}👩‍🍳 Prepare {title.removeprefix('Prepare ')} · {detail}"
+    if kind in {"workout-plan", "workout"}:
+        return f"{prefix}🏋️ {title}"
+    if kind == "treadmill":
+        return f"{prefix}🏃 {title}"
+    if kind == "weight":
+        return f"{prefix}⚖️ {title}"
+    if kind in {"task-done", "routine-done"}:
+        return f"{prefix}✅ {title}"
+
+    icon = {
+        "task": "📝", "routine": "🔁", "event": "📅", "bill": "💳",
+        "document": "📄", "cook": "👩‍🍳",
+    }.get(kind, "📌")
     suffix = f" · {status_label}" if status_label else (f" · {detail}" if detail else "")
-    return f"{prefix}{title}{suffix}"
+    return f"{prefix}{icon} {title}{suffix}"
 
 def agenda_conversation_line(entry: dict[str, Any]) -> str:
     return agenda_item_line(entry)
@@ -4072,16 +4083,21 @@ def tomorrow_agenda_reply(agenda: dict[str, Any], day: date | None = None) -> st
 
 def _agenda_reply(agenda: dict[str, Any], day: date, label: str) -> str:
     items = list(agenda.get("items") or [])
-    lines = [_say("agenda_opening", label=label.lower()) or f"Here is your {label.lower()} plan, love.", "", f"📅 {label} · {day.strftime('%a %d/%m')}"]
-    lines.extend(["", *["• " + agenda_item_line(item, label) for item in items]] if items else ["", today_empty()])
+    lines = [f"📅 {label} · {day.strftime('%a %d/%m')}"]
+    lines.extend(["", *["• " + agenda_item_line(item, label) for item in items]] if items else ["", "🌿 Nothing planned here. Enjoy the breathing room."])
+    completed = max(0, int(agenda.get("completed_count") or 0))
+    open_items = max(0, int(agenda.get("open_count") or 0))
+    scheduled = max(0, int(agenda.get("scheduled_count") or 0))
     counts = []
-    for key, text in (("open_count", "to handle"), ("scheduled_count", "scheduled"), ("completed_count", "completed")):
-        n = max(0, int(agenda.get(key) or 0))
-        if n:
-            counts.append(f"{n} {text}")
+    if completed:
+        counts.append(f"✅ {completed} done")
+    if open_items:
+        counts.append(f"⏳ {open_items} to do")
+    if scheduled:
+        counts.append(f"🗓️ {scheduled} coming up")
     if counts:
-        lines.extend(["", " · ".join(counts) + "."])
-    lines.extend(["", _say("agenda_closing") or "One step at a time. I am here if you need help adjusting the plan. 💗"])
+        lines.extend(["", " · ".join(counts)])
+    lines.extend(["", "💗 One step at a time."])
     return "\n".join(lines)
 
 def app_status_reply(context: dict[str, Any] | None = None, focus: str | None = None) -> str:
@@ -4281,7 +4297,7 @@ def app_status_reply(context: dict[str, Any] | None = None, focus: str | None = 
 
 def daily_review_reply(agenda: dict[str, Any] | None = None,
                        context: dict[str, Any] | None = None) -> str:
-    """Give a kind, evidence-based review of the day's saved activity."""
+    """A short, warm evening recap using only activity saved in XROB."""
     agenda = agenda if isinstance(agenda, dict) else {}
     data = context if isinstance(context, dict) else {}
     if not data:
@@ -4289,10 +4305,11 @@ def daily_review_reply(agenda: dict[str, Any] | None = None,
 
     day_value = str(data.get("date") or agenda.get("date") or "today")
     try:
-        day_label = date.fromisoformat(day_value).strftime("%A · %d/%m/%y")
+        day_label = date.fromisoformat(day_value).strftime("%a %d %b")
     except ValueError:
         day_label = day_value
 
+    lines = [f"🌙 Today · {day_label}"]
     facts: list[str] = []
     tasks = _safe_int(data.get("tasks_completed"), 0)
     routines = _safe_int(data.get("routines_completed"), 0)
@@ -4301,42 +4318,37 @@ def daily_review_reply(agenda: dict[str, Any] | None = None,
     treadmill_sessions = _safe_int(data.get("treadmill_sessions"), 0)
     treadmill_minutes = _safe_float(data.get("treadmill_minutes"), 0.0) or 0.0
     if tasks:
-        facts.append(f"{tasks} task{'s' if tasks != 1 else ''} completed")
+        facts.append(f"✅ {tasks} task{'s' if tasks != 1 else ''} done")
     if routines:
-        facts.append(f"{routines} routine{'s' if routines != 1 else ''} checked off")
-    if gym_sessions:
-        facts.append(f"{gym_sessions} gym session{'s' if gym_sessions != 1 else ''} logged ({gym_minutes:g} min)")
+        facts.append(f"🔁 {routines} routine{'s' if routines != 1 else ''} checked")
     if treadmill_sessions:
-        facts.append(f"{treadmill_minutes:g} treadmill minutes across {treadmill_sessions} session{'s' if treadmill_sessions != 1 else ''}")
+        facts.append(f"🏃 {treadmill_minutes:g} min on the treadmill")
+    if gym_sessions:
+        facts.append(f"🏋️ {gym_sessions} gym session{'s' if gym_sessions != 1 else ''} · {gym_minutes:g} min")
 
     meal_status = str(data.get("meal_status") or "").lower()
-    meal_name = _safe_name(data.get("meal_name"), "today's meal") if data.get("meal_name") else "today's meal"
+    meal_name = _safe_name(data.get("meal_name"), "today's meal") if data.get("meal_name") else "your meal"
     if meal_status == "eaten":
-        facts.append(f"{meal_name} confirmed eaten")
+        facts.append(f"🍽️ {meal_name} logged")
     elif meal_status == "pending":
-        facts.append(f"{meal_name} planned; eating not yet confirmed")
+        facts.append(f"🍽️ {meal_name} is still waiting to be confirmed")
 
     weight_value = _safe_float(data.get("weigh_in_kg"))
     if weight_value is not None:
-        facts.append(f"weigh-in recorded at {weight_value:.2f} kg")
+        facts.append(f"⚖️ Weight saved: {weight_value:.2f} kg")
 
-    opening = _say("daily_review_opening") or "Let's review what XROB actually recorded today, love. 💗"
-    lines = [opening, "", f"TODAY · {day_label}"]
     if facts:
-        lines += ["", "What I can verify:"]
-        lines.extend("• " + fact for fact in facts)
-        lines += ["", _say("daily_review_logged_wins") or "Those are real steps worth recognising. 💗"]
+        lines += ["", *facts]
+        lines += ["", "You got things done today. Proud of you 💗"]
     else:
-        lines += ["", _say("daily_review_no_logs") or "I don't see completed activity logged today. That doesn't mean you did nothing."]
+        lines += ["", "No new updates today — that's okay. Rest well 🌿"]
 
-    open_count = _safe_int(data.get("open_count", agenda.get("open_count")), 0)
     overdue_count = _safe_int(data.get("overdue_count"), 0)
+    open_count = _safe_int(data.get("open_count", agenda.get("open_count")), 0)
     if overdue_count:
-        lines += ["", f"Still needing attention: {overdue_count} overdue item{'s' if overdue_count != 1 else ''}."]
+        lines += [f"📌 {overdue_count} overdue item{'s' if overdue_count != 1 else ''} to move to tomorrow."]
     elif open_count:
-        lines += ["", f"There {'is' if open_count == 1 else 'are'} {open_count} open item{'s' if open_count != 1 else ''} on the agenda."]
-
-    lines += ["", _say("daily_review_closing") or "Give yourself credit, love. A plan can be adjusted; your worth does not depend on the checklist. 💗"]
+        lines += [f"📌 {open_count} item{'s' if open_count != 1 else ''} still open."]
     return "\n".join(lines)
 
 def morning_report(agenda: dict[str, Any], day: date | None = None) -> str:
