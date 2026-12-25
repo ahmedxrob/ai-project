@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.0.0'
+APP_VERSION = '3.0.3'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -227,6 +227,13 @@ CREATE TABLE IF NOT EXISTS shopping_items (
  category TEXT DEFAULT 'Other', checked INTEGER DEFAULT 0, source TEXT DEFAULT 'manual', created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_shopping_checked ON shopping_items(checked, category, name);
+CREATE TABLE IF NOT EXISTS meal_ingredients (
+ id INTEGER PRIMARY KEY, name TEXT NOT NULL, photo_data TEXT NOT NULL DEFAULT '',
+ calories_kcal REAL, calories_basis TEXT NOT NULL DEFAULT '100g',
+ quantity_left REAL NOT NULL DEFAULT 0, quantity_unit TEXT NOT NULL DEFAULT 'g',
+ notes TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_meal_ingredients_name ON meal_ingredients(name COLLATE NOCASE);
 CREATE TABLE IF NOT EXISTS meal_batches (
  id INTEGER PRIMARY KEY, recipe_id INTEGER NOT NULL, start_date TEXT NOT NULL, plates_total INTEGER NOT NULL, plates_scheduled INTEGER NOT NULL DEFAULT 0,
  eating_interval_days INTEGER NOT NULL DEFAULT 1, last_scheduled_date TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP,
@@ -350,6 +357,36 @@ CREATE TABLE IF NOT EXISTS system_events (
  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_system_events_created ON system_events(created_at DESC,id DESC);
+CREATE TABLE IF NOT EXISTS ha_energy_samples (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ sampled_at TEXT NOT NULL UNIQUE,
+ pv_power_w REAL,
+ load_power_w REAL,
+ grid_power_w REAL,
+ battery_soc_pct REAL,
+ battery_voltage_v REAL,
+ battery_current_a REAL,
+ pv_delta_kwh REAL NOT NULL DEFAULT 0,
+ load_delta_kwh REAL NOT NULL DEFAULT 0,
+ grid_import_delta_kwh REAL NOT NULL DEFAULT 0,
+ pv_valid INTEGER NOT NULL DEFAULT 0,
+ load_valid INTEGER NOT NULL DEFAULT 0,
+ grid_valid INTEGER NOT NULL DEFAULT 0,
+ pv_sensor_id TEXT NOT NULL DEFAULT '',
+ load_sensor_id TEXT NOT NULL DEFAULT '',
+ grid_sensor_id TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_ha_energy_samples_time ON ha_energy_samples(sampled_at DESC);
+CREATE TABLE IF NOT EXISTS ha_tag_scans (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ tag_id TEXT NOT NULL,
+ tag_name TEXT NOT NULL DEFAULT '',
+ device_id TEXT NOT NULL DEFAULT '',
+ scanned_at TEXT NOT NULL,
+ routine_id INTEGER,
+ result TEXT NOT NULL DEFAULT 'unassigned'
+);
+CREATE INDEX IF NOT EXISTS idx_ha_tag_scans_time ON ha_tag_scans(scanned_at DESC,id DESC);
 '''
 
 @contextmanager
@@ -851,7 +888,7 @@ def init_db():
             c.execute('ALTER TABLE recipes ADD COLUMN remind_when_empty INTEGER NOT NULL DEFAULT 0')
         cook_opt_in_migration = c.execute("SELECT 1 FROM app_migrations WHERE name='meal_cook_reminders_opt_in_v1'").fetchone()
         if not cook_opt_in_migration:
-            c.execute("UPDATE meal_cook_reminders SET status='cancelled' WHERE status='open' AND EXISTS (SELECT 1 FROM recipes r WHERE r.id=meal_cook_reminders.recipe_id AND COALESCE(r.remind_when_empty,0)=0)")
+            c.execute("UPDATE meal_cook_reminders SET status='cancelled' WHERE status IN ('open','snoozed') AND EXISTS (SELECT 1 FROM recipes r WHERE r.id=meal_cook_reminders.recipe_id AND COALESCE(r.remind_when_empty,0)=0)")
             c.execute("INSERT INTO app_migrations(name) VALUES('meal_cook_reminders_opt_in_v1')")
         # Meal Manager 0.4.0 adds a single-plate-per-day schedule. The older
         # meal_plans table is retained so historical 0.3.0 data is not lost.
@@ -904,7 +941,15 @@ def init_db():
         c.execute('UPDATE bills SET show_in_finance=1 WHERE show_in_finance IS NULL')
         _migrate_legacy_bill_series(c)
         c.execute('CREATE INDEX IF NOT EXISTS idx_bills_series_status_date ON bills(series_id,status,due_date,id)')
+        energy_columns = {r['name'] for r in c.execute('PRAGMA table_info(ha_energy_samples)').fetchall()}
+        for column in ('pv_valid', 'load_valid', 'grid_valid', 'pv_sensor_id', 'load_sensor_id', 'grid_sensor_id'):
+            if column not in energy_columns:
+                c.execute(f'ALTER TABLE ha_energy_samples ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0')
         routine_columns = {r['name'] for r in c.execute('PRAGMA table_info(routines)').fetchall()}
+        if 'nfc_tag_id' not in routine_columns:
+            c.execute("ALTER TABLE routines ADD COLUMN nfc_tag_id TEXT NOT NULL DEFAULT ''")
+            routine_columns.add('nfc_tag_id')
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_routines_nfc_tag_id ON routines(nfc_tag_id) WHERE nfc_tag_id IS NOT NULL AND TRIM(nfc_tag_id)!=''")
         if 'routine_time' not in routine_columns:
             c.execute("ALTER TABLE routines ADD COLUMN routine_time TEXT DEFAULT '10:00'")
         if 'routine_late_time' not in routine_columns:
@@ -1048,13 +1093,103 @@ TABLES = {
  'treadmill': ('treadmill', ['date','duration_min','distance_km','speed_kmh','incline','calories_kcal','notes']),
  'bills': ('bills', ['name','amount_mad','due_date','recurrence','reminder_days','status','paid_at','notes','show_in_finance']),
  'documents': ('documents', ['name','expiry_date','reminder_days','reference','notes']),
- 'routines': ('routines', ['name','interval_days','last_done','next_due','category','notes','routine_time','routine_late_time','routine_rollover_after_late','keep_schedule_on_late','ha_action_type','ha_entity_id','ha_action_timing','routine_group','ha_notification_message','ha_notify_telegram']),
+ 'routines': ('routines', ['name','interval_days','last_done','next_due','category','notes','routine_time','routine_late_time','routine_rollover_after_late','keep_schedule_on_late','ha_action_type','ha_entity_id','ha_action_timing','routine_group','ha_notification_message','ha_notify_telegram','nfc_tag_id']),
  'recipes': ('recipes', ['name','calories_kcal','ingredients_json','eating_interval_days','batch_plates','meal_source','plates_ready','excluded_weekdays_json','remind_when_empty']),
  'meal_cook_reminders': ('meal_cook_reminders', ['recipe_id','due_date','status']),
  'meal_plans': ('meal_plans', ['plan_date','meal_type','recipe_id','servings','notes']),
  'daily_meals': ('daily_meals', ['plan_date','recipe_id','batch_id','status','notified_date','confirmed_at']),
  'shopping_items': ('shopping_items', ['name','checked','source']),
+ 'ingredients': ('meal_ingredients', ['name','photo_data','calories_kcal','calories_basis','quantity_left','quantity_unit','notes']),
 }
+
+INGREDIENT_UNITS = {'g', 'kg', 'ml', 'l', 'pcs'}
+INGREDIENT_CALORIE_BASES = {'100g', '100ml', 'item'}
+INGREDIENT_PHOTO_MAX_BYTES = 800 * 1024
+
+
+def _normalize_ingredient_photo(value: Any) -> str:
+    raw = str(value or '').strip()
+    if not raw:
+        return ''
+    match = re.fullmatch(r'data:image/(jpeg|png|webp);base64,([A-Za-z0-9+/=\r\n]+)', raw)
+    if not match:
+        raise HTTPException(400, 'Ingredient photos must be JPG, PNG or WebP images.')
+    mime, encoded = match.groups()
+    try:
+        content = base64.b64decode(re.sub(r'\s+', '', encoded), validate=True)
+    except Exception:
+        raise HTTPException(400, 'The selected ingredient photo is invalid.')
+    if not content or len(content) > INGREDIENT_PHOTO_MAX_BYTES:
+        raise HTTPException(400, 'Ingredient photos must be smaller than 800 KB after compression.')
+    signatures = {
+        'jpeg': content.startswith(b'\xff\xd8\xff'),
+        'png': content.startswith(b'\x89PNG\r\n\x1a\n'),
+        'webp': len(content) >= 12 and content[:4] == b'RIFF' and content[8:12] == b'WEBP',
+    }
+    if not signatures.get(mime, False):
+        raise HTTPException(400, 'The photo contents do not match the image format.')
+    return f'data:image/{mime};base64,{base64.b64encode(content).decode("ascii")}'
+
+
+def _normalize_ingredient_payload(data: dict[str, Any], *, existing: dict[str, Any] | None = None) -> dict[str, Any]:
+    merged = dict(existing or {})
+    merged.update(data or {})
+    name = str(merged.get('name') or '').strip()
+    if not name:
+        raise HTTPException(400, 'Ingredient name is required.')
+    if len(name) > 100:
+        raise HTTPException(400, 'Ingredient names must be 100 characters or fewer.')
+    unit = str(merged.get('quantity_unit') or 'g').strip().lower()
+    if unit not in INGREDIENT_UNITS:
+        raise HTTPException(400, 'Choose g, kg, ml, l or pcs for the quantity unit.')
+    default_basis = 'item' if unit == 'pcs' else '100ml' if unit in ('ml', 'l') else '100g'
+    basis = str(merged.get('calories_basis') or default_basis).strip().lower()
+    if basis not in INGREDIENT_CALORIE_BASES:
+        raise HTTPException(400, 'Choose calories per 100 g, per 100 ml or per item.')
+    try:
+        quantity = float(merged.get('quantity_left', 0) or 0)
+        if not math.isfinite(quantity) or quantity < 0 or quantity > 1_000_000_000:
+            raise ValueError()
+    except (TypeError, ValueError, OverflowError):
+        raise HTTPException(400, 'Quantity left must be a finite, non-negative number.')
+    raw_kcal = merged.get('calories_kcal')
+    if raw_kcal in ('', None):
+        kcal = None
+    else:
+        try:
+            kcal = float(raw_kcal)
+            if not math.isfinite(kcal) or not 0 <= kcal <= 10000:
+                raise ValueError()
+        except (TypeError, ValueError, OverflowError):
+            raise HTTPException(400, 'Calories must be between 0 and 10,000 kcal.')
+    photo = _normalize_ingredient_photo(merged.get('photo_data', ''))
+    notes = str(merged.get('notes') or '').strip()[:500]
+    return {
+        'name': name,
+        'photo_data': photo,
+        'calories_kcal': kcal,
+        'calories_basis': basis,
+        'quantity_left': round(quantity, 3),
+        'quantity_unit': unit,
+        'notes': notes,
+    }
+
+
+def _ingredient_remaining_kcal(ingredient: dict[str, Any]) -> float | None:
+    kcal = ingredient.get('calories_kcal')
+    if kcal is None:
+        return None
+    quantity = float(ingredient.get('quantity_left') or 0)
+    unit = str(ingredient.get('quantity_unit') or 'g')
+    basis = str(ingredient.get('calories_basis') or '100g')
+    if basis == 'item':
+        return round(quantity * float(kcal), 1) if unit == 'pcs' else None
+    if basis == '100ml':
+        return round(quantity * (10 if unit == 'l' else 1) / 100 * float(kcal), 1) if unit in ('ml', 'l') else None
+    if basis == '100g':
+        return round(quantity * (1000 if unit == 'kg' else 1) / 100 * float(kcal), 1) if unit in ('g', 'kg') else None
+    return None
+
 
 async def _supervise_background_service(name: str, worker, *, retry_delay: float = 10.0) -> None:
     """Keep long-running app workers alive and report failures before retrying."""
@@ -1103,6 +1238,8 @@ async def lifespan(app):
         asyncio.create_task(_supervise_background_service('routine-ha-actions', routine_ha_action_loop), name='routine-ha-actions'),
         asyncio.create_task(_supervise_background_service('finance-recurring', finance_recurring_loop), name='finance-recurring'),
         asyncio.create_task(_supervise_background_service('automatic-backups', _automatic_backup_loop), name='automatic-backups'),
+        asyncio.create_task(_supervise_background_service('energy-sampler', _energy_sampler_loop), name='energy-sampler'),
+        asyncio.create_task(_supervise_background_service('home-assistant-nfc', home_assistant_tag_listener_loop), name='home-assistant-nfc'),
     ]
     if TOKEN and ALLOWED_CHAT:
         background.extend([
@@ -1412,6 +1549,11 @@ def list_meal_schedule_skips(start_date: str | None = None, end_date: str | None
 TELEGRAM_PREFERENCE_DEFAULTS = {
     'morning_report_enabled': '0',
     'morning_report_time': '07:30',
+    'evening_recap_enabled': '0',
+    'evening_recap_time': '21:00',
+    'weekly_productivity_enabled': '0',
+    'weekly_productivity_weekday': '6',
+    'weekly_productivity_time': '19:00',
     'playful_messages_enabled': '0',
     'playful_frequency': 'few',
     'mikasa_learning_enabled': '1',
@@ -1440,6 +1582,11 @@ def get_telegram_preferences() -> dict[str, Any]:
     return {
         'morning_report_enabled': values['morning_report_enabled'] == '1',
         'morning_report_time': values['morning_report_time'],
+        'evening_recap_enabled': values['evening_recap_enabled'] == '1',
+        'evening_recap_time': values['evening_recap_time'],
+        'weekly_productivity_enabled': values['weekly_productivity_enabled'] == '1',
+        'weekly_productivity_weekday_index': int(values['weekly_productivity_weekday']) if str(values['weekly_productivity_weekday']).isdigit() and 0 <= int(values['weekly_productivity_weekday']) <= 6 else 6,
+        'weekly_productivity_time': values['weekly_productivity_time'],
         'playful_messages_enabled': values['playful_messages_enabled'] == '1',
         'playful_frequency': values['playful_frequency'],
         'mikasa_learning_enabled': values['mikasa_learning_enabled'] == '1',
@@ -1462,6 +1609,8 @@ def save_telegram_settings(payload: Payload):
     updates: dict[str, str] = {}
     for field, key in (
         ('morning_report_enabled', 'morning_report_enabled'),
+        ('evening_recap_enabled', 'evening_recap_enabled'),
+        ('weekly_productivity_enabled', 'weekly_productivity_enabled'),
         ('playful_messages_enabled', 'playful_messages_enabled'),
         ('mikasa_learning_enabled', 'mikasa_learning_enabled'),
         ('mikasa_photo_rotation_enabled', 'mikasa_photo_rotation_enabled'),
@@ -1479,6 +1628,34 @@ def save_telegram_settings(payload: Payload):
         except ValueError:
             raise HTTPException(400, 'Choose a valid morning report time in 24-hour HH:MM format.')
         updates['morning_report_time'] = value
+    for field, key, label, default in (
+        ('evening_recap_time', 'evening_recap_time', 'Evening recap time', '21:00'),
+        ('weekly_productivity_time', 'weekly_productivity_time', 'Weekly productivity review time', '19:00'),
+    ):
+        if field in data:
+            value = str(data[field] or default).strip()
+            try:
+                parsed = datetime.strptime(value, '%H:%M')
+                if parsed.strftime('%H:%M') != value:
+                    raise ValueError()
+            except ValueError:
+                raise HTTPException(400, f'{label} must use 24-hour HH:MM format.')
+            updates[key] = value
+    if 'weekly_productivity_weekday' in data or 'weekly_productivity_weekday_index' in data:
+        raw = data.get('weekly_productivity_weekday_index', data.get('weekly_productivity_weekday'))
+        if isinstance(raw, str) and raw.strip().casefold() in {name.casefold() for name in WEEKDAY_NAMES}:
+            weekday_index = next(i for i, name in enumerate(WEEKDAY_NAMES) if name.casefold() == raw.strip().casefold())
+        else:
+            try:
+                text_value = str(raw).strip()
+                if not text_value or not text_value.lstrip('+-').isdigit():
+                    raise ValueError()
+                weekday_index = int(text_value)
+            except (TypeError, ValueError, OverflowError):
+                raise HTTPException(400, 'Choose a valid productivity review weekday.')
+        if not 0 <= weekday_index <= 6:
+            raise HTTPException(400, 'Productivity review weekday must be Monday (0) through Sunday (6).')
+        updates['weekly_productivity_weekday'] = str(weekday_index)
     if 'playful_frequency' in data:
         value = str(data['playful_frequency'] or '').strip().lower()
         if value not in ('few', 'daily'):
@@ -3095,7 +3272,7 @@ def _mikasa_build_analysis_report(days: int = 7) -> dict[str, Any]:
         weight_rows = c.execute('SELECT date,kg FROM weights WHERE date BETWEEN ? AND ? ORDER BY date,id', (start,end)).fetchall()
         previous_weight = c.execute('SELECT date,kg FROM weights WHERE date<? ORDER BY date DESC,id DESC LIMIT 1', (start,)).fetchone()
         tasks = c.execute("SELECT COUNT(*) AS completed FROM tasks WHERE lower(status)='done' AND substr(COALESCE(completed_at,''),1,10) BETWEEN ? AND ?", (start,end)).fetchone()
-        routines = c.execute('SELECT COUNT(*) AS completed FROM routine_logs WHERE substr(completed_at,1,10) BETWEEN ? AND ?', (start,end)).fetchone()
+        routines = c.execute("SELECT COUNT(*) AS completed FROM routine_logs WHERE substr(completed_at,1,10) BETWEEN ? AND ? AND COALESCE(source,'manual') NOT IN ('weight','treadmill')", (start,end)).fetchone()
         overdue_tasks = c.execute("SELECT COUNT(*) AS n FROM tasks WHERE lower(status)!='done' AND due_date IS NOT NULL AND due_date<?", (today.isoformat(),)).fetchone()
         open_tasks = c.execute("SELECT COUNT(*) AS n FROM tasks WHERE lower(status)!='done'").fetchone()
         open_bills = c.execute("SELECT COUNT(*) AS n,COALESCE(SUM(amount_mad),0) AS total FROM bills WHERE status!='paid' AND due_date<=?", (today.isoformat(),)).fetchone()
@@ -3212,11 +3389,20 @@ def list_resource(resource: str, limit: int = Query(250, ge=1, le=10000)):
         return result
     if resource == 'shopping_items':
         return rows('SELECT id,name,checked,source FROM shopping_items ORDER BY checked, name COLLATE NOCASE, id DESC LIMIT ?', (limit,))
+    if resource == 'ingredients':
+        result = rows('SELECT id,name,photo_data,calories_kcal,calories_basis,quantity_left,quantity_unit,notes,created_at,updated_at FROM meal_ingredients ORDER BY name COLLATE NOCASE,id LIMIT ?', (limit,))
+        for ingredient in result:
+            ingredient['remaining_kcal'] = _ingredient_remaining_kcal(ingredient)
+        return result
     if resource == 'routines':
-        return rows('''SELECT * FROM routines
+        result = rows('''SELECT * FROM routines
                        ORDER BY CASE WHEN next_due<=? THEN 0 ELSE 1 END,
                                 next_due,COALESCE(routine_time,'23:59'),id DESC LIMIT ?''',
                     (date.today().isoformat(), limit))
+        for routine in result:
+            scan = one("SELECT scanned_at FROM ha_tag_scans WHERE tag_id=? AND result IN ('completed','already_completed') ORDER BY id DESC LIMIT 1", (routine.get('nfc_tag_id') or '',)) if routine.get('nfc_tag_id') else None
+            routine['nfc_last_scanned_at'] = scan['scanned_at'] if scan else None
+        return result
     return rows(f'SELECT * FROM {table} ORDER BY id DESC LIMIT ?', (limit,))
 
 MEAL_TYPES = ('breakfast', 'lunch', 'dinner', 'snack')
@@ -3490,8 +3676,16 @@ def _ensure_cook_reminder(c: sqlite3.Connection, recipe_id: int, due_date: date)
         return
     opted_in = bool(int(recipe['remind_when_empty'] or 0)) and recipe['meal_source'] == 'home'
     stock_empty = int(recipe['plates_ready'] or 0) <= 0
-    if not opted_in or not stock_empty:
-        c.execute("UPDATE meal_cook_reminders SET status='cancelled' WHERE recipe_id=? AND status='open'", (recipe_id,))
+    if not opted_in:
+        c.execute("UPDATE meal_cook_reminders SET status='cancelled' WHERE recipe_id=? AND status IN ('open','snoozed')", (recipe_id,))
+        return
+    if not stock_empty:
+        c.execute("UPDATE meal_cook_reminders SET status='done' WHERE recipe_id=? AND status IN ('open','snoozed')", (recipe_id,))
+        return
+    # A snooze is a latch for the current empty-stock cycle. Do not recreate an
+    # open reminder until stock becomes positive (which closes the snoozed row).
+    snoozed = c.execute("SELECT 1 FROM meal_cook_reminders WHERE recipe_id=? AND status='snoozed' LIMIT 1", (recipe_id,)).fetchone()
+    if snoozed:
         return
     c.execute("""INSERT INTO meal_cook_reminders(recipe_id,due_date,status) VALUES(?,?,'open')
                  ON CONFLICT(recipe_id,due_date) DO UPDATE SET status='open'
@@ -3612,7 +3806,7 @@ def _sync_home_stock(c: sqlite3.Connection, recipe_id: int, plates_ready: int) -
         plates_ready = 0
     c.execute('UPDATE recipes SET plates_ready=? WHERE id=?', (plates_ready, recipe_id))
     if recipe['meal_source'] == 'outside':
-        c.execute("UPDATE meal_cook_reminders SET status='done' WHERE recipe_id=? AND status='open'", (recipe_id,))
+        c.execute("UPDATE meal_cook_reminders SET status='done' WHERE recipe_id=? AND status IN ('open','snoozed')", (recipe_id,))
         return
     # A stock reduction cannot leave more promised plates than are physically ready.
     pending = c.execute("SELECT id FROM daily_meals WHERE recipe_id=? AND status='pending' ORDER BY plan_date DESC,id DESC", (recipe_id,)).fetchall()
@@ -3623,7 +3817,7 @@ def _sync_home_stock(c: sqlite3.Connection, recipe_id: int, plates_ready: int) -
     if removed_any:
         _recalculate_recipe_due(c, recipe_id)
     if plates_ready > 0:
-        c.execute("UPDATE meal_cook_reminders SET status='done' WHERE recipe_id=? AND status='open'", (recipe_id,))
+        c.execute("UPDATE meal_cook_reminders SET status='done' WHERE recipe_id=? AND status IN ('open','snoozed')", (recipe_id,))
         _recalculate_recipe_due(c, recipe_id)
     else:
         _ensure_cook_reminder(c, recipe_id, date.today() + timedelta(days=1))
@@ -3919,7 +4113,7 @@ def _confirm_daily_meal(meal_id: int, eaten: bool) -> dict:
                     if remaining == 0 and pending_left == 0:
                         _ensure_cook_reminder(c, recipe_id, date.today() + timedelta(days=1))
                     elif remaining > 0:
-                        c.execute("UPDATE meal_cook_reminders SET status='done' WHERE recipe_id=? AND status='open'", (recipe_id,))
+                        c.execute("UPDATE meal_cook_reminders SET status='done' WHERE recipe_id=? AND status IN ('open','snoozed')", (recipe_id,))
             else:
                 old_day = date.fromisoformat(meal['plan_date'])
                 destination = max(old_day + timedelta(days=1), date.today() + timedelta(days=1))
@@ -3961,7 +4155,7 @@ def _undo_daily_meal_confirmation(meal_id: int) -> dict:
                      WHERE id=? AND status='eaten'""", (meal_id,))
         if meal['meal_source'] == 'home':
             c.execute('UPDATE recipes SET plates_ready=MIN(1000,COALESCE(plates_ready,0)+1) WHERE id=?', (recipe_id,))
-            c.execute("UPDATE meal_cook_reminders SET status='done' WHERE recipe_id=? AND status='open'", (recipe_id,))
+            c.execute("UPDATE meal_cook_reminders SET status='done' WHERE recipe_id=? AND status IN ('open','snoozed')", (recipe_id,))
         _recalculate_recipe_due(c, recipe_id)
         updated = c.execute('SELECT * FROM daily_meals WHERE id=?', (meal_id,)).fetchone()
         return {**dict(updated), 'undone': True}
@@ -4450,6 +4644,11 @@ def create_resource(resource: str, payload: Payload):
     if resource not in TABLES: raise HTTPException(404,'Unknown resource')
     table, allowed=TABLES[resource]
     data={k:v for k,v in payload.data.items() if k in allowed}
+    if resource == 'ingredients':
+        data = _normalize_ingredient_payload(data)
+        duplicate = one('SELECT id FROM meal_ingredients WHERE lower(name)=lower(?) LIMIT 1', (data['name'],))
+        if duplicate:
+            raise HTTPException(409, 'This ingredient is already in your inventory. Edit the existing item instead.')
     if resource == 'tasks':
         data.setdefault('priority','normal')
         data.setdefault('status','open')
@@ -4504,6 +4703,10 @@ def create_resource(resource: str, payload: Payload):
         data['expiry_date'] = validate_date_field(data.get('expiry_date'), 'Document expiry date')
         if not data.get('expiry_date'): raise HTTPException(400, 'Document expiry date is required.')
     if resource == 'routines':
+        data.setdefault('nfc_tag_id', '')
+        data['nfc_tag_id'] = _normalize_nfc_tag_id(data.get('nfc_tag_id'))
+        if data['nfc_tag_id'] and one('SELECT id FROM routines WHERE nfc_tag_id=? LIMIT 1', (data['nfc_tag_id'],)):
+            raise HTTPException(409, 'This Home Assistant NFC tag is already linked to another routine.')
         data.setdefault('routine_time', '10:00')
         data.setdefault('routine_late_time', None)
         data.setdefault('ha_action_type', 'none')
@@ -4736,10 +4939,42 @@ def create_resource(resource: str, payload: Payload):
         result['ingredients'] = _recipe_ingredient_names(one('SELECT ingredients_json FROM recipes WHERE id=?',(new_id,))['ingredients_json'])
     return result
 
+@app.post('/api/ingredients/{item_id}/use')
+def use_meal_ingredient(item_id: int, payload: Payload):
+    raw = payload.data.get('amount')
+    try:
+        amount = float(raw)
+        if not math.isfinite(amount) or amount <= 0 or amount > 1_000_000_000:
+            raise ValueError()
+    except (TypeError, ValueError, OverflowError):
+        raise HTTPException(400, 'Enter a positive amount to use.')
+    with connect() as c:
+        c.execute('BEGIN IMMEDIATE')
+        ingredient = c.execute('SELECT id,name,quantity_left,quantity_unit FROM meal_ingredients WHERE id=?', (item_id,)).fetchone()
+        if not ingredient:
+            raise HTTPException(404, 'Ingredient not found.')
+        current = float(ingredient['quantity_left'] or 0)
+        if amount - current > 0.0005:
+            raise HTTPException(400, f'Only {current:g} {ingredient["quantity_unit"]} of {ingredient["name"]} left.')
+        remaining = max(0.0, round(current - amount, 3))
+        c.execute('UPDATE meal_ingredients SET quantity_left=?,updated_at=CURRENT_TIMESTAMP WHERE id=?', (remaining, item_id))
+    updated = one('SELECT id,name,photo_data,calories_kcal,calories_basis,quantity_left,quantity_unit,notes,created_at,updated_at FROM meal_ingredients WHERE id=?', (item_id,))
+    updated['remaining_kcal'] = _ingredient_remaining_kcal(updated)
+    return updated
+
+
 @app.patch('/api/{resource}/{item_id}')
 def update_resource(resource: str, item_id: int, payload: Payload):
     if resource not in TABLES: raise HTTPException(404,'Unknown resource')
     table,allowed=TABLES[resource]; data={k:v for k,v in payload.data.items() if k in allowed}
+    if resource == 'ingredients':
+        existing_ingredient = one('SELECT * FROM meal_ingredients WHERE id=?', (item_id,))
+        if not existing_ingredient:
+            raise HTTPException(404, 'Ingredient not found.')
+        data = _normalize_ingredient_payload(data, existing=existing_ingredient)
+        duplicate = one('SELECT id FROM meal_ingredients WHERE lower(name)=lower(?) AND id!=? LIMIT 1', (data['name'], item_id))
+        if duplicate:
+            raise HTTPException(409, 'Another ingredient already has this name.')
     rebuild_recipe_future = False
     if resource in ('weights','workouts','treadmill') and 'date' in data:
         data['date'] = validate_date_field(data.get('date'), 'Record date')
@@ -4839,6 +5074,10 @@ def update_resource(resource: str, item_id: int, payload: Payload):
         existing_routine = one('SELECT * FROM routines WHERE id=?',(item_id,))
         if not existing_routine:
             raise HTTPException(404, 'Routine not found')
+        if 'nfc_tag_id' in data:
+            data['nfc_tag_id'] = _normalize_nfc_tag_id(data.get('nfc_tag_id'))
+            if data['nfc_tag_id'] and one('SELECT id FROM routines WHERE nfc_tag_id=? AND id!=? LIMIT 1', (data['nfc_tag_id'], item_id)):
+                raise HTTPException(409, 'This Home Assistant NFC tag is already linked to another routine.')
         if 'routine_group' in data and data['routine_group'] not in ('mikasa','personal'):
             raise HTTPException(400, 'Routine group must be Mikasa routines or My routines.')
         if 'ha_notification_message' in data:
@@ -5040,6 +5279,8 @@ def update_resource(resource: str, item_id: int, payload: Payload):
     with connect() as c:
         cur=c.execute(f"UPDATE {table} SET {','.join(k+'=?' for k in data)} WHERE id=?", [*data.values(),item_id])
         if cur.rowcount == 0: raise HTTPException(404,'Record not found')
+        if resource == 'ingredients':
+            c.execute('UPDATE meal_ingredients SET updated_at=CURRENT_TIMESTAMP WHERE id=?', (item_id,))
         if resource == 'bills' and existing_bill:
             due_date_changed = data.get('due_date', existing_bill['due_date']) != existing_bill['due_date']
             effective_status = data.get('status', existing_bill['status'])
@@ -5117,7 +5358,7 @@ def update_resource(resource: str, item_id: int, payload: Payload):
                     if int(current['remind_when_empty'] or 0) and int(current['plates_ready'] or 0) == 0:
                         _ensure_cook_reminder(c, item_id, date.today() + timedelta(days=1))
                 elif current:
-                    c.execute("UPDATE meal_cook_reminders SET status='cancelled' WHERE recipe_id=? AND status='open'", (item_id,))
+                    c.execute("UPDATE meal_cook_reminders SET status='cancelled' WHERE recipe_id=? AND status IN ('open','snoozed')", (item_id,))
         if rebuild_recipe_future:
             _rebuild_automatic_meal_schedule(date.today() + timedelta(days=1))
         else:
@@ -5136,7 +5377,7 @@ def _remove_recipe_option(item_id: int) -> dict:
         if not recipe or not int(recipe['is_active'] or 0):
             raise ValueError('Meal option not found.')
         c.execute("DELETE FROM daily_meals WHERE recipe_id=? AND status='pending'", (item_id,))
-        c.execute("UPDATE meal_cook_reminders SET status='cancelled' WHERE recipe_id=? AND status='open'", (item_id,))
+        c.execute("UPDATE meal_cook_reminders SET status='cancelled' WHERE recipe_id=? AND status IN ('open','snoozed')", (item_id,))
         has_history = c.execute("SELECT 1 FROM daily_meals WHERE recipe_id=? AND status='eaten' LIMIT 1", (item_id,)).fetchone()
         has_legacy_plan = c.execute('SELECT 1 FROM meal_plans WHERE recipe_id=? LIMIT 1', (item_id,)).fetchone()
         history_preserved = bool(has_history or has_legacy_plan)
@@ -5230,37 +5471,59 @@ def delete_resource(resource: str, item_id: int, delete_series: bool = Query(Fal
 
 # Legacy exercises table is retained to protect existing records; no UI currently uses it.
 
-@app.post('/api/routines/{routine_id}/complete')
-async def complete_routine(routine_id:int):
-    r=one('SELECT * FROM routines WHERE id=?',(routine_id,))
-    if not r: raise HTTPException(404,'Routine not found')
-    today=date.today(); nxt=(today+timedelta(days=max(1,int(r['interval_days'])))).isoformat()
+async def _complete_routine_record(routine_id: int, source: str = 'manual') -> dict[str, Any]:
+    # Complete a routine from a manual tap or a Home Assistant NFC scan.
+    if source not in ('manual', 'nfc'):
+        source = 'manual'
+    routine = one('SELECT * FROM routines WHERE id=?', (routine_id,))
+    if not routine:
+        raise HTTPException(404, 'Routine not found')
+    today = date.today()
+    day_key = today.isoformat()
+    existing_log = one('SELECT id,source FROM routine_logs WHERE routine_id=? AND completed_at=?',
+                       (routine_id, day_key))
+    if existing_log:
+        updated = one('SELECT * FROM routines WHERE id=?', (routine_id,)) or dict(routine)
+        updated['already_completed_today'] = True
+        return updated
     with connect() as c:
         c.execute('BEGIN IMMEDIATE')
-        c.execute('''INSERT INTO routine_logs(routine_id,completed_at,source) VALUES(?,?, 'manual')
-                     ON CONFLICT(routine_id,completed_at) DO UPDATE SET source='manual' ''',
-                  (routine_id,today.isoformat()))
-        latest = c.execute('SELECT MAX(completed_at) FROM routine_logs WHERE routine_id=?',(routine_id,)).fetchone()[0] or today.isoformat()
+        # A same-day completion from another client must not be overwritten.
+        c.execute('''INSERT OR IGNORE INTO routine_logs(routine_id,completed_at,source)
+                     VALUES(?,?,?)''', (routine_id, day_key, source))
+        inserted = c.execute('SELECT changes()').fetchone()[0] > 0
+        if not inserted:
+            updated = dict(c.execute('SELECT * FROM routines WHERE id=?', (routine_id,)).fetchone())
+            updated['already_completed_today'] = True
+            return updated
+        latest = c.execute('SELECT MAX(completed_at) FROM routine_logs WHERE routine_id=?', (routine_id,)).fetchone()[0] or day_key
         latest_date = date.fromisoformat(latest)
-        next_due = routine_next_due_after_completion(dict(r), latest_date, r.get('next_due'))
-        c.execute('UPDATE routines SET last_done=?,next_due=? WHERE id=?',(latest,next_due,routine_id))
-    updated = one('SELECT * FROM routines WHERE id=?',(routine_id,))
+        next_due = routine_next_due_after_completion(dict(routine), latest_date, routine.get('next_due'))
+        c.execute('UPDATE routines SET last_done=?,next_due=? WHERE id=?', (latest, next_due, routine_id))
+    updated = one('SELECT * FROM routines WHERE id=?', (routine_id,))
     ha_result = None
-    if str(r.get('ha_action_timing') or 'due') in ('completed', 'both') and str(r.get('ha_action_type') or 'none') != 'none':
-        already_ran_due = str(r.get('ha_action_timing') or 'due') == 'both' and bool(one(
+    if str(routine.get('ha_action_timing') or 'due') in ('completed', 'both') and str(routine.get('ha_action_type') or 'none') != 'none':
+        already_ran_due = str(routine.get('ha_action_timing') or 'due') == 'both' and bool(one(
             "SELECT action_key FROM routine_ha_action_log WHERE routine_id=? AND timing='due' AND run_date=? AND status IN ('pending','success') LIMIT 1",
-            (routine_id, today.isoformat()),
+            (routine_id, day_key),
         ))
         if already_ran_due:
             ha_result = {'executed': False, 'skipped': True,
                          'reason': 'Home Assistant already ran for this scheduled occurrence.'}
         else:
-            ha_result = await _execute_routine_ha_action(routine_id, 'completed', today.isoformat())
-    _record_mikasa_progress_event('routine', f'routine:{routine_id}:{today.isoformat()}', str(r['name']),
-                                  {'date': today.isoformat(), 'home_assistant_action': ha_result}, today.isoformat())
+            ha_result = await _execute_routine_ha_action(routine_id, 'completed', day_key)
+    _record_mikasa_progress_event('routine', f'routine:{routine_id}:{day_key}', str(routine['name']),
+                                  {'date': day_key, 'source': source, 'home_assistant_action': ha_result}, day_key)
     if updated is not None and ha_result is not None:
         updated['home_assistant_action'] = ha_result
+    updated['completion_source'] = source
     return updated
+
+
+@app.post('/api/routines/{routine_id}/complete')
+async def complete_routine(routine_id: int):
+    return await _complete_routine_record(routine_id, 'manual')
+
 
 @app.post('/api/routines/{routine_id}/tomorrow')
 def move_routine_to_tomorrow(routine_id: int):
@@ -5466,8 +5729,15 @@ def build_today_agenda(day: date | None = None) -> dict[str, Any]:
 
     # Routines include any still-open due date, even when it predates today.
     for routine in rows('''SELECT id,name,next_due,routine_time,interval_days
-                           FROM routines WHERE next_due IS NOT NULL AND next_due<=?
-                           ORDER BY next_due,COALESCE(routine_time,'23:59'),name,id''', (day_key,)):
+                           FROM routines
+                           WHERE next_due IS NOT NULL AND next_due<=?
+                             AND NOT (lower(name) LIKE '%treadmill%' AND EXISTS (
+                                 SELECT 1 FROM treadmill t WHERE t.date=?
+                             ))
+                             AND NOT ((lower(name) LIKE '%weight%' OR lower(name) LIKE '%weigh%') AND EXISTS (
+                                 SELECT 1 FROM weights w WHERE w.date=?
+                             ))
+                           ORDER BY next_due,COALESCE(routine_time,'23:59'),name,id''', (day_key, day_key, day_key)):
         due = parse_agenda_date(routine.get('next_due'))
         if due is None:
             continue
@@ -5579,6 +5849,9 @@ def build_today_agenda(day: date | None = None) -> dict[str, Any]:
     # Completions and fitness entries are visible as done, not mixed with open actions.
     for log in rows('''SELECT rl.id,r.name,rl.source FROM routine_logs rl
                        JOIN routines r ON r.id=rl.routine_id WHERE rl.completed_at=?
+                         AND NOT (lower(r.name) LIKE '%treadmill%' AND EXISTS (SELECT 1 FROM treadmill t WHERE t.date=rl.completed_at))
+                         AND NOT ((lower(r.name) LIKE '%weight%' OR lower(r.name) LIKE '%weigh%')
+                                  AND EXISTS (SELECT 1 FROM weights w WHERE w.date=rl.completed_at))
                        ORDER BY r.name,rl.id''', (day_key,)):
         source = str(log.get('source') or 'manual').replace('_', ' ').title()
         add('routine-done', int(log['id']), log['name'], f'Routine completed · {source}', 'completed')
@@ -5716,7 +5989,7 @@ def summary():
 FINANCE_CATEGORIES = {
     'income': ['Salary', 'Business', 'Freelance', 'Gift', 'Refund', 'Interest', 'Other income'],
     # Concise user-facing expense categories. Historical labels remain readable.
-    'expense': ['Cafés / Restaurants', 'Clothes', 'Housing', 'Personal care',
+    'expense': ['Cafés / Restaurants', 'Groceries', 'Clothes', 'Housing', 'Personal care',
                 'Bills', 'Motorcycle and car', 'Shopping', 'Other'],
 }
 
@@ -6401,6 +6674,23 @@ def finance_weekly_overview(week_start: str | None = None):
             COALESCE(SUM(CASE WHEN transaction_type='income' THEN amount_mad ELSE 0 END),0) AS income,
             COALESCE(SUM(CASE WHEN transaction_type='expense' THEN amount_mad ELSE 0 END),0) AS expense,
             COUNT(*) AS count FROM finance_transactions WHERE transaction_date BETWEEN ? AND ?''', (start, end)).fetchone()
+        daily_rows = c.execute('''SELECT transaction_date,
+            COALESCE(SUM(CASE WHEN transaction_type='income' THEN amount_mad ELSE 0 END),0) AS income,
+            COALESCE(SUM(CASE WHEN transaction_type='expense' THEN amount_mad ELSE 0 END),0) AS expense,
+            COUNT(*) AS count
+            FROM finance_transactions WHERE transaction_date BETWEEN ? AND ?
+            GROUP BY transaction_date''', (start, end)).fetchall()
+        daily_by_date = {str(row['transaction_date']): row for row in daily_rows}
+        daily = []
+        for offset in range(7):
+            day = start_day + timedelta(days=offset)
+            row = daily_by_date.get(day.isoformat())
+            day_income = round(float(row['income'] or 0), 2) if row else 0.0
+            day_expense = round(float(row['expense'] or 0), 2) if row else 0.0
+            daily.append({'day': day.isoformat(), 'weekday': day.strftime('%A'),
+                          'short_label': day.strftime('%a'), 'income_mad': day_income,
+                          'expense_mad': day_expense, 'net_mad': round(day_income-day_expense, 2),
+                          'transaction_count': int(row['count'] or 0) if row else 0})
         previous = c.execute('''SELECT
             COALESCE(SUM(CASE WHEN transaction_type='income' THEN amount_mad ELSE 0 END),0) AS income,
             COALESCE(SUM(CASE WHEN transaction_type='expense' THEN amount_mad ELSE 0 END),0) AS expense,
@@ -6433,7 +6723,7 @@ def finance_weekly_overview(week_start: str | None = None):
         'net_mad': round(income - expense, 2), 'account_balance_mad': balance,
         'previous_week': {'income_mad': prev_income, 'expense_mad': prev_expense,
                           'net_mad': round(prev_income - prev_expense, 2), 'transaction_count': int(previous['count'] or 0)},
-        'trend': trend, 'bills_due': bills, 'bills_due_total_mad': round(sum(float(b['amount_mad'] or 0) for b in bills), 2),
+        'trend': trend, 'daily': daily, 'bills_due': bills, 'bills_due_total_mad': round(sum(float(b['amount_mad'] or 0) for b in bills), 2),
         'bills_due_count': len(bills), 'transaction_count': transactions_count,
         'active_recurring_count': int(scheduled['n'] or 0), 'category_options': FINANCE_CATEGORIES,
     }
@@ -6775,10 +7065,7 @@ def _routine_weekly_completion_summary(period_start: date, period_end: date) -> 
             scheduled += 1
             anchor += timedelta(days=interval)
 
-    completion_row = one('''SELECT COUNT(*) AS n FROM (
-        SELECT DISTINCT routine_id,completed_at FROM routine_logs
-        WHERE completed_at BETWEEN ? AND ?
-    )''', (period_start.isoformat(), period_end.isoformat()))
+    completion_row = one("SELECT COUNT(*) AS n FROM (SELECT DISTINCT routine_id,completed_at FROM routine_logs WHERE completed_at BETWEEN ? AND ? AND COALESCE(source,'manual') NOT IN ('weight','treadmill'))", (period_start.isoformat(), period_end.isoformat()))
     completed_raw = int(completion_row.get('n') or 0) if completion_row else 0
     # Legacy/manual check-ins may predate a recoverable schedule anchor. Preserve them
     # rather than displaying a completed count larger than the planned denominator.
@@ -6905,6 +7192,533 @@ async def _ha_core_request(method: str, path: str, json_body: dict | None = None
     finally:
         if own_client:
             await session.aclose()
+
+
+ENERGY_SENSOR_FIELDS = (
+    'pv_power', 'load_power', 'grid_power', 'battery_soc',
+    'battery_voltage', 'battery_current', 'pv_energy_today', 'load_energy_today',
+)
+ENERGY_SENSOR_LABELS = {
+    'pv_power': 'Solar / PV power',
+    'load_power': 'House / load power',
+    'grid_power': 'Grid power',
+    'battery_soc': 'Battery state of charge',
+    'battery_voltage': 'Battery voltage',
+    'battery_current': 'Battery current',
+    'pv_energy_today': 'Solar energy today',
+    'load_energy_today': 'Consumption today',
+}
+ENERGY_CONFIG_DEFAULTS = {key: '' for key in ENERGY_SENSOR_FIELDS}
+
+
+def _normalize_nfc_tag_id(value: Any) -> str:
+    tag_id = str(value or '').strip()
+    if not tag_id:
+        return ''
+    if len(tag_id) > 128 or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,127}', tag_id):
+        raise HTTPException(400, 'NFC tag ID may contain letters, numbers, dots, colons, underscores and hyphens (up to 128 characters).')
+    return tag_id
+
+
+def _energy_config() -> dict[str, Any]:
+    config = {key: _telegram_setting_get(f'energy_{key}_sensor', '') for key in ENERGY_SENSOR_FIELDS}
+    raw_capacity = _telegram_setting_get('energy_battery_usable_kwh', '3.0')
+    try:
+        capacity = float(raw_capacity)
+        if not math.isfinite(capacity) or not 0.1 <= capacity <= 100:
+            capacity = 3.0
+    except (TypeError, ValueError, OverflowError):
+        capacity = 3.0
+    config['battery_usable_kwh'] = capacity
+    raw_reserve = _telegram_setting_get('energy_battery_min_soc_pct', '50')
+    try:
+        reserve = float(raw_reserve)
+        if not math.isfinite(reserve) or not 0 <= reserve <= 95:
+            reserve = 50.0
+    except (TypeError, ValueError, OverflowError):
+        reserve = 50.0
+    config['battery_min_soc_pct'] = reserve
+    return config
+
+
+def _ha_numeric_state(item: dict[str, Any] | None) -> tuple[float | None, str, dict[str, Any]]:
+    if not isinstance(item, dict):
+        return None, '', {}
+    attributes = item.get('attributes') or {}
+    raw = str(item.get('state') or '').strip()
+    try:
+        value = float(raw)
+        if not math.isfinite(value):
+            raise ValueError()
+    except (TypeError, ValueError, OverflowError):
+        value = None
+    return value, str(attributes.get('unit_of_measurement') or '').strip(), attributes
+
+
+def _energy_sensor_candidates(states: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    candidates = []
+    for item in states if isinstance(states, list) else []:
+        entity_id = str(item.get('entity_id') or '')
+        if not entity_id.startswith('sensor.'):
+            continue
+        value, unit, attributes = _ha_numeric_state(item)
+        if value is None:
+            continue
+        candidates.append({
+            'entity_id': entity_id,
+            'name': str(attributes.get('friendly_name') or entity_id)[:120],
+            'unit': unit[:24],
+            'device_class': str(attributes.get('device_class') or '')[:40],
+            'state': value,
+        })
+    candidates.sort(key=lambda item: (item['name'].casefold(), item['entity_id']))
+    return candidates[:500]
+
+
+def _detect_energy_sensors(candidates: list[dict[str, Any]]) -> dict[str, str]:
+    '''Suggest sensible power/battery entities using names, units and device classes.'''
+    chosen: dict[str, str] = {}
+    used: set[str] = set()
+    for field in ENERGY_SENSOR_FIELDS:
+        scored: list[tuple[int, str]] = []
+        for item in candidates:
+            entity = str(item.get('entity_id') or '')
+            if entity in used:
+                continue
+            label = f"{entity} {item.get('name','')}".casefold().replace('_', ' ').replace('-', ' ')
+            unit = str(item.get('unit') or '').casefold().replace(' ', '')
+            dc = str(item.get('device_class') or '').casefold()
+            score = 0
+            if field in ('pv_power', 'load_power', 'grid_power'):
+                if unit not in ('w', 'kw', 'mw') and dc != 'power':
+                    continue
+                if field == 'pv_power' and any(token in label for token in ('solar', 'photovoltaic', ' pv ', 'pv ', ' pv')):
+                    score += 8
+                if field == 'load_power' and any(token in label for token in ('load', 'consumption', 'house power', 'home power', 'ac output', 'output power')):
+                    score += 8
+                if field == 'grid_power' and any(token in label for token in ('grid', 'mains', 'utility')):
+                    score += 8
+                if field == 'load_power' and 'power' in label: score += 1
+            elif field == 'battery_soc':
+                if unit not in ('%', 'percent') and dc != 'battery': continue
+                if 'battery' in label and any(token in label for token in ('soc', 'charge', 'level', 'capacity', 'percent')): score += 10
+                elif 'battery' in label: score += 4
+            elif field == 'battery_voltage':
+                if unit != 'v' and dc != 'voltage': continue
+                if 'battery' in label and 'voltage' in label: score += 10
+                elif 'battery' in label: score += 4
+            elif field == 'battery_current':
+                if unit not in ('a', 'ma') and dc != 'current': continue
+                if 'battery' in label and 'current' in label: score += 10
+                elif 'battery' in label: score += 4
+            elif field == 'pv_energy_today':
+                if unit not in ('kwh', 'wh', 'mwh'): continue
+                if any(token in label for token in ('solar', 'photovoltaic', ' pv ', 'pv ')): score += 7
+                if any(token in label for token in ('today', 'daily', 'day')): score += 5
+                if dc == 'energy': score += 1
+            elif field == 'load_energy_today':
+                if unit not in ('kwh', 'wh', 'mwh'): continue
+                if any(token in label for token in ('load', 'consumption', 'house', 'home energy')): score += 7
+                if any(token in label for token in ('today', 'daily', 'day')): score += 5
+                if dc == 'energy': score += 1
+            if score:
+                scored.append((score, entity))
+        if scored:
+            scored.sort(key=lambda entry: (-entry[0], entry[1]))
+            chosen[field] = scored[0][1]
+            used.add(chosen[field])
+    return chosen
+
+
+def _energy_read_value(states_by_id: dict[str, dict[str, Any]], entity_id: str, kind: str) -> float | None:
+    if not entity_id:
+        return None
+    value, unit, _attributes = _ha_numeric_state(states_by_id.get(entity_id))
+    if value is None:
+        return None
+    unit = unit.casefold().replace(' ', '')
+    if kind in ('pv_power', 'load_power', 'grid_power'):
+        if unit == 'w': return value
+        if unit == 'kw': return value * 1000
+        if unit == 'mw': return value * 1_000_000
+        return None
+    if kind == 'battery_soc':
+        if unit in ('%', 'percent'):
+            return max(0.0, min(100.0, value))
+        return None
+    if kind == 'battery_voltage':
+        if unit == 'v': return value
+        if unit == 'mv': return value / 1000
+        return None
+    if kind == 'battery_current':
+        if unit == 'a': return value
+        if unit == 'ma': return value / 1000
+        return None
+    if kind in ('pv_energy_today', 'load_energy_today'):
+        if unit == 'kwh': return max(0.0, value)
+        if unit == 'wh': return max(0.0, value / 1000)
+        if unit == 'mwh': return max(0.0, value * 1000)
+        return None
+    return None
+
+
+async def _ha_read_all_states() -> list[dict[str, Any]]:
+    value = await _ha_core_request('GET', 'states')
+    return value if isinstance(value, list) else []
+
+
+async def _capture_energy_sample(states: list[dict[str, Any]] | None = None, force: bool = False) -> dict[str, Any] | None:
+    if not _ha_api_ready():
+        return None
+    if states is None:
+        states = await _ha_read_all_states()
+    candidates = _energy_sensor_candidates(states)
+    saved = _energy_config()
+    detected = _detect_energy_sensors(candidates)
+    config = {field: saved.get(field) or detected.get(field, '') for field in ENERGY_SENSOR_FIELDS}
+    by_id = {str(item.get('entity_id')): item for item in states if item.get('entity_id')}
+    readings = {field: _energy_read_value(by_id, str(config.get(field) or ''), field) for field in ENERGY_SENSOR_FIELDS}
+    now = datetime.now().astimezone()
+    stamp = now.isoformat(timespec='seconds')
+    previous = one('SELECT * FROM ha_energy_samples ORDER BY sampled_at DESC,id DESC LIMIT 1')
+    if previous and not force:
+        try:
+            previous_time = datetime.fromisoformat(str(previous['sampled_at']))
+            if (now - previous_time).total_seconds() < 240:
+                return previous
+        except (TypeError, ValueError):
+            pass
+    pv_delta = load_delta = grid_delta = 0.0
+    if previous:
+        try:
+            previous_time = datetime.fromisoformat(str(previous['sampled_at']))
+            elapsed = (now - previous_time).total_seconds()
+            if 30 <= elapsed <= 900 and previous_time.date() == now.date():
+                hours_divisor = 3_600_000.0
+                for previous_key, current_value, source_key, config_key in (
+                    ('pv_power_w', readings.get('pv_power'), 'pv_sensor_id', 'pv_power'),
+                    ('load_power_w', readings.get('load_power'), 'load_sensor_id', 'load_power'),
+                    ('grid_power_w', readings.get('grid_power'), 'grid_sensor_id', 'grid_power'),
+                ):
+                    old_value = previous.get(previous_key)
+                    current_source = str(config.get(config_key) or '')
+                    previous_source = str(previous.get(source_key) or '')
+                    # Never integrate across a sensor remap; that would blend readings
+                    # from different devices into one misleading energy estimate.
+                    if not current_source or current_source != previous_source:
+                        continue
+                    if old_value is None or current_value is None:
+                        continue
+                    old_value = float(old_value)
+                    if previous_key == 'grid_power_w':
+                        old_value, current_value = max(0.0, old_value), max(0.0, current_value)
+                    else:
+                        old_value, current_value = max(0.0, old_value), max(0.0, current_value)
+                    increment = ((old_value + current_value) / 2.0) * elapsed / hours_divisor
+                    if previous_key == 'pv_power_w': pv_delta = increment
+                    elif previous_key == 'load_power_w': load_delta = increment
+                    else: grid_delta = increment
+        except (TypeError, ValueError, OverflowError):
+            pass
+    if not any(readings.get(key) is not None for key in ('pv_power', 'load_power', 'grid_power', 'battery_soc', 'battery_voltage', 'battery_current')):
+        return None
+    with connect() as c:
+        c.execute('''INSERT OR REPLACE INTO ha_energy_samples
+            (sampled_at,pv_power_w,load_power_w,grid_power_w,battery_soc_pct,battery_voltage_v,battery_current_a,
+             pv_delta_kwh,load_delta_kwh,grid_import_delta_kwh,pv_valid,load_valid,grid_valid,
+             pv_sensor_id,load_sensor_id,grid_sensor_id)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', (
+                stamp, readings.get('pv_power'), readings.get('load_power'), readings.get('grid_power'),
+                readings.get('battery_soc'), readings.get('battery_voltage'), readings.get('battery_current'),
+                round(pv_delta, 6), round(load_delta, 6), round(grid_delta, 6),
+                int(readings.get('pv_power') is not None), int(readings.get('load_power') is not None),
+                int(readings.get('grid_power') is not None),
+                str(config.get('pv_power') or ''), str(config.get('load_power') or ''), str(config.get('grid_power') or ''),
+            ))
+        c.execute('DELETE FROM ha_energy_samples WHERE sampled_at < ?', ((now.date() - timedelta(days=60)).isoformat(),))
+    return one('SELECT * FROM ha_energy_samples WHERE sampled_at=?', (stamp,))
+
+
+async def _energy_sampler_loop() -> None:
+    while True:
+        try:
+            if _ha_api_ready():
+                await _capture_energy_sample(force=True)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            _record_system_event('warning', 'energy-monitor', 'Home Assistant energy sample failed.', f'{type(exc).__name__}: {str(exc)[:300]}')
+            _LOGGER.warning('Home Assistant energy sample failed: %s', exc)
+        await asyncio.sleep(300)
+
+
+def _energy_daily_history(days: int = 14) -> list[dict[str, Any]]:
+    today = datetime.now().astimezone().date()
+    start = today - timedelta(days=max(1, days - 1))
+    values = rows('''SELECT substr(sampled_at,1,10) AS day,
+                            ROUND(SUM(pv_delta_kwh),4) AS pv_kwh,
+                            ROUND(SUM(load_delta_kwh),4) AS load_kwh,
+                            ROUND(SUM(grid_import_delta_kwh),4) AS grid_import_kwh,
+                            COUNT(*) AS samples,
+                            SUM(pv_valid) AS pv_samples,
+                            SUM(load_valid) AS load_samples,
+                            SUM(grid_valid) AS grid_samples
+                     FROM ha_energy_samples WHERE sampled_at>=? GROUP BY substr(sampled_at,1,10) ORDER BY day''',
+                  (start.isoformat(),))
+    by_day = {item['day']: item for item in values}
+    result = []
+    for offset in range(days - 1, -1, -1):
+        day = (today - timedelta(days=offset)).isoformat()
+        item = by_day.get(day) or {'day': day, 'pv_kwh': 0.0, 'load_kwh': 0.0, 'grid_import_kwh': 0.0, 'samples': 0, 'pv_samples': 0, 'load_samples': 0, 'grid_samples': 0}
+        result.append({key: item.get(key) for key in ('day','pv_kwh','load_kwh','grid_import_kwh','samples','pv_samples','load_samples','grid_samples')})
+    return result
+
+
+@app.get('/api/energy/sensors')
+async def home_assistant_energy_sensors():
+    if not _ha_api_ready():
+        return {'connected': False, 'sensors': [], 'config': _energy_config(), 'suggested_config': {},
+                'message': 'Enable Home Assistant API access in the XROB add-on configuration.'}
+    try:
+        states = await _ha_read_all_states()
+        candidates = _energy_sensor_candidates(states)
+        return {'connected': True, 'sensors': candidates, 'config': _energy_config(),
+                'suggested_config': _detect_energy_sensors(candidates), 'message': 'Home Assistant sensors loaded.'}
+    except Exception as exc:
+        return {'connected': False, 'sensors': [], 'config': _energy_config(), 'suggested_config': {},
+                'message': f'{type(exc).__name__}: {str(exc)[:220]}'}
+
+
+@app.post('/api/energy/config')
+async def save_energy_config(payload: Payload):
+    if not _ha_api_ready():
+        raise HTTPException(503, 'Home Assistant API access is not enabled.')
+    data = payload.data or {}
+    unknown = set(data) - set(ENERGY_SENSOR_FIELDS) - {'battery_usable_kwh', 'battery_min_soc_pct'}
+    if unknown:
+        raise HTTPException(400, 'Unknown energy sensor setting.')
+    states = await _ha_read_all_states()
+    available = {str(item.get('entity_id')): item for item in states if item.get('entity_id')}
+    updates = {}
+    for field in ENERGY_SENSOR_FIELDS:
+        if field not in data:
+            continue
+        entity_id = str(data.get(field) or '').strip()
+        if entity_id:
+            if not entity_id.startswith('sensor.') or entity_id not in available:
+                raise HTTPException(400, f'{ENERGY_SENSOR_LABELS[field]} must be an available Home Assistant sensor.')
+            normalized = _energy_read_value(available, entity_id, field)
+            if normalized is None:
+                raise HTTPException(400, f'{ENERGY_SENSOR_LABELS[field]} has an unsupported or non-numeric unit.')
+        updates[field] = entity_id
+    if 'battery_usable_kwh' in data:
+        try:
+            capacity = float(data['battery_usable_kwh'])
+            if not math.isfinite(capacity) or not 0.1 <= capacity <= 100:
+                raise ValueError()
+        except (TypeError, ValueError, OverflowError):
+            raise HTTPException(400, 'Usable battery capacity must be between 0.1 and 100 kWh.')
+        updates['battery_usable_kwh'] = str(round(capacity, 2))
+    if 'battery_min_soc_pct' in data:
+        try:
+            minimum_soc = float(data['battery_min_soc_pct'])
+            if not math.isfinite(minimum_soc) or not 0 <= minimum_soc <= 95:
+                raise ValueError()
+        except (TypeError, ValueError, OverflowError):
+            raise HTTPException(400, 'Minimum battery reserve must be between 0 and 95 percent.')
+        updates['battery_min_soc_pct'] = str(round(minimum_soc, 1))
+    for field, value in updates.items():
+        if field in ENERGY_SENSOR_FIELDS:
+            setting = f'energy_{field}_sensor'
+        elif field == 'battery_usable_kwh':
+            setting = 'energy_battery_usable_kwh'
+        else:
+            setting = 'energy_battery_min_soc_pct'
+        _telegram_setting_set(setting, str(value))
+    return {'saved': True, 'config': _energy_config()}
+
+
+@app.get('/api/energy/dashboard')
+async def home_assistant_energy_dashboard():
+    if not _ha_api_ready():
+        return {'connected': False, 'message': 'Enable Home Assistant API access in the XROB add-on configuration.',
+                'config': _energy_config(), 'days': _energy_daily_history(14), 'insights': []}
+    try:
+        states = await _ha_read_all_states()
+        candidates = _energy_sensor_candidates(states)
+        detected = _detect_energy_sensors(candidates)
+        saved = _energy_config()
+        config = {field: saved.get(field) or detected.get(field, '') for field in ENERGY_SENSOR_FIELDS}
+        by_id = {str(item.get('entity_id')): item for item in states if item.get('entity_id')}
+        readings = {field: _energy_read_value(by_id, str(config.get(field) or ''), field) for field in ENERGY_SENSOR_FIELDS}
+        readings['entities'] = config.copy()
+        await _capture_energy_sample(states=states, force=False)
+        days = _energy_daily_history(14)
+        today_iso = datetime.now().astimezone().date().isoformat()
+        today_row = next((item for item in days if item['day'] == today_iso), None) or {'pv_kwh': 0, 'load_kwh': 0, 'grid_import_kwh': 0, 'samples': 0}
+        pv_daily_sensor = readings.get('pv_energy_today')
+        load_daily_sensor = readings.get('load_energy_today')
+        pv_samples_today = int(today_row.get('pv_samples') or 0)
+        load_samples_today = int(today_row.get('load_samples') or 0)
+        pv_today = pv_daily_sensor if pv_daily_sensor is not None else (float(today_row.get('pv_kwh') or 0) if pv_samples_today >= 2 else None)
+        load_today = load_daily_sensor if load_daily_sensor is not None else (float(today_row.get('load_kwh') or 0) if load_samples_today >= 2 else None)
+        pv_days = [item for item in days[-7:] if int(item.get('pv_samples') or 0) >= 2]
+        load_days = [item for item in days[-7:] if int(item.get('load_samples') or 0) >= 2]
+        previous_days = [item for item in days[-14:-7] if int(item.get('pv_samples') or 0) >= 2]
+        avg_pv = sum(float(item.get('pv_kwh') or 0) for item in pv_days) / len(pv_days) if pv_days else None
+        avg_load = sum(float(item.get('load_kwh') or 0) for item in load_days) / len(load_days) if load_days else None
+        prev_pv = sum(float(item.get('pv_kwh') or 0) for item in previous_days) / len(previous_days) if previous_days else None
+        trend_pct = ((avg_pv - prev_pv) / prev_pv * 100) if avg_pv is not None and prev_pv and prev_pv > 0 else None
+        battery_runtime = None
+        minimum_soc = float(saved.get('battery_min_soc_pct') or 0)
+        current_soc = readings.get('battery_soc')
+        load_power = readings.get('load_power')
+        usable_range = max(1.0, 100.0 - minimum_soc)
+        remaining_fraction = max(0.0, min(1.0, (float(current_soc) - minimum_soc) / usable_range)) if current_soc is not None else 0.0
+        if current_soc is not None and saved.get('battery_usable_kwh') and load_power is not None and load_power > 50 and remaining_fraction > 0:
+            battery_runtime = round((float(saved['battery_usable_kwh']) * remaining_fraction) / (load_power / 1000), 1)
+        samples_today = int(today_row.get('samples') or 0)
+        last_sample = one('SELECT sampled_at FROM ha_energy_samples ORDER BY sampled_at DESC,id DESC LIMIT 1')
+        insights = []
+        if not config.get('pv_power') and not config.get('pv_energy_today'):
+            insights.append({'kind': 'setup', 'title': 'Connect your solar sensor', 'text': 'Choose a PV power or daily solar-energy sensor below to start tracking production.'})
+        elif samples_today < 3 and readings.get('pv_power') is not None:
+            insights.append({'kind': 'info', 'title': 'Learning your solar pattern', 'text': 'XROB is collecting readings. Daily kWh estimates become more useful after several days of regular samples.'})
+        if readings.get('battery_soc') is not None and readings['battery_soc'] <= float(saved.get('battery_min_soc_pct') or 0) + 5:
+            insights.append({'kind': 'warning', 'title': 'Battery is nearing its reserve', 'text': f"Battery is at {readings['battery_soc']:.0f}%, close to your {float(saved.get('battery_min_soc_pct') or 0):g}% reserve. Consider reducing non-essential loads."})
+        if trend_pct is not None and len(pv_days) >= 3 and len(previous_days) >= 3:
+            direction = 'up' if trend_pct >= 5 else 'down' if trend_pct <= -5 else 'steady'
+            insights.append({'kind': 'trend', 'title': f'Solar production is {direction}', 'text': f"The recent 7-day sampled average is {abs(trend_pct):.1f}% {'higher' if trend_pct >= 0 else 'lower'} than the previous 7 sampled days."})
+        if avg_load is not None and avg_load > 0:
+            insights.append({'kind': 'info', 'title': 'Your recent load baseline', 'text': f"Average estimated daily consumption on days with data: {avg_load:.2f} kWh."})
+        if not insights:
+            insights.append({'kind': 'info', 'title': 'Energy tracking is active', 'text': 'As more readings accumulate, this page will compare your solar output and household consumption against your own history.'})
+        return {
+            'connected': True, 'message': 'Connected to Home Assistant Core.',
+            'config': saved, 'effective_config': config, 'suggested_config': detected,
+            'sensors': candidates, 'readings': readings,
+            'today': {'date': today_iso, 'pv_kwh': round(float(pv_today), 3) if pv_today is not None else None,
+                      'load_kwh': round(float(load_today), 3) if load_today is not None else None,
+                      'grid_import_kwh': round(float(today_row.get('grid_import_kwh') or 0), 3) if int(today_row.get('grid_samples') or 0) >= 2 else None,
+                      'samples': samples_today,
+                      'pv_samples': pv_samples_today, 'load_samples': load_samples_today,
+                      'pv_source': 'daily energy sensor' if pv_daily_sensor is not None else 'sampled power estimate' if pv_today is not None else 'waiting for PV samples',
+                      'load_source': 'daily energy sensor' if load_daily_sensor is not None else 'sampled power estimate' if load_today is not None else 'waiting for load samples',
+                      'estimated': pv_daily_sensor is None or load_daily_sensor is None},
+            'days': days, 'analysis': {'average_pv_kwh': round(avg_pv, 3) if avg_pv is not None else None,
+                                      'average_load_kwh': round(avg_load, 3) if avg_load is not None else None,
+                                      'pv_trend_percent': round(trend_pct, 1) if trend_pct is not None else None,
+                                      'days_with_data': len(pv_days), 'load_days_with_data': len(load_days)},
+            'battery_runtime_hours': battery_runtime,
+            'battery_min_soc_pct': minimum_soc,
+            'last_sampled_at': last_sample['sampled_at'] if last_sample else None,
+            'insights': insights,
+        }
+    except Exception as exc:
+        _LOGGER.warning('Energy dashboard fetch failed: %s', exc)
+        return {'connected': False, 'message': f'Home Assistant data could not be read: {type(exc).__name__}: {str(exc)[:220]}',
+                'config': _energy_config(), 'days': _energy_daily_history(14), 'insights': []}
+
+
+async def _process_home_assistant_tag_scan(event_data: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(event_data, dict):
+        return {'accepted': False, 'reason': 'invalid_event_data'}
+    try:
+        tag_id = _normalize_nfc_tag_id(event_data.get('tag_id'))
+    except HTTPException:
+        # An unrelated or malformed HA event must not tear down the WebSocket listener.
+        return {'accepted': False, 'reason': 'invalid_tag_id'}
+    if not tag_id:
+        return {'accepted': False, 'reason': 'missing_tag_id'}
+    tag_name = str(event_data.get('name') or '').strip()[:120]
+    device_id = str(event_data.get('device_id') or '').strip()[:128]
+    stamp = datetime.now().astimezone().isoformat(timespec='seconds')
+    routine = one('SELECT id,name FROM routines WHERE nfc_tag_id=? LIMIT 1', (tag_id,))
+    routine_id = int(routine['id']) if routine else None
+    with connect() as c:
+        c.execute('''INSERT INTO ha_tag_scans(tag_id,tag_name,device_id,scanned_at,routine_id,result)
+                     VALUES(?,?,?,?,?,?)''', (tag_id, tag_name, device_id, stamp, routine_id, 'processing' if routine else 'unassigned'))
+        scan_id = int(c.execute('SELECT last_insert_rowid()').fetchone()[0])
+        c.execute('DELETE FROM ha_tag_scans WHERE id NOT IN (SELECT id FROM ha_tag_scans ORDER BY id DESC LIMIT 100)')
+    if routine:
+        try:
+            result = await _complete_routine_record(routine_id, 'nfc')
+            status = 'already_completed' if result.get('already_completed_today') else 'completed'
+            with connect() as c:
+                c.execute('UPDATE ha_tag_scans SET result=? WHERE id=?', (status, scan_id))
+            return {'accepted': True, 'tag_id': tag_id, 'routine_id': routine_id,
+                    'routine_name': routine['name'], 'result': status}
+        except Exception as exc:
+            with connect() as c:
+                c.execute('UPDATE ha_tag_scans SET result=? WHERE id=?', ('failed', scan_id))
+            _LOGGER.exception('NFC routine completion failed for routine %s', routine_id)
+            return {'accepted': False, 'tag_id': tag_id, 'routine_id': routine_id,
+                    'result': 'failed', 'message': str(exc)[:200]}
+    return {'accepted': True, 'tag_id': tag_id, 'result': 'unassigned', 'message': 'Tag scanned; link it to a routine in XROB.'}
+
+
+async def home_assistant_tag_listener_loop() -> None:
+    '''Subscribe to Home Assistant tag_scanned events and complete linked routines.'''
+    while True:
+        if not _ha_api_ready():
+            SYSTEM_RUNTIME['home_assistant_nfc'] = {'status': 'disabled', 'message': 'Enable homeassistant_api: true.'}
+            await asyncio.sleep(60)
+            continue
+        try:
+            import websockets
+            token = os.getenv('SUPERVISOR_TOKEN', '').strip()
+            SYSTEM_RUNTIME['home_assistant_nfc'] = {'status': 'connecting', 'message': 'Connecting to Home Assistant events…'}
+            async with websockets.connect('ws://supervisor/core/api/websocket', ping_interval=20,
+                                          ping_timeout=20, close_timeout=5, max_size=1_000_000) as socket:
+                hello = json.loads(await socket.recv())
+                if hello.get('type') != 'auth_required':
+                    raise RuntimeError('Home Assistant WebSocket did not request authentication.')
+                await socket.send(json.dumps({'type': 'auth', 'access_token': token}))
+                auth = json.loads(await socket.recv())
+                if auth.get('type') != 'auth_ok':
+                    raise RuntimeError(str(auth.get('message') or 'Home Assistant WebSocket authentication failed.'))
+                await socket.send(json.dumps({'id': 1, 'type': 'subscribe_events', 'event_type': 'tag_scanned'}))
+                subscribed = False
+                while True:
+                    message = json.loads(await socket.recv())
+                    if message.get('type') == 'result' and message.get('id') == 1:
+                        if not message.get('success'):
+                            raise RuntimeError(str((message.get('error') or {}).get('message') or 'Could not subscribe to tag_scanned events.'))
+                        subscribed = True
+                        SYSTEM_RUNTIME['home_assistant_nfc'] = {'status': 'connected', 'message': 'Listening for NFC scans.'}
+                        continue
+                    if message.get('type') == 'event' and subscribed:
+                        event = message.get('event') or {}
+                        if event.get('event_type') == 'tag_scanned':
+                            result = await _process_home_assistant_tag_scan(event.get('data') or {})
+                            SYSTEM_RUNTIME['home_assistant_nfc'] = {
+                                'status': 'connected', 'message': 'Listening for NFC scans.',
+                                'last_scan': {'tag_id': result.get('tag_id'), 'routine_name': result.get('routine_name'),
+                                              'result': result.get('result'), 'at': datetime.now().astimezone().isoformat(timespec='seconds')},
+                            }
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            SYSTEM_RUNTIME['home_assistant_nfc'] = {'status': 'reconnecting', 'message': f'{type(exc).__name__}: {str(exc)[:180]}'}
+            _record_system_event('warning', 'home-assistant-nfc', 'NFC event listener disconnected.', f'{type(exc).__name__}: {str(exc)[:300]}')
+            _LOGGER.warning('Home Assistant NFC listener reconnecting: %s', exc)
+            await asyncio.sleep(20)
+
+
+@app.get('/api/routines/nfc/status')
+def home_assistant_nfc_status():
+    state = dict(SYSTEM_RUNTIME.get('home_assistant_nfc') or {'status': 'starting', 'message': 'NFC listener status is starting.'})
+    pending = one("SELECT COUNT(*) AS n FROM ha_tag_scans WHERE result='unassigned'") or {'n': 0}
+    latest = one('SELECT tag_id,tag_name,device_id,scanned_at,result,routine_id FROM ha_tag_scans ORDER BY id DESC LIMIT 1')
+    state.update({'enabled': _ha_api_ready(), 'unassigned_scans': int(pending.get('n') or 0), 'last_scan': latest})
+    return state
+
+
+@app.get('/api/routines/nfc/scans')
+def home_assistant_nfc_scans(unassigned: bool = False, limit: int = Query(10, ge=1, le=50)):
+    if unassigned:
+        return rows("SELECT id,tag_id,tag_name,device_id,scanned_at,result FROM ha_tag_scans WHERE result='unassigned' ORDER BY id DESC LIMIT ?", (limit,))
+    return rows('SELECT id,tag_id,tag_name,device_id,scanned_at,result,routine_id FROM ha_tag_scans ORDER BY id DESC LIMIT ?', (limit,))
 
 
 @app.get('/api/home-assistant/status')
@@ -7209,6 +8023,40 @@ def mikasa_morning_report_due(now: datetime, preferences: dict[str, Any] | None 
     return now.time() >= send_at
 
 
+def mikasa_evening_recap_due(now: datetime, preferences: dict[str, Any] | None = None) -> bool:
+    preferences = preferences or get_telegram_preferences()
+    if not preferences.get('evening_recap_enabled'):
+        return False
+    if _telegram_setting_get('evening_recap_last_sent') == now.date().isoformat():
+        return False
+    try:
+        send_at = datetime.strptime(str(preferences.get('evening_recap_time') or '21:00'), '%H:%M').time()
+    except ValueError:
+        send_at = time(21, 0)
+    return now.time() >= send_at
+
+
+def mikasa_weekly_productivity_due(now: datetime, preferences: dict[str, Any] | None = None) -> bool:
+    preferences = preferences or get_telegram_preferences()
+    if not preferences.get('weekly_productivity_enabled'):
+        return False
+    if _telegram_setting_get('weekly_productivity_last_sent') == now.date().isoformat():
+        return False
+    try:
+        weekday = int(preferences.get('weekly_productivity_weekday_index', 6))
+        if not 0 <= weekday <= 6:
+            weekday = 6
+    except (TypeError, ValueError):
+        weekday = 6
+    if now.weekday() != weekday:
+        return False
+    try:
+        send_at = datetime.strptime(str(preferences.get('weekly_productivity_time') or '19:00'), '%H:%M').time()
+    except ValueError:
+        send_at = time(19, 0)
+    return now.time() >= send_at
+
+
 def mikasa_playful_message_due(now: datetime, preferences: dict[str, Any] | None = None) -> bool:
     preferences = preferences or get_telegram_preferences()
     if not preferences.get('playful_messages_enabled'):
@@ -7452,12 +8300,24 @@ async def _send_scheduled_mikasa_messages(client, now: datetime) -> None:
             _telegram_setting_set('morning_report_last_sent', now.date().isoformat())
         except Exception as exc:
             print(f'Mikasa morning report warning: {exc}', flush=True)
+    if mikasa_evening_recap_due(now, preferences):
+        try:
+            await _send_telegram_text(client, build_evening_recap(now.date()), context='notification', add_voice=False)
+            _telegram_setting_set('evening_recap_last_sent', now.date().isoformat())
+        except Exception as exc:
+            print(f'Mikasa evening recap warning: {type(exc).__name__}: {str(exc)[:180]}', flush=True)
     if mikasa_playful_message_due(now, preferences):
         try:
             await _send_telegram_text(client, build_mikasa_playful_message(now.date()))
             _telegram_setting_set('playful_messages_last_sent', now.date().isoformat())
         except Exception as exc:
             print(f'Mikasa playful message warning: {exc}', flush=True)
+    if mikasa_weekly_productivity_due(now, preferences):
+        try:
+            await _send_telegram_text(client, build_weekly_productivity_review(now.date()), context='notification', add_voice=False)
+            _telegram_setting_set('weekly_productivity_last_sent', now.date().isoformat())
+        except Exception as exc:
+            print(f'Mikasa weekly productivity review warning: {type(exc).__name__}: {str(exc)[:180]}', flush=True)
     await _send_finance_weekly_report_if_due(client, now)
 
 
@@ -7710,8 +8570,17 @@ async def reminder_loop():
                                   JOIN recipes r ON r.id=mcr.recipe_id
                                   WHERE mcr.status='open' AND mcr.due_date<=? AND r.meal_source='home' AND r.remind_when_empty=1 AND COALESCE(r.plates_ready,0)=0
                                   ORDER BY mcr.due_date,mcr.id""", (today.isoformat(),)):
-                    reminders.append(('meal-cook', cook['id'], cook['due_date'],
-                                      mikasa_persona.reminder_cook(cook['name'])))
+                    already_sent = one('SELECT id FROM notification_log WHERE kind=? AND item_id=? AND reminder_date=?',
+                                       ('meal-cook', int(cook['id']), cook['due_date']))
+                    if already_sent:
+                        continue
+                    await _send_telegram_text(
+                        client, mikasa_persona.reminder_cook(cook['name']),
+                        reply_markup=_meal_cook_reminder_keyboard(int(cook['id'])), context='notification'
+                    )
+                    with connect() as c:
+                        c.execute('INSERT OR IGNORE INTO notification_log(kind,item_id,reminder_date) VALUES(?,?,?)',
+                                  ('meal-cook', int(cook['id']), cook['due_date']))
                 # Meal messages follow the user's local Home Assistant timezone (TZ in run.sh).
                 # 14:00 announces the plate; 22:00 asks whether it was eaten.
                 today_meal = one("SELECT dm.id,dm.plan_date,dm.status,dm.suggestion_notified_date,dm.checkin_notified_date, r.name AS recipe_name,r.calories_kcal FROM daily_meals dm JOIN recipes r ON r.id=dm.recipe_id WHERE dm.plan_date=? LIMIT 1", (today.isoformat(),))
@@ -7753,6 +8622,8 @@ def _finance_quick_entry_category(transaction_type: str, label: str) -> str:
     '''Choose a sensible category from a short label; keep unrecognized labels as Other.'''
     kind = 'income' if transaction_type == 'income' else 'expense'
     text_value = re.sub(r'[^a-z0-9]+', ' ', str(label or '').casefold()).strip()
+    if kind == 'expense' and any(term in text_value for term in ('grocery', 'groceries', 'supermarket', 'food shop', 'food shopping')):
+        return 'Groceries'
     categories = FINANCE_CATEGORIES[kind]
     for category in categories:
         key = re.sub(r'[^a-z0-9]+', ' ', category.casefold()).strip()
@@ -7773,7 +8644,8 @@ def _finance_quick_entry_category(transaction_type: str, label: str) -> str:
             'Personal care': ('personal care', 'haircut', 'barber', 'shampoo', 'grooming', 'cosmetics'),
             'Bills': ('bill', 'bills', 'invoice', 'electricity', 'water', 'internet', 'wifi', 'phone', 'mobile', 'utility'),
             'Motorcycle and car': ('motorcycle', 'motorbike', 'bike', 'scooter', 'car', 'vehicle', 'fuel', 'petrol', 'gasoline', 'maintenance'),
-            'Shopping': ('shopping', 'shop', 'supermarket', 'groceries', 'grocery', 'market', 'purchase'),
+            'Groceries': ('grocery', 'groceries', 'supermarket', 'food shop', 'food shopping', 'market food'),
+            'Shopping': ('shopping', 'shop', 'retail', 'purchase', 'clothing store'),
             'Other': ('other', 'miscellaneous'),
         },
     }
@@ -8118,6 +8990,55 @@ def _telegram_callback_command(callback_data: Any) -> str | None:
     return _TELEGRAM_CALLBACK_COMMANDS.get(str(callback_data or '').strip())
 
 
+def _meal_cook_reminder_keyboard(reminder_id: int) -> dict:
+    """Offer precise controls for a due meal-preparation reminder."""
+    reminder_id = int(reminder_id)
+    return {'inline_keyboard': [[
+        {'text': '⏸ Snooze', 'callback_data': f'meal-cook:snooze:{reminder_id}'},
+        {'text': '📅 Tomorrow', 'callback_data': f'meal-cook:tomorrow:{reminder_id}'},
+    ]]}
+
+
+def _apply_meal_cook_reminder_action(reminder_id: int, action: str) -> str:
+    """Apply a meal reminder action without changing the meal plan or stock."""
+    if action not in ('snooze', 'tomorrow'):
+        raise ValueError('This meal reminder action is not supported.')
+    with connect() as c:
+        c.execute('BEGIN IMMEDIATE')
+        reminder = c.execute('''SELECT mcr.id,mcr.recipe_id,mcr.due_date,mcr.status,
+                r.name,r.meal_source,r.remind_when_empty,r.plates_ready,r.is_active
+            FROM meal_cook_reminders mcr JOIN recipes r ON r.id=mcr.recipe_id
+            WHERE mcr.id=?''', (int(reminder_id),)).fetchone()
+        if not reminder:
+            return 'This meal reminder is no longer available.'
+        if reminder['status'] != 'open':
+            return 'This reminder has already been handled.'
+        if (reminder['meal_source'] != 'home' or not int(reminder['remind_when_empty'] or 0)
+                or not int(reminder['is_active'] or 0)):
+            c.execute("UPDATE meal_cook_reminders SET status='cancelled' WHERE id=?", (int(reminder_id),))
+            return 'This meal no longer needs a preparation reminder.'
+        if int(reminder['plates_ready'] or 0) > 0:
+            c.execute("UPDATE meal_cook_reminders SET status='done' WHERE id=?", (int(reminder_id),))
+            return f"{reminder['name']} has already been replenished. I’ll remind you again only after its stock runs out."
+        if action == 'snooze':
+            c.execute("UPDATE meal_cook_reminders SET status='snoozed' WHERE id=? AND status='open'", (int(reminder_id),))
+            return f"I’ve snoozed {reminder['name']}. I’ll stay quiet until you replenish it; a new reminder can appear after that stock runs out again."
+
+        tomorrow = (date.today() + timedelta(days=1)).isoformat()
+        existing = c.execute('''SELECT id,status FROM meal_cook_reminders
+            WHERE recipe_id=? AND due_date=? AND id!=?''',
+            (int(reminder['recipe_id']), tomorrow, int(reminder_id))).fetchone()
+        if existing:
+            # Reuse tomorrow's row even when it was snoozed previously: an
+            # explicit Tomorrow tap must always produce one active reminder.
+            if existing['status'] in ('cancelled', 'done', 'snoozed'):
+                c.execute("UPDATE meal_cook_reminders SET status='open' WHERE id=?", (int(existing['id']),))
+            c.execute("UPDATE meal_cook_reminders SET status='cancelled' WHERE id=?", (int(reminder_id),))
+        else:
+            c.execute("UPDATE meal_cook_reminders SET due_date=? WHERE id=? AND status='open'", (tomorrow, int(reminder_id)))
+        return f"I’ve moved the {reminder['name']} preparation reminder to tomorrow. Your meal stock and plan are unchanged."
+
+
 def _telegram_commit_offset(update_id: int) -> int:
     next_offset = int(update_id) + 1
     with connect() as c:
@@ -8148,14 +9069,40 @@ async def _telegram_process_callback(client, update: dict[str, Any], keyboard: d
     callback_id = str(callback.get('id') or '')
     message = callback.get('message') or {}
     chat = str((message.get('chat') or {}).get('id', ''))
-    command = _telegram_callback_command(callback.get('data'))
+    callback_data = str(callback.get('data') or '').strip()
+    command = _telegram_callback_command(callback_data)
+    cook_match = re.fullmatch(r'meal-cook:(snooze|tomorrow):([1-9][0-9]{0,8})', callback_data)
 
-    if chat != ALLOWED_CHAT or command is None:
+    if chat != ALLOWED_CHAT or (command is None and cook_match is None):
         try:
             await _telegram_answer_callback(client, callback_id, 'This action is not available here.')
         except Exception as exc:
             print(f'Telegram rejected callback acknowledgement warning: {exc}', flush=True)
         return _telegram_commit_offset(update_id)
+
+    if cook_match is not None:
+        action, reminder_id = cook_match.group(1), int(cook_match.group(2))
+        try:
+            result = _apply_meal_cook_reminder_action(reminder_id, action)
+        except Exception as exc:
+            print(f'Telegram meal reminder callback failed for update {update_id}: {exc}', flush=True)
+            result = 'I could not update that meal reminder. Please open Meals and try again.'
+        try:
+            await _telegram_answer_callback(client, callback_id, result)
+        except Exception as exc:
+            print(f'Telegram meal callback acknowledgement warning: {exc}', flush=True)
+        message_id = message.get('message_id')
+        if message_id:
+            try:
+                response = await client.post(
+                    f'https://api.telegram.org/bot{TOKEN}/editMessageReplyMarkup',
+                    json={'chat_id': chat, 'message_id': int(message_id), 'reply_markup': {'inline_keyboard': []}},
+                )
+                _telegram_response_data(response, 'editMessageReplyMarkup')
+            except Exception as exc:
+                print(f'Telegram meal callback keyboard cleanup warning: {exc}', flush=True)
+        return _telegram_commit_offset(update_id)
+
     try:
         await _telegram_answer_callback(client, callback_id)
     except Exception as exc:
@@ -10403,7 +11350,7 @@ def _mikasa_coaching_snapshot(days: int = 7) -> dict[str, Any]:
     start_day = today - timedelta(days=span - 1)
     start_iso, end_iso = start_day.isoformat(), today.isoformat()
     tasks = one("SELECT COUNT(*) AS n FROM tasks WHERE lower(status)='done' AND substr(COALESCE(completed_at,''),1,10) BETWEEN ? AND ?", (start_iso, end_iso)) or {}
-    routines = one('SELECT COUNT(*) AS n FROM routine_logs WHERE substr(completed_at,1,10) BETWEEN ? AND ?', (start_iso, end_iso)) or {}
+    routines = one("SELECT COUNT(*) AS n FROM routine_logs WHERE substr(completed_at,1,10) BETWEEN ? AND ? AND COALESCE(source,'manual') NOT IN ('weight','treadmill')", (start_iso, end_iso)) or {}
     treadmill = one('''SELECT COUNT(*) AS sessions,COALESCE(SUM(duration_min),0) AS minutes,
                               COALESCE(SUM(distance_km),0) AS distance_km
                        FROM treadmill WHERE date BETWEEN ? AND ?''', (start_iso, end_iso)) or {}
@@ -10501,7 +11448,7 @@ def _mikasa_period_metrics(start_day: date, end_day: date) -> dict[str, Any]:
     gym = one("SELECT COUNT(*) AS sessions, COALESCE(SUM(duration_min),0) AS minutes FROM workouts WHERE date BETWEEN ? AND ?", (start_iso, end_iso)) or {}
     treadmill = one("SELECT COUNT(*) AS sessions, COALESCE(SUM(duration_min),0) AS minutes, COALESCE(SUM(distance_km),0) AS distance_km, COALESCE(SUM(calories_kcal),0) AS calories_kcal FROM treadmill WHERE date BETWEEN ? AND ?", (start_iso, end_iso)) or {}
     tasks = one("SELECT COUNT(*) AS completed FROM tasks WHERE lower(status)='done' AND substr(COALESCE(completed_at,''),1,10) BETWEEN ? AND ?", (start_iso, end_iso)) or {}
-    routines = one("SELECT COUNT(*) AS completed FROM routine_logs WHERE substr(COALESCE(completed_at,''),1,10) BETWEEN ? AND ?", (start_iso, end_iso)) or {}
+    routines = one("SELECT COUNT(*) AS completed FROM routine_logs WHERE substr(COALESCE(completed_at,''),1,10) BETWEEN ? AND ? AND COALESCE(source,'manual') NOT IN ('weight','treadmill')", (start_iso, end_iso)) or {}
     meals = one("SELECT COUNT(*) AS eaten FROM daily_meals WHERE status='eaten' AND plan_date BETWEEN ? AND ?", (start_iso, end_iso)) or {}
     outside = one("SELECT COUNT(*) AS eaten FROM daily_meals dm JOIN recipes r ON r.id=dm.recipe_id WHERE dm.status='eaten' AND r.meal_source='outside' AND dm.plan_date BETWEEN ? AND ?", (start_iso, end_iso)) or {}
     bills = one("SELECT COUNT(*) AS paid_count, COALESCE(SUM(amount_mad),0) AS paid_mad FROM bills WHERE lower(status)='paid' AND substr(COALESCE(paid_at,''),1,10) BETWEEN ? AND ?", (start_iso, end_iso)) or {}
@@ -10813,7 +11760,8 @@ def _mikasa_daily_review_context(day: date | None = None,
     task_count = one("""SELECT COUNT(*) AS n FROM tasks
                        WHERE lower(status)='done' AND substr(COALESCE(completed_at,''),1,10)=?""", (day_key,)) or {}
     routine_count = one("""SELECT COUNT(*) AS n FROM routine_logs
-                          WHERE substr(COALESCE(completed_at,''),1,10)=?""", (day_key,)) or {}
+                          WHERE substr(COALESCE(completed_at,''),1,10)=?
+                            AND COALESCE(source,'manual') NOT IN ('weight','treadmill')""", (day_key,)) or {}
     gym = one("""SELECT COUNT(*) AS sessions, COALESCE(SUM(duration_min),0) AS minutes
                 FROM workouts WHERE date=?""", (day_key,)) or {}
     treadmill = one("""SELECT COUNT(*) AS sessions, COALESCE(SUM(duration_min),0) AS minutes
@@ -11119,6 +12067,60 @@ async def telegram_command(text: str, source: str = 'telegram') -> str:
             type(exc).__name__,
         )
         raise
+
+
+def build_evening_recap(day: date | None = None) -> str:
+    day = day or date.today()
+    agenda = build_today_agenda(day)
+    context = _mikasa_daily_review_context(day, agenda)
+    return mikasa_persona.daily_review_reply(agenda, context)
+
+
+def build_weekly_productivity_review(report_day: date | None = None) -> str:
+    report_day = report_day or date.today()
+    period_start = report_day - timedelta(days=6)
+    current = _mikasa_period_metrics(period_start, report_day)
+    routine = _routine_weekly_completion_summary(period_start, report_day)
+    latest_weight = current.get('latest_weight')
+    lines = [
+        '📊 Your week',
+        f'🗓 {period_start.strftime("%d %b")} – {report_day.strftime("%d %b %Y")}',
+        '',
+        f'✅ {int(current.get("tasks_completed") or 0)} tasks done',
+        f'🔁 Routines: {routine["completed"]}/{routine["scheduled"]} ({routine["percentage"]}%)' if routine['scheduled'] else '🔁 No routines checked',
+        f'🏃 Treadmill · {float(current.get("treadmill_minutes") or 0):g} min · {int(current.get("treadmill_sessions") or 0)} sessions',
+        f'🏋️ Gym · {int(current.get("gym_sessions") or 0)} sessions · {float(current.get("gym_minutes") or 0):g} min',
+        f'🍽 {int(current.get("meals_eaten") or 0)} meals logged',
+    ]
+    if latest_weight:
+        lines.append(f'⚖️ Weight · {float(latest_weight["kg"]):.2f} kg')
+    if not any(int(current.get(key) or 0) for key in ('tasks_completed','treadmill_sessions','gym_sessions','meals_eaten')) and not routine['completed']:
+        lines += ['', 'A quiet week — that’s okay. One small step at a time. 🌱']
+    else:
+        lines += ['', 'You kept showing up. Proud of you 💗']
+    return '\n'.join(lines)
+
+
+@app.get('/api/productivity/weekly')
+def productivity_weekly_preview(end_date: str | None = None):
+    try:
+        report_day = date.fromisoformat(end_date) if end_date else date.today()
+    except (TypeError, ValueError):
+        raise HTTPException(400, 'Choose a valid end date.')
+    start_day = report_day - timedelta(days=6)
+    routine = _routine_weekly_completion_summary(start_day, report_day)
+    metrics = _mikasa_period_metrics(start_day, report_day)
+    return {'start': start_day.isoformat(), 'end': report_day.isoformat(), 'metrics': metrics,
+            'routine_consistency': routine, 'message': build_weekly_productivity_review(report_day)}
+
+
+@app.get('/api/productivity/evening')
+def productivity_evening_preview(day: str | None = None):
+    try:
+        recap_day = date.fromisoformat(day) if day else date.today()
+    except (TypeError, ValueError):
+        raise HTTPException(400, 'Choose a valid date.')
+    return {'day': recap_day.isoformat(), 'message': build_evening_recap(recap_day)}
 
 
 if __name__ == '__main__':
