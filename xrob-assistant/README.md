@@ -1,66 +1,22 @@
-# XROB Assistant 2.10.1
+# XROB Assistant 2.13.0 — Unified Frontend, Mikasa Commands & Financial Analytics
 
-## 2.10.0 — Premium Overview redesign
+## Release highlights
 
-- Redesigned the Overview hero, statistic cards and five existing information cards with a unified premium dark-green visual system.
-- Improved card hierarchy, borders, spacing, typography, contrast, hover feedback and focus visibility.
-- Refined the responsive layout for desktop, tablet and mobile, including a balanced full-width Daily progress section.
-- Consolidated the new visual treatment into Overview-scoped CSS; no other application page was intentionally restyled.
-- Preserved existing Overview markup, data bindings, API calls, navigation actions and application behavior.
-- No database migration or new dependency is required.
+- Consolidates the web app into one maintained `rootfs/www/index.html` file with one inline JavaScript bundle for dashboard and login behavior. No separate login HTML/JavaScript files or external application scripts remain.
+- Keeps the protected `/login` route and signed HTTP-only session cookie. Content Security Policy hashes the exact unified script.
+- Adds monthly finance analytics: month-over-month comparisons, savings rate, average income/expense per transaction, average daily spending, spending/no-spend days, category shares, largest expense, six-month trends, active recurring-expense monthly equivalents and a clearly labelled current-month run-rate estimate. The Financials page includes dedicated highlights for largest expense, recurring monthly commitments and expense movement.
+- Adds deterministic Mikasa command normalization for common natural-language read requests, explicit task/routine completion phrases, task creation, fitness logging and finance questions. Record changes still flow through XROB's existing validated handlers; ambiguous phrases are not converted into destructive actions.
+- Adds finance-aware Mikasa answers for monthly reports, account balances, recurring commitments, category breakdowns, largest expenses and month comparisons. It also accepts clear quick entries such as `I spent 45 on Groceries` and `I earned 1500 Salary`, then uses the existing validated ledger save handler. The help and feature-tour messages document these commands. Existing `/finance` weekly behavior remains unchanged; `/financeanalytics` opens the monthly report.
+- Preserves 2.12.0 reliability features: diagnostics, event history, Telegram startup/error alerts, automatic snapshots and temporary-database restore verification.
 
-## Upgrade
+## Finance calculations
 
-1. Back up `/config/xrob_assistant.db` and the add-on configuration.
-2. Replace the add-on source with this release and rebuild/reinstall the add-on image.
-3. Restart XROB Assistant and hard-refresh the browser.
-4. Keep the existing database; this release does not require a database migration.
+Analytics use only saved XROB transactions and active recurring schedules. Transfers are excluded from income and expense totals. The current-month projection is a straight month-to-date run-rate estimate, not a bank forecast or guarantee. Recurring expense totals are monthly equivalents derived from schedule frequency. No-spend days count elapsed calendar days with no saved expense transaction.
 
+## Installation
 
-## 2.9.0 — Overview, Fitness and Mikasa navigation refinement
+Back up `/config` before upgrading. Replace the add-on source with this release, rebuild/reinstall and restart. No database migration is required. Existing login credentials and the existing SQLite database are preserved.
 
-- Reorganized the Overview into a deliberate card sequence: Today’s agenda + suggested plate, Fitness + weekly Financials, then full-width Daily progress.
-- Added a live weekly financial snapshot to Overview using the existing weekly finance API. If the finance endpoint is temporarily unavailable, the card shows a recoverable empty state and the rest of the dashboard still loads.
-- Combined treadmill, gym and weight entry into one unified Fitness logging card with responsive compact form columns.
-- Simplified Mikasa’s in-app quick actions and removed Tasks and Shopping shortcuts while retaining those features in their dedicated app pages and preserving old Telegram callback command compatibility.
-- Simplified Telegram persistent and inline menus: Today, Tomorrow, Week, Routines, Meals, weight, treadmill, fitness, bills and finance.
-- Tightened Meal, Overview and Fitness card spacing with page-scoped responsive CSS.
-- Updated all release/version metadata to 2.9.0.
+## Verification
 
-## Upgrade
-
-1. Back up `/config/xrob_assistant.db` and the add-on configuration.
-2. Replace the add-on source and rebuild/reinstall the add-on image.
-3. Restart XROB Assistant and hard-refresh the browser.
-4. Keep the existing database; this release does not require a database migration.
-
-Run regression tests with `python -m unittest discover -s tests -p 'test*.py' -v`.
-
-## Final 2.9.0 UI refinement
-
-- Overview card order is now: agenda + suggested meal, Fitness + Finance, then Daily progress.
-- Fitness quick-entry forms (treadmill, gym and weight) share one `Log an activity` card; saved entries remain grouped under `Your records`.
-- Meal option cards use tighter spacing and smaller controls while retaining ingredient lists, stock controls, reminder status and edit/delete actions.
-- Mikasa's quick-action menus focus on Today/Tomorrow/Week, Routines, Meals, Fitness, Money and Mikasa; Tasks and Shopping are removed from the assistant menus while their dedicated app pages remain available.
-- Added regression assertions for Overview card order, Fitness form grouping, page structure and compact meal card styling.
-
-Verification in this build environment: 115 automated tests pass; Python/JavaScript/YAML validation, CSS parsing, HTML structure, CSP hash, API health and finance weekly summary checks pass. Interactive Chromium navigation was blocked by the environment's browser policy, so a live rendered-browser sign-off remains to be completed after installation.
-
-
-## 2.9.1 routine-group fix
-
-- Home Assistant action fields are enabled only for Mikasa routines.
-- Personal routines discard hidden/stale Home Assistant fields on create and edit.
-- The backend rejects manual Home Assistant execution for personal routines.
-- The due-time scheduler queries Mikasa routines only.
-
-- One-time database cleanup removes stale Home Assistant actions from personal routines while preserving routine records and completion history.
-
-## 2.10.1 — Overview stability and Financials account balances
-
-- Consolidated the Overview page layout into one scoped design pass with consistent compact spacing, responsive breakpoints, stable grid sizing, and safer overflow handling.
-- Added a live account-balance section to Financials showing every active account, its type, individual balance, and the combined active-account total.
-- Reused the existing `/api/finance/accounts` balance calculation; no schema change or migration is required.
-- Account-balance loading is isolated from weekly reports, transactions, and recurring entries so a failed account request does not break the Financials page.
-- Refined Financials card hierarchy, spacing, responsive layouts, and keyboard focus visibility.
-- Other application pages and existing integrations are unchanged.
+Run `python -m unittest discover -s tests -p 'test*.py' -v` from the project root. The current regression suite contains 146 tests covering unified login routing, finance analytics, Mikasa command interpretation and existing reliability/Telegram flows.
