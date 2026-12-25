@@ -21,7 +21,7 @@ options:
   login_username: ""
   login_password: ""
   automatic_backups: true
-  backup_retention: 14
+  backup_retention: 3
 schema:
   telegram_bot_token: str
   telegram_allowed_chat_id: str
