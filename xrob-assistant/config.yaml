@@ -1,6 +1,6 @@
 name: XROB Assistant
-description: Personal manager with Mikasa, finance, routines, fitness, meals, Home Assistant energy analytics and NFC routine checks
-version: 3.0.3
+description: Personal manager with Mikasa, finance, routines, fitness, meals, Home Assistant solar analytics and iPhone NFC routine checks
+version: 3.0.4
 slug: xrob_assistant
 init: false
 homeassistant_api: true
