@@ -1,4 +1,4 @@
-# XROB Assistant 2.10.0
+# XROB Assistant 2.10.1
 
 ## 2.10.0 — Premium Overview redesign
 
@@ -55,3 +55,12 @@ Verification in this build environment: 115 automated tests pass; Python/JavaScr
 - The due-time scheduler queries Mikasa routines only.
 
 - One-time database cleanup removes stale Home Assistant actions from personal routines while preserving routine records and completion history.
+
+## 2.10.1 — Overview stability and Financials account balances
+
+- Consolidated the Overview page layout into one scoped design pass with consistent compact spacing, responsive breakpoints, stable grid sizing, and safer overflow handling.
+- Added a live account-balance section to Financials showing every active account, its type, individual balance, and the combined active-account total.
+- Reused the existing `/api/finance/accounts` balance calculation; no schema change or migration is required.
+- Account-balance loading is isolated from weekly reports, transactions, and recurring entries so a failed account request does not break the Financials page.
+- Refined Financials card hierarchy, spacing, responsive layouts, and keyboard focus visibility.
+- Other application pages and existing integrations are unchanged.
