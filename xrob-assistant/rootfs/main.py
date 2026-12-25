@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '2.10.2'
+APP_VERSION = '2.11.0'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -5519,7 +5519,10 @@ def _validate_finance_transaction(data: dict, existing: dict | None = None) -> d
     amount = _finance_amount(merged.get('amount_mad'))
     description = str(merged.get('description') or '').strip()[:160]
     if not description:
-        raise HTTPException(400, 'Add a transaction description.')
+        if kind == 'transfer':
+            description = 'Transfer'
+        else:
+            raise HTTPException(400, 'Add a transaction description.')
     day = validate_date_field(merged.get('transaction_date'), 'Transaction date')
     if not day:
         raise HTTPException(400, 'Transaction date is required.')
@@ -7304,12 +7307,12 @@ def _telegram_main_keyboard() -> dict:
     """
     return {
         'keyboard': [
-            [{'text': '📅 Today'}, {'text': '📆 Tomorrow'}, {'text': '🗓 Week'}],
+            [{'text': '📅 Today'}, {'text': '📆 Tomorrow'}],
             [{'text': '🔁 Routines'}, {'text': '🍽 Meals'}],
             [{'text': '⚖️ Add weight'}, {'text': '🏃 Add treadmill'}],
-            [{'text': '📈 Fitness week'}, {'text': '💳 Bills'}],
+            [{'text': '💳 Bills'}],
             [{'text': '➕ Add income'}, {'text': '➖ Add expense'}],
-            [{'text': '💰 Financials'}],
+            [{'text': '📈 Fitness week'}, {'text': '💰 Financials'}],
         ],
         'resize_keyboard': True,
         'is_persistent': True,
@@ -7339,17 +7342,16 @@ _TELEGRAM_CALLBACK_COMMANDS = {
 
 def _telegram_inline_menu_keyboard() -> dict:
     """Compact inline navigation for /start and /help; every action is allowlisted."""
-    labels = (
-        ('📅 Today', 'xrob:today'), ('📆 Tomorrow', 'xrob:tomorrow'), ('🗓 Week', 'xrob:week'),
-        ('🔁 Routines', 'xrob:routines'), ('🍽 Meals', 'xrob:meals'),
-        ('⚖️ Add weight', 'xrob:weight'), ('🏃 Add treadmill', 'xrob:treadmill'),
-        ('📈 Fitness week', 'xrob:fitness'), ('💳 Bills', 'xrob:bills'),
-        ('➕ Add income', 'xrob:income'), ('➖ Add expense', 'xrob:expense'),
-        ('💰 Financials', 'xrob:finance'),
-        ('📊 XROB status', 'xrob:status'), ('🧠 Saved memory', 'xrob:memory'),
+    rows = (
+        (('📅 Today', 'xrob:today'), ('📆 Tomorrow', 'xrob:tomorrow')),
+        (('🔁 Routines', 'xrob:routines'), ('🍽 Meals', 'xrob:meals')),
+        (('⚖️ Add weight', 'xrob:weight'), ('🏃 Add treadmill', 'xrob:treadmill')),
+        (('💳 Bills', 'xrob:bills'),),
+        (('➕ Add income', 'xrob:income'), ('➖ Add expense', 'xrob:expense')),
+        (('📈 Fitness week', 'xrob:fitness'), ('💰 Financials', 'xrob:finance')),
+        (('📊 XROB status', 'xrob:status'), ('🧠 Saved memory', 'xrob:memory')),
     )
-    buttons = [[{'text': label, 'callback_data': data} for label, data in labels[index:index + 2]]
-               for index in range(0, len(labels), 2)]
+    buttons = [[{'text': label, 'callback_data': data} for label, data in row] for row in rows]
     return {'inline_keyboard': buttons}
 
 
