@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.2.5'
+APP_VERSION = '3.2.6'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -34,6 +34,7 @@ MIKASA_GITHUB_RAW_URL = 'https://raw.githubusercontent.com/ahmedxrob/ai-project/
 MIKASA_GITHUB_RAW_HOST = 'raw.githubusercontent.com'
 MIKASA_PERSONA_MAX_BYTES = 1024 * 1024
 _MIKASA_UPDATE_LOCK = asyncio.Lock()
+_SOLAR_FORECAST_LOCK = asyncio.Lock()
 _MIKASA_WEB_SEARCH_CACHE: dict[str, tuple[float, list[dict[str, str]]]] = {}
 _MIKASA_WEB_SEARCH_CACHE_TTL = 180
 _DATABASE_BACKUP_LOCK = threading.Lock()
@@ -389,6 +390,9 @@ CREATE TABLE IF NOT EXISTS ha_solar_learning (
  cloud_band TEXT PRIMARY KEY, correction_factor REAL NOT NULL DEFAULT 1,
  sample_count INTEGER NOT NULL DEFAULT 0, mae_percent REAL NOT NULL DEFAULT 0,
  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ha_solar_estimator_state (
+ id INTEGER PRIMARY KEY CHECK(id=1), reset_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS ha_tag_scans (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -7663,12 +7667,47 @@ def _solar_learning_factor(cloud_band: str) -> tuple[float, int, float | None]:
     return max(0.65, min(1.35, float(row['correction_factor']))), int(row['sample_count']), float(row['mae_percent']) if row['mae_percent'] is not None else None
 
 
+def _solar_estimator_reset_at() -> datetime | None:
+    row = one('SELECT reset_at FROM ha_solar_estimator_state WHERE id=1')
+    if not row or not row.get('reset_at'):
+        return None
+    try:
+        value = datetime.fromisoformat(str(row['reset_at']))
+        return value.astimezone() if value.tzinfo is None else value
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _solar_updated_correction(old_factor: float, old_count: int, observed_ratio: float) -> float:
+    """Use a bounded, diminishing learning rate so early outliers cannot dominate."""
+    try:
+        factor = float(old_factor)
+        ratio = float(observed_ratio)
+    except (TypeError, ValueError, OverflowError):
+        factor, ratio = 1.0, 1.0
+    if not math.isfinite(factor):
+        factor = 1.0
+    if not math.isfinite(ratio):
+        ratio = 1.0
+    count = max(0, int(old_count or 0))
+    factor = max(0.65, min(1.35, factor))
+    ratio = max(0.25, min(1.8, ratio))
+    learning_rate = max(0.035, min(0.16, 0.16 / math.sqrt(count + 1)))
+    return max(0.65, min(1.35, factor + learning_rate * (ratio - factor)))
+
+
 def _settle_solar_forecast_learning() -> int:
     '''Compare completed forecast hours with sampled PV energy; update gentle per-cloud calibration.'''
     now = datetime.now().astimezone()
-    pending = rows('''SELECT target_hour,cloud_cover_pct,predicted_kwh FROM ha_solar_forecasts
-                      WHERE learned_at IS NULL AND target_hour<? ORDER BY target_hour LIMIT 96''',
-                   (now.isoformat(timespec='minutes'),))
+    reset_at = _solar_estimator_reset_at()
+    pending_sql = '''SELECT target_hour,cloud_cover_pct,predicted_kwh FROM ha_solar_forecasts
+                     WHERE learned_at IS NULL AND target_hour<?'''
+    pending_params: list[Any] = [now.isoformat(timespec='minutes')]
+    if reset_at is not None:
+        pending_sql += ' AND target_hour>=?'
+        pending_params.append(reset_at.astimezone(now.tzinfo).isoformat(timespec='minutes'))
+    pending_sql += ' ORDER BY target_hour LIMIT 96'
+    pending = rows(pending_sql, tuple(pending_params))
     settled = 0
     for item in pending:
         try:
@@ -7712,9 +7751,10 @@ def _settle_solar_forecast_learning() -> int:
                 old_factor = float(old['correction_factor']) if old else 1.0
                 old_count = int(old['sample_count'] or 0) if old else 0
                 old_mae = float(old['mae_percent'] or 0) if old else 0.0
-                observed_ratio = max(0.25, min(1.8, actual / predicted))
-                # Conservative online update: one hour changes the forecast model by at most 12% of the error.
-                new_factor = max(0.65, min(1.35, old_factor + 0.12 * (observed_ratio - old_factor)))
+                observed_ratio = actual / predicted
+                # Adaptive bounded update: early evidence matters, then the model
+                # becomes progressively more stable as complete hours accumulate.
+                new_factor = _solar_updated_correction(old_factor, old_count, observed_ratio)
                 error_pct = min(250.0, abs(actual - predicted) / max(predicted, 0.1) * 100.0)
                 new_count = old_count + 1
                 new_mae = error_pct if old_count == 0 else (old_mae * old_count + error_pct) / new_count
@@ -7750,6 +7790,9 @@ async def _fetch_and_store_solar_forecast() -> dict[str, Any]:
     if not times or not irradiance_values:
         raise RuntimeError('Weather service returned no hourly solar irradiance data.')
     now = datetime.now().astimezone()
+    reset_at = _solar_estimator_reset_at()
+    if reset_at is not None:
+        reset_at = reset_at.astimezone(now.tzinfo)
     capacity = float(config['pv_capacity_kw'])
     performance = float(config['pv_performance_ratio'])
     fetched = now.isoformat(timespec='seconds')
@@ -7760,6 +7803,12 @@ async def _fetch_and_store_solar_forecast() -> dict[str, Any]:
                 target = datetime.fromisoformat(str(stamp))
                 if target.tzinfo is None:
                     target = target.replace(tzinfo=now.tzinfo)
+                else:
+                    target = target.astimezone(now.tzinfo)
+                # A rebuild establishes a clean learning boundary. Forecast hours
+                # before that boundary are not reinserted from the weather payload.
+                if reset_at is not None and target < reset_at:
+                    continue
                 target_key = target.isoformat(timespec='minutes')
                 irradiance = float(irradiance_values[index]) if index < len(irradiance_values) and irradiance_values[index] is not None else None
                 cloud = float(clouds[index]) if index < len(clouds) and clouds[index] is not None else None
@@ -7788,7 +7837,6 @@ async def _fetch_and_store_solar_forecast() -> dict[str, Any]:
                       (target_key, fetched, cloud, irradiance, temp, round(base_kwh, 5), round(factor, 5), round(predicted, 5)))
             stored += 1
         c.execute('DELETE FROM ha_solar_forecasts WHERE target_hour<?', ((now - timedelta(days=90)).isoformat(timespec='minutes'),))
-    _settle_solar_forecast_learning()
     return {'fetched_at': fetched, 'stored_hours': stored, 'timezone': timezone, 'source': 'Open-Meteo'}
 
 
@@ -7800,7 +7848,10 @@ def _solar_forecast_payload(error: str = '') -> dict[str, Any]:
                            FROM ha_solar_forecasts WHERE substr(target_hour,1,10)=? ORDER BY target_hour''', (tomorrow,))
     learning_rows = rows('SELECT cloud_band,sample_count,mae_percent,correction_factor FROM ha_solar_learning ORDER BY cloud_band')
     samples = sum(int(item['sample_count'] or 0) for item in learning_rows)
+    calibrated_bands = sum(1 for item in learning_rows if int(item['sample_count'] or 0) >= 3)
     weighted_errors = [(float(item['mae_percent']), int(item['sample_count'])) for item in learning_rows if item['mae_percent'] is not None and int(item['sample_count'] or 0)>0]
+    reset_row = one('SELECT reset_at FROM ha_solar_estimator_state WHERE id=1')
+    reset_at_text = str(reset_row.get('reset_at') or '') if reset_row else ''
     mae = sum(value * count for value, count in weighted_errors) / sum(count for _value, count in weighted_errors) if weighted_errors else None
     hours = []
     for item in forecast_rows:
@@ -7842,22 +7893,36 @@ def _solar_forecast_payload(error: str = '') -> dict[str, Any]:
         bucket['error_percent'] = round(abs(actual_day - predicted_day) / max(predicted_day, 0.1) * 100, 1)
         recent_verification.append(bucket)
     verified_hours = sum(int(item['hours']) for item in recent_verification)
+    if calibrated_bands:
+        learning_status = f'Personal calibration active · {calibrated_bands} weather band(s) calibrated'
+    elif samples:
+        learning_status = f'Building baseline · {samples} complete hour(s) verified'
+    else:
+        learning_status = 'Fresh baseline · collecting complete measured hours'
     return {'available': bool(hours), 'date': tomorrow, 'hours': hours,
             'expected_kwh': round(total, 2), 'peak_kw': round(float(peak['predicted_kw']), 2) if peak else None,
             'peak_time': peak['time'] if peak else None, 'learning_samples': samples,
+            'calibrated_bands': calibrated_bands, 'estimator_reset_at': reset_at_text,
             'verified_hours': verified_hours, 'recent_verification': recent_verification,
             'mean_absolute_error_pct': round(mae, 1) if mae is not None else None,
-            'learning_status': 'Personal calibration active' if samples >= 3 else 'Building your personal baseline',
+            'learning_status': learning_status,
             'updated_at': latest.get('fetched_at') if latest else None,
             'source': 'Open-Meteo · hourly tilted-plane irradiance + cloud cover',
             'error': error[:240] if error else ''}
 
 
+async def _refresh_solar_forecast() -> dict[str, Any]:
+    async with _SOLAR_FORECAST_LOCK:
+        _settle_solar_forecast_learning()
+        result = await _fetch_and_store_solar_forecast()
+        _settle_solar_forecast_learning()
+        return result
+
+
 async def _solar_forecast_loop() -> None:
     while True:
         try:
-            _settle_solar_forecast_learning()
-            await _fetch_and_store_solar_forecast()
+            await _refresh_solar_forecast()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -8009,11 +8074,50 @@ async def home_assistant_solar_forecast(force: bool = False):
     error = ''
     if force or stale or not rows('SELECT target_hour FROM ha_solar_forecasts WHERE substr(target_hour,1,10)=? LIMIT 1', ((datetime.now().astimezone().date()+timedelta(days=1)).isoformat(),)):
         try:
-            await _fetch_and_store_solar_forecast()
+            await _refresh_solar_forecast()
         except Exception as exc:
             error = f'{type(exc).__name__}: {str(exc)[:180]}'
             _LOGGER.warning('Solar forecast API request failed: %s', error)
     return _solar_forecast_payload(error)
+
+
+@app.post('/api/energy/estimator/rebuild')
+async def rebuild_solar_estimator():
+    '''Clear XROB's derived solar forecast/learning data and start a clean baseline.
+
+    Home Assistant entity mappings, panel/battery settings, and raw energy samples
+    are intentionally preserved. The reset timestamp prevents old forecast hours
+    from being ingested again and retraining the rebuilt estimator.
+    '''
+    async with _SOLAR_FORECAST_LOCK:
+        reset_at = datetime.now().astimezone().isoformat(timespec='seconds')
+        with connect() as c:
+            forecast_count = int(c.execute('SELECT COUNT(*) FROM ha_solar_forecasts').fetchone()[0])
+            learning_count = int(c.execute('SELECT COUNT(*) FROM ha_solar_learning').fetchone()[0])
+            c.execute('DELETE FROM ha_solar_forecasts')
+            c.execute('DELETE FROM ha_solar_learning')
+            c.execute('''INSERT INTO ha_solar_estimator_state(id,reset_at) VALUES(1,?)
+                         ON CONFLICT(id) DO UPDATE SET reset_at=excluded.reset_at''', (reset_at,))
+        error = ''
+        refreshed = False
+        try:
+            await _fetch_and_store_solar_forecast()
+            _settle_solar_forecast_learning()
+            refreshed = True
+        except Exception as exc:
+            error = f'{type(exc).__name__}: {str(exc)[:180]}'
+            _LOGGER.warning('Solar estimator reset completed but immediate forecast rebuild failed: %s', error)
+            _record_system_event('warning', 'solar-estimator', 'Solar estimator reset; fresh forecast is pending.', error)
+        payload = _solar_forecast_payload(error)
+        payload.update({'rebuilt': True, 'forecast_refreshed': refreshed,
+                        'cleared_forecast_records': forecast_count,
+                        'cleared_learning_bands': learning_count,
+                        'estimator_reset_at': reset_at,
+                        'preserved_measured_energy_samples': True,
+                        'preserved_energy_configuration': True})
+        _record_system_event('info', 'solar-estimator', 'Solar estimator rebuilt.',
+                             f'Cleared {forecast_count} forecast records and {learning_count} learning bands; raw Home Assistant measurements and energy configuration were preserved.')
+        return payload
 
 
 @app.get('/api/energy/overview')
