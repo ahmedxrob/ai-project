@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.2.2'
+APP_VERSION = '3.2.3'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -7399,15 +7399,13 @@ async def _ha_read_all_states() -> list[dict[str, Any]]:
 
 
 async def _mikasa_live_energy_reply() -> str:
-    """Build a conversational live power summary from validated HA sensor mappings."""
+    """Return a concise, friendly live home-energy snapshot from mapped HA sensors."""
     if not _ha_api_ready():
-        return ("I can't reach Home Assistant yet, love. 💗 Enable Home Assistant API access "
-                "for the XROB add-on, then try the Live energy button again.")
+        return "I can't reach Home Assistant right now, love. Check the connection and tap Energy again. 💚"
     try:
         states = await _ha_read_all_states()
     except Exception:
-        return ("I couldn't read Home Assistant just now, love. 💗 Your XROB data is safe; "
-                "please check that Home Assistant is online and try again.")
+        return "Home Assistant isn't responding just now, love. Your saved data is safe — try Energy again in a moment. 💚"
 
     candidates = _energy_sensor_candidates(states)
     detected = _detect_energy_sensors(candidates)
@@ -7421,18 +7419,17 @@ async def _mikasa_live_energy_reply() -> str:
 
     def power(value: float | None) -> str:
         if value is None:
-            return 'Not mapped'
+            return '—'
         magnitude = abs(value)
         return f'{magnitude / 1000:.2f} kW' if magnitude >= 1000 else f'{magnitude:.0f} W'
 
     def signed_power(value: float | None) -> str:
         if value is None:
-            return 'Not mapped'
-        magnitude = abs(value)
-        return f'{value:+.2f} kW' if magnitude >= 1000 else f'{value:+.0f} W'
+            return '—'
+        return f'{value:+.2f} kW' if abs(value) >= 1000 else f'{value:+.0f} W'
 
-    def scalar(value: float | None, unit: str, digits: int = 1) -> str:
-        return 'Not mapped' if value is None else f'{value:.{digits}f} {unit}'
+    def scalar(value: float | None, unit: str, digits: int = 1) -> str | None:
+        return None if value is None else f'{value:.{digits}f} {unit}'
 
     pv = readings.get('pv_power')
     load = readings.get('load_power')
@@ -7440,78 +7437,73 @@ async def _mikasa_live_energy_reply() -> str:
     charge = readings.get('battery_charging_power')
     discharge = readings.get('battery_discharging_power')
     signed = readings.get('battery_power')
-    soc = readings.get('battery_soc')
-    voltage = readings.get('battery_voltage')
-    current = readings.get('battery_current')
+    soc = scalar(readings.get('battery_soc'), '%', 0)
+    voltage = scalar(readings.get('battery_voltage'), 'V', 2)
+    current = scalar(readings.get('battery_current'), 'A', 1)
 
     if grid is None:
-        grid_line = 'Not mapped'
-        grid_route = 'Grid route is not confirmed because its sensor is not mapped.'
+        grid_text = 'not mapped'
+        grid_import = False
     elif grid < -1:
-        grid_line = f'{signed_power(grid)} · negative reading; sign convention needs checking'
-        grid_route = 'The grid sensor is negative, so I am not guessing whether that means export or import.'
+        grid_text = f'{signed_power(grid)} · sign unclear'
+        grid_import = False
     elif grid > 5:
-        grid_line = f'{power(grid)} importing'
-        grid_route = f'⚡ Grid → inverter · {power(grid)} imported'
+        grid_text = f'{power(grid)} importing'
+        grid_import = True
     else:
-        grid_line = f'{power(grid)} · no meaningful import'
-        grid_route = 'No meaningful grid import is being reported.'
+        grid_text = 'not importing'
+        grid_import = False
 
-    battery_routes: list[str] = []
+    battery_direction = 'unknown'
+    battery_power_text = 'not mapped'
     if charge is not None or discharge is not None:
         if (charge is not None and charge < -1) or (discharge is not None and discharge < -1):
-            battery_line = 'Direction needs checking · a dedicated charge/discharge sensor is negative'
-            battery_routes.append('🔋 Battery direction is not shown until the sensor sign is verified.')
+            battery_power_text = 'direction unclear'
         elif charge is not None and charge > 5 and (discharge is None or charge >= discharge):
-            battery_line = f'Charging · {power(charge)}'
-            battery_routes.append(f'⚡ Inverter → battery · {power(charge)} charging')
+            battery_direction = 'charging'
+            battery_power_text = f'charging · {power(charge)}'
         elif discharge is not None and discharge > 5:
-            battery_line = f'Discharging · {power(discharge)}'
-            battery_routes.append(f'🔋 Battery → inverter · {power(discharge)} discharging')
+            battery_direction = 'discharging'
+            battery_power_text = f'discharging · {power(discharge)}'
         else:
-            battery_line = 'Idle · no meaningful charge or discharge'
-            battery_routes.append('🔋 Battery ↔ inverter · idle')
+            battery_direction = 'idle'
+            battery_power_text = 'idle'
     elif signed is not None:
-        battery_line = f'{signed_power(signed)} · direction not assumed from this signed sensor'
-        battery_routes.append('🔋 Battery power is available, but its direction is not assumed.')
-    else:
-        battery_line = 'Not mapped'
-        battery_routes.append('🔋 Battery flow is not confirmed; map the dedicated charge/discharge sensors.')
-
-    flow_lines = []
-    if pv is not None:
-        flow_lines.append(f'☀️ Solar → inverter · {power(pv)}' if pv > 5 else '☀️ Solar → inverter · no meaningful PV output')
-    else:
-        flow_lines.append('☀️ Solar power is not mapped.')
-    flow_lines.append(grid_route)
-    if load is not None:
-        flow_lines.append(f'🏠 Inverter → house · {power(load)}' if load > 5 else '🏠 House load · no meaningful demand reading')
-    else:
-        flow_lines.append('🏠 House load is not mapped.')
-    flow_lines.extend(battery_routes)
+        battery_power_text = f'{signed_power(signed)} · direction unknown'
 
     mapped_count = sum(readings.get(field) is not None for field in (
         'pv_power', 'load_power', 'grid_power', 'battery_soc', 'battery_voltage',
         'battery_current', 'battery_charging_power', 'battery_discharging_power', 'battery_power'))
     if mapped_count == 0:
-        return ("I can open the live energy view, but Home Assistant hasn't supplied any usable "
-                "mapped readings yet. Open XROB → Settings → Energy & Solar and check the sensor mappings, love. 💗")
+        return "I opened the energy check, but Home Assistant hasn't returned any mapped readings yet. Check Settings → Energy & Solar, then tap Energy again. 💚"
+
+    battery_details = [part for part in (voltage, soc, current) if part]
+    battery_line = battery_power_text
+    if battery_details:
+        battery_line += ' · ' + ' · '.join(battery_details)
+
+    flow = []
+    if pv is not None and pv > 5:
+        flow.append('solar is feeding the inverter')
+    if grid_import:
+        flow.append('the grid is helping')
+    if load is not None and load > 5:
+        flow.append('the inverter is supplying the house')
+    if battery_direction == 'charging':
+        flow.append('the battery is charging')
+    elif battery_direction == 'discharging':
+        flow.append('the battery is supporting the inverter')
+    if not flow:
+        flow_text = 'No active direction can be confirmed from the current readings.'
+    else:
+        flow_text = '; '.join(flow).capitalize() + '.'
 
     return (
-        "Here's what your home is doing right now, love. 💗\n\n"
-        "⚡ LIVE POWER\n"
-        f"☀️ Solar PV: {power(pv)}\n"
-        f"🏠 House load: {power(load)}\n"
-        f"⚡ Grid: {grid_line}\n"
+        "Here's your home energy right now, love. ☀️\n\n"
+        f"☀️ Solar: {power(pv)}   ·   🏠 Home: {power(load)}\n"
+        f"⚡ Grid: {grid_text}\n"
         f"🔋 Battery: {battery_line}\n\n"
-        "🔋 BATTERY DETAILS\n"
-        f"State of charge: {scalar(soc, '%', 0)}\n"
-        f"Voltage: {scalar(voltage, 'V', 2)}\n"
-        f"Current: {scalar(current, 'A', 2)}\n\n"
-        "↪ POWER FLOW\n"
-        + "\n".join(flow_lines)
-        + "\n\nThese are the latest Home Assistant sensor readings. I only describe a direction "
-          "when the mapped sensor confirms it, so I won't guess about battery or grid flow. 💗"
+        f"↪ {flow_text} 💚"
     )
 
 
@@ -9494,7 +9486,6 @@ def _telegram_main_keyboard() -> dict:
             [{'text': '💳 Bills'}],
             [{'text': '➕ Add income'}, {'text': '➖ Add expense'}],
             [{'text': '📈 Fitness week'}, {'text': '💰 Financials'}],
-            [{'text': '☀️ Live energy'}],
         ],
         'resize_keyboard': True,
         'is_persistent': True,
@@ -9518,6 +9509,7 @@ _TELEGRAM_CALLBACK_COMMANDS = {
     'xrob:income': '/income',
     'xrob:expense': '/expense',
     'xrob:finance': '/finance',
+    # Keep old inline-message callbacks working after the new Menu-button rollout.
     'xrob:energy': '/energy',
 }
 
@@ -9531,7 +9523,6 @@ def _telegram_inline_menu_keyboard() -> dict:
         (('💳 Bills', 'xrob:bills'),),
         (('➕ Add income', 'xrob:income'), ('➖ Add expense', 'xrob:expense')),
         (('📈 Fitness week', 'xrob:fitness'), ('💰 Financials', 'xrob:finance')),
-        (('☀️ Live energy', 'xrob:energy'),),
         (('📊 XROB status', 'xrob:status'),),
     )
     buttons = [[{'text': label, 'callback_data': data} for label, data in row] for row in rows]
@@ -9700,6 +9691,16 @@ async def _telegram_process_callback(client, update: dict[str, Any], keyboard: d
     return _telegram_commit_offset(update_id)
 
 
+async def _telegram_enable_commands_menu(client: Any) -> bool:
+    """Make Telegram's actual Menu button open the registered command list."""
+    response = await client.post(
+        f'https://api.telegram.org/bot{TOKEN}/setChatMenuButton',
+        json={'menu_button': {'type': 'commands'}},
+    )
+    _telegram_response_data(response, 'setChatMenuButton')
+    return True
+
+
 def _telegram_bot_commands() -> list[dict[str, str]]:
     """Expose a short Telegram command list; advanced commands remain available by typing them."""
     return [
@@ -9715,7 +9716,7 @@ def _telegram_bot_commands() -> list[dict[str, str]]:
         {'command': 'income', 'description': 'Quickly add income'},
         {'command': 'expense', 'description': 'Quickly add an expense'},
         {'command': 'finance', 'description': 'Show this week’s finances'},
-        {'command': 'energy', 'description': 'Show live home power flow and battery readings'},
+        {'command': 'energy', 'description': 'Live home energy'},
         {'command': 'documents', 'description': 'Show document expiry dates'},
         {'command': 'status', 'description': 'Show XROB status'},
         {'command': 'analyse', 'description': 'Analyse your last 7 days of XROB data'},
@@ -9764,11 +9765,7 @@ async def telegram_poll():
 
     async with httpx.AsyncClient(timeout=40) as client:
         retry_delay = 2
-        try:
-            setup = await client.post(f'https://api.telegram.org/bot{TOKEN}/setMyCommands', json={'commands': commands})
-            _telegram_response_data(setup, 'setMyCommands')
-        except Exception as exc:
-            print(f'Telegram command-menu setup warning: {exc}', flush=True)
+        menu_setup_retry_at = 0.0
 
         # Keep the Telegram bot profile aligned with Mikasa's local persona identity.
         # A profile update failure must never prevent polling or reminders.
@@ -9785,6 +9782,20 @@ async def telegram_poll():
                 print(f'Telegram {method} profile warning: {exc}', flush=True)
 
         while True:
+            if clock.monotonic() >= menu_setup_retry_at:
+                try:
+                    setup = await client.post(
+                        f'https://api.telegram.org/bot{TOKEN}/setMyCommands',
+                        json={'commands': commands},
+                    )
+                    _telegram_response_data(setup, 'setMyCommands')
+                    await _telegram_enable_commands_menu(client)
+                    menu_setup_retry_at = clock.monotonic() + 6 * 60 * 60
+                except Exception as exc:
+                    # Telegram may not be reachable when HA starts. Retry the real
+                    # Menu-button setup later without blocking message polling.
+                    print(f'Telegram command-menu setup warning: {exc}', flush=True)
+                    menu_setup_retry_at = clock.monotonic() + 300
             try:
                 response = await client.get(
                     f'https://api.telegram.org/bot{TOKEN}/getUpdates',
