@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.2.4'
+APP_VERSION = '3.2.5'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -7611,7 +7611,10 @@ def _energy_power_history(hours: int = 12) -> list[dict[str, Any]]:
                 'sampled_at': str(sample.get('sampled_at') or ''),
                 'pv_power_w': round(float(sample['pv_power_w']), 1) if sample.get('pv_power_w') is not None else None,
                 'load_power_w': round(float(sample['load_power_w']), 1) if sample.get('load_power_w') is not None else None,
-                'grid_power_w': round(max(0.0, float(sample['grid_power_w'])), 1) if sample.get('grid_power_w') is not None else None,
+                # Preserve the raw signed grid reading. Clamping negative values to
+                # zero made the history graph falsely report 0 W import when the
+                # integration may actually be reporting export or another sign convention.
+                'grid_power_w': round(float(sample['grid_power_w']), 1) if sample.get('grid_power_w') is not None else None,
             })
         except (TypeError, ValueError, OverflowError):
             continue
