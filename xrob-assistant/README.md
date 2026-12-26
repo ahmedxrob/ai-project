@@ -1,26 +1,19 @@
-# XROB Assistant 3.2.7
+# XROB Assistant 3.2.11
 
-## 3.2.7 release highlights
+## 3.2.11 Mikasa single-file architecture
 
-- Removes the awkward `DC ↔ AC` text from the live energy topology. The MUST inverter is now represented by its custom SVG power-hub icon, a compact `ACTIVE` / `STANDBY` / `WAITING` status, and a simple routing description.
-- Makes live power direction much easier to read: connector lanes are wider, arrowheads are larger and brighter, three staggered moving particles trace active routes, battery-discharge animation reverses direction, and warning/unknown paths remain visually distinct.
-- Enriches Solar Outlook with an estimated peak-to-array-rating indicator and a daylight cloud-cover meter, plus clearer plain-language weather context. These indicators are derived only from the existing forecast fields; missing capacity or weather values show an unavailable state rather than fabricated values.
-- Refines the forecast hero, sun/orbit animation, metric surfaces, hover feedback and responsive behavior across desktop, tablet and narrow mobile layouts.
-- Honors `prefers-reduced-motion` by disabling decorative motion while retaining clear static route arrows and state indicators.
-- Preserves the solar estimator rebuild behavior introduced in 3.2.6, add-on port `8090`, Home Assistant mappings, and the existing SQLite database. No manual migration is required.
-
-## Validation
-
-- **102 offline regression tests passed** across 11 focused modules covering energy flow/sensors, the Overview, Planner and finance, Mikasa/Telegram presentation, release integrity, estimator rebuild/reset behavior, and the new 3.2.7 flow/forecast UI.
-- Component-level headless Chromium checks at 1440 px, 1024 px, 390 px and 320 px verified the energy topology and Solar Outlook card. The responsive preview had no horizontal document overflow and reported no browser JavaScript errors.
-- Python compilation, inline JavaScript syntax checks, CSS parsing, YAML parsing, HTML ID uniqueness, and ZIP integrity checks passed.
-- `test_telegram_ux.py` was not included in the offline pass count because its setup performs Telegram profile and scheduler network requests. Live Home Assistant readings, actual Telegram delivery, and the final UI on the target HAOS host still require post-installation verification.
-
-See `GITHUB_CHANGE_REPORT_3.2.7.md` for the exact modified/added/deleted path report and validation details.
+- Removes the separate `mikasa_runtime.py` module and its Settings updater. Mikasa's personality, command routing, Telegram/web replies, live-energy response, learned-reply handling, phrase normalization, activity classification, response variation and capability catalog are consolidated into the existing `rootfs/mikasa_persona.py`.
+- Keeps Mikasa independently upgradeable: Settings → Mikasa → Check for updates fetches, validates, backs up and atomically replaces only `/config/mikasa_persona.py`. Main XROB, its database and settings are not upgraded by a persona-only update.
+- Adds a compatibility migration for older installs: if `/config/mikasa_persona.py` contains only the older personality layer, the add-on backs it up and appends the bundled conversation engine into that same file. A legacy `/config/mikasa_runtime.py` is backed up and retired only after the single-file persona has passed its full engine validation. The obsolete file is never loaded by this release.
+- Retains the previous conversation engine behavior and the existing persistent learning tables; no user learning records are discarded.
 
 ## Compatibility
 
-- Existing data and add-on options are preserved.
-- Port `8090` is unchanged.
-- Database schema and stored energy history are unchanged by this release.
-- The estimator reset remains user-triggered and is not run during installation.
+- Add-on port remains `8090`.
+- Existing SQLite database, Mikasa learning/knowledge tables, photos, energy history, HA sensor mappings, estimator settings and battery configuration are preserved.
+- The new persona file is version `12.3.0`, with embedded conversation engine version `1.3.0`. The persona updater validates both APIs before replacing the file.
+- A legacy `mikasa_persona.py` is backed up to `/config/backups/mikasa_persona/` before its engine is merged in place. A legacy `mikasa_runtime.py` is copied to `/config/backups/retired_mikasa_runtime/` before its active copy is removed. No database, learning rows or finance data are removed.
+
+## Validation
+
+The release report lists the exact changed/added/deleted paths and test results. Live HAOS and Telegram delivery still require verification on the user's installation.
