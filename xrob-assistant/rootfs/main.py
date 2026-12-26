@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.2.0'
+APP_VERSION = '3.2.1'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -7101,7 +7101,7 @@ async def _ha_core_request(method: str, path: str, json_body: dict | None = None
 ENERGY_SENSOR_FIELDS = (
     'pv_power', 'load_power', 'grid_power', 'battery_soc',
     'battery_voltage', 'battery_current', 'battery_charging_power', 'battery_discharging_power',
-    'battery_power', 'pv_energy_today', 'load_energy_today', 'total_energy',
+    'battery_power', 'pv_energy_today', 'load_energy_today', 'pv_forecast_today', 'total_energy',
 )
 ENERGY_SENSOR_LABELS = {
     'pv_power': 'Solar / PV power',
@@ -7113,8 +7113,9 @@ ENERGY_SENSOR_LABELS = {
     'battery_charging_power': 'Battery charging power',
     'battery_discharging_power': 'Battery discharging power',
     'battery_power': 'Battery power (signed fallback)',
-    'pv_energy_today': 'Solar energy today',
+    'pv_energy_today': 'Solar energy today (measured)',
     'load_energy_today': 'Consumption today',
+    'pv_forecast_today': 'Solar forecast today (estimated)',
     'total_energy': 'Total energy (lifetime meter)',
 }
 ENERGY_CONFIG_DEFAULTS = {key: '' for key in ENERGY_SENSOR_FIELDS}
@@ -7195,7 +7196,7 @@ def _detect_energy_sensors(candidates: list[dict[str, Any]]) -> dict[str, str]:
     preferred_entities = {
         'pv_power': 'sensor.pv_power',
         'load_power': 'sensor.load_power',
-        'grid_power': 'sensor.grid_power_import',
+        'grid_power': 'sensor.grid_power',
         'battery_soc': 'sensor.battery_soc',
         'battery_charging_power': 'sensor.battery_charging',
         'battery_discharging_power': 'sensor.battery_discharging',
@@ -7244,13 +7245,13 @@ def _detect_energy_sensors(candidates: list[dict[str, Any]]) -> dict[str, str]:
             elif field in ('pv_energy_today', 'load_energy_today'):
                 if unit not in ('kwh', 'wh', 'mwh') or dc not in ('', 'energy'):
                     continue
-                # A lifetime/cumulative counter must never be interpreted as a
-                # today counter merely because its name contains "solar" or
-                # "load". Require an explicit daily/reset-period marker.
+                # Forecasts and estimates are not measured production. They
+                # have their own field so the UI never reports them as actual.
                 tokens = set(re.findall(r'[a-z0-9]+', label))
+                forecast_named = bool(tokens.intersection({'forecast', 'predicted', 'prediction', 'estimate', 'estimated', 'solcast'}))
                 daily_named = bool(tokens.intersection({'today', 'daily', 'day'}))
                 lifetime_named = bool(tokens.intersection({'lifetime', 'cumulative', 'ever', 'since', 'installed'}))
-                if not daily_named or lifetime_named:
+                if not daily_named or lifetime_named or forecast_named:
                     continue
                 if field == 'pv_energy_today':
                     solar_named = bool(tokens.intersection({'solar', 'photovoltaic', 'pv'}))
@@ -7266,6 +7267,19 @@ def _detect_energy_sensors(candidates: list[dict[str, Any]]) -> dict[str, str]:
                 if 'today' in tokens: score += 3
                 if str(item.get('state_class') or '').casefold() in ('total', 'total_increasing'):
                     score += 2
+            elif field == 'pv_forecast_today':
+                if unit not in ('kwh', 'wh', 'mwh') or dc not in ('', 'energy'):
+                    continue
+                tokens = set(re.findall(r'[a-z0-9]+', label))
+                forecast_named = bool(tokens.intersection({'forecast', 'predicted', 'prediction', 'estimate', 'estimated', 'solcast'}))
+                daily_named = bool(tokens.intersection({'today', 'daily', 'day'}))
+                solar_named = bool(tokens.intersection({'solar', 'photovoltaic', 'pv', 'solcast'}))
+                lifetime_named = bool(tokens.intersection({'lifetime', 'cumulative', 'ever', 'since', 'installed'}))
+                if not (forecast_named and daily_named and solar_named) or lifetime_named:
+                    continue
+                score += 16
+                if 'today' in tokens: score += 3
+                if 'solcast' in tokens: score += 5
             elif field == 'total_energy':
                 if unit not in ('kwh', 'wh', 'mwh'): continue
                 if any(token in label for token in ('today', 'daily', 'day')): continue
@@ -7291,8 +7305,11 @@ def _energy_daily_mapping_error(item: dict[str, Any] | None) -> str:
     label = f'{entity} {name}'.casefold().replace('_', ' ').replace('-', ' ')
     tokens = set(re.findall(r'[a-z0-9]+', label))
     lifetime_named = bool(tokens.intersection({'lifetime', 'cumulative', 'ever', 'installed'}))
+    forecast_named = bool(tokens.intersection({'forecast', 'predicted', 'prediction', 'estimate', 'estimated', 'solcast'}))
     daily_named = bool(tokens.intersection({'today', 'daily', 'day'}))
     state_class = str(attributes.get('state_class') or '').casefold()
+    if forecast_named:
+        return 'This is a forecast/estimated value, not measured solar production. Map it to Solar forecast today (estimated).'
     if lifetime_named or ('total' in tokens and not daily_named):
         return 'This looks like a lifetime/cumulative energy counter, not a today-only sensor.'
     # Home Assistant's total_increasing sensors are normally cumulative meters.
@@ -7303,6 +7320,45 @@ def _energy_daily_mapping_error(item: dict[str, Any] | None) -> str:
             return 'This energy counter does not identify a daily reset period. Select a sensor named Today or Daily, or leave this field empty.'
         return 'The sensor name does not identify a daily reset period. Select a sensor named Today or Daily, or leave this field empty.'
     return ''
+
+
+def _energy_forecast_mapping_error(item: dict[str, Any] | None) -> str:
+    if not isinstance(item, dict):
+        return ''
+    attributes = item.get('attributes') or {}
+    entity = str(item.get('entity_id') or '')
+    name = str(attributes.get('friendly_name') or '')
+    label = f'{entity} {name}'.casefold().replace('_', ' ').replace('-', ' ')
+    tokens = set(re.findall(r'[a-z0-9]+', label))
+    forecast_named = bool(tokens.intersection({'forecast', 'predicted', 'prediction', 'estimate', 'estimated', 'solcast'}))
+    daily_named = bool(tokens.intersection({'today', 'daily', 'day'}))
+    solar_named = bool(tokens.intersection({'solar', 'photovoltaic', 'pv', 'solcast'}))
+    lifetime_named = bool(tokens.intersection({'lifetime', 'cumulative', 'ever', 'since', 'installed'}))
+    if not forecast_named:
+        return 'This does not appear to be a forecast sensor. Choose an entity named Forecast, Predicted or Solcast.'
+    if not daily_named:
+        return 'This forecast does not identify today. Choose a Today/Daily forecast or leave this field empty.'
+    if not solar_named:
+        return 'This forecast does not appear to describe solar/PV production.'
+    if lifetime_named:
+        return 'A lifetime/cumulative counter cannot be used as a daily forecast.'
+    return ''
+
+
+
+def _energy_effective_sensor_config(saved: dict[str, Any], detected: dict[str, str],
+                                    states_by_id: dict[str, dict[str, Any]]) -> dict[str, str]:
+    """Return usable mappings; invalid legacy mappings fall back to safe suggestions."""
+    config = {field: str(saved.get(field) or detected.get(field) or '') for field in ENERGY_SENSOR_FIELDS}
+    for field, validator in (
+        ('pv_energy_today', _energy_daily_mapping_error),
+        ('load_energy_today', _energy_daily_mapping_error),
+        ('pv_forecast_today', _energy_forecast_mapping_error),
+    ):
+        entity_id = config.get(field, '')
+        if entity_id and validator(states_by_id.get(entity_id)):
+            config[field] = str(detected.get(field) or '')
+    return config
 
 
 def _energy_read_value(states_by_id: dict[str, dict[str, Any]], entity_id: str, kind: str) -> float | None:
@@ -7329,7 +7385,7 @@ def _energy_read_value(states_by_id: dict[str, dict[str, Any]], entity_id: str, 
         if unit == 'a': return value
         if unit == 'ma': return value / 1000
         return None
-    if kind in ('pv_energy_today', 'load_energy_today', 'total_energy'):
+    if kind in ('pv_energy_today', 'load_energy_today', 'pv_forecast_today', 'total_energy'):
         if unit == 'kwh': return max(0.0, value)
         if unit == 'wh': return max(0.0, value / 1000)
         if unit == 'mwh': return max(0.0, value * 1000)
@@ -7707,8 +7763,13 @@ async def home_assistant_energy_sensors():
     try:
         states = await _ha_read_all_states()
         candidates = _energy_sensor_candidates(states)
-        return {'connected': True, 'sensors': candidates, 'config': _energy_config(),
-                'suggested_config': _detect_energy_sensors(candidates), 'message': 'Home Assistant sensors loaded.'}
+        saved = _energy_config()
+        detected = _detect_energy_sensors(candidates)
+        by_id = {str(item.get('entity_id')): item for item in states if item.get('entity_id')}
+        effective = _energy_effective_sensor_config(saved, detected, by_id)
+        return {'connected': True, 'sensors': candidates, 'config': saved,
+                'effective_config': effective, 'suggested_config': detected,
+                'message': 'Home Assistant sensors loaded.'}
     except Exception as exc:
         return {'connected': False, 'sensors': [], 'config': _energy_config(), 'suggested_config': {},
                 'message': f'{type(exc).__name__}: {str(exc)[:220]}'}
@@ -7739,6 +7800,10 @@ async def save_energy_config(payload: Payload):
                 daily_error = _energy_daily_mapping_error(available[entity_id])
                 if daily_error:
                     raise HTTPException(400, f'{ENERGY_SENSOR_LABELS[field]}: {daily_error}')
+            elif field == 'pv_forecast_today':
+                forecast_error = _energy_forecast_mapping_error(available[entity_id])
+                if forecast_error:
+                    raise HTTPException(400, f'{ENERGY_SENSOR_LABELS[field]}: {forecast_error}')
             normalized = _energy_read_value(available, entity_id, field)
             if normalized is None:
                 raise HTTPException(400, f'{ENERGY_SENSOR_LABELS[field]} has an unsupported or non-numeric unit.')
@@ -7871,8 +7936,8 @@ async def home_assistant_energy_dashboard():
         candidates = _energy_sensor_candidates(states)
         detected = _detect_energy_sensors(candidates)
         saved = _energy_config()
-        config = {field: saved.get(field) or detected.get(field, '') for field in ENERGY_SENSOR_FIELDS}
         by_id = {str(item.get('entity_id')): item for item in states if item.get('entity_id')}
+        config = _energy_effective_sensor_config(saved, detected, by_id)
         readings = {field: _energy_read_value(by_id, str(config.get(field) or ''), field) for field in ENERGY_SENSOR_FIELDS}
         readings['entities'] = config.copy()
         await _capture_energy_sample(states=states, force=False)
@@ -7883,10 +7948,22 @@ async def home_assistant_energy_dashboard():
         load_daily_sensor = readings.get('load_energy_today')
         pv_sensor_entity = str(config.get('pv_energy_today') or '')
         load_sensor_entity = str(config.get('load_energy_today') or '')
+        pv_forecast_entity = str(config.get('pv_forecast_today') or '')
         pv_sensor_item = by_id.get(pv_sensor_entity) if pv_sensor_entity else None
         load_sensor_item = by_id.get(load_sensor_entity) if load_sensor_entity else None
+        pv_forecast_item = by_id.get(pv_forecast_entity) if pv_forecast_entity else None
         pv_sensor_warning = _energy_daily_mapping_error(pv_sensor_item)
+        if not pv_sensor_entity and saved.get('pv_energy_today'):
+            legacy_pv_item = by_id.get(str(saved.get('pv_energy_today')))
+            pv_sensor_warning = _energy_daily_mapping_error(legacy_pv_item) or 'The previous measured-PV mapping is no longer usable; select a measured daily sensor or leave it empty.'
         load_sensor_warning = _energy_daily_mapping_error(load_sensor_item)
+        pv_forecast_warning = _energy_forecast_mapping_error(pv_forecast_item)
+        if pv_forecast_entity and pv_forecast_item is None:
+            pv_forecast_warning = 'The mapped Home Assistant solar forecast entity is no longer available.'
+        elif pv_forecast_entity and readings.get('pv_forecast_today') is None and not pv_forecast_warning:
+            pv_forecast_warning = 'The mapped solar forecast has no valid numeric reading right now.'
+        if pv_forecast_warning:
+            readings['pv_forecast_today'] = None
         if pv_sensor_entity and pv_sensor_item is None:
             pv_sensor_warning = 'The mapped solar daily-energy entity is no longer available in Home Assistant.'
         elif pv_sensor_entity and pv_sensor_item is not None and pv_daily_sensor is None and not pv_sensor_warning:
@@ -7923,7 +8000,7 @@ async def home_assistant_energy_dashboard():
         power_history = _energy_power_history(12)
         insights = []
         if not config.get('pv_power') and not config.get('pv_energy_today'):
-            insights.append({'kind': 'setup', 'title': 'Connect your solar sensor', 'text': 'Choose a PV power or daily solar-energy sensor below to start tracking production.'})
+            insights.append({'kind': 'setup', 'title': 'Connect your solar sensor', 'text': 'Choose a live PV power sensor for measured production, and keep forecast sensors in the separate estimated forecast field.'})
         elif samples_today < 3 and readings.get('pv_power') is not None:
             insights.append({'kind': 'info', 'title': 'Learning your solar pattern', 'text': 'XROB is collecting readings. Daily kWh estimates become more useful after several days of regular samples.'})
         if readings.get('battery_soc') is not None and readings['battery_soc'] <= float(saved.get('battery_min_soc_pct') or 0) + 5:
@@ -7950,6 +8027,10 @@ async def home_assistant_energy_dashboard():
                       'pv_sensor_unit': str((pv_sensor_item or {}).get('attributes', {}).get('unit_of_measurement') or ''),
                       'pv_sensor_state_class': str((pv_sensor_item or {}).get('attributes', {}).get('state_class') or ''),
                       'pv_sensor_warning': pv_sensor_warning,
+                      'pv_forecast_kwh': round(float(readings['pv_forecast_today']), 3) if readings.get('pv_forecast_today') is not None else None,
+                      'pv_forecast_entity': pv_forecast_entity if readings.get('pv_forecast_today') is not None else '',
+                      'pv_forecast_source': 'Home Assistant forecast sensor' if readings.get('pv_forecast_today') is not None else 'not configured',
+                      'pv_forecast_warning': pv_forecast_warning,
                       'load_sensor_entity': load_sensor_entity if load_daily_sensor is not None else '',
                       'load_sensor_unit': str((load_sensor_item or {}).get('attributes', {}).get('unit_of_measurement') or ''),
                       'load_sensor_state_class': str((load_sensor_item or {}).get('attributes', {}).get('state_class') or ''),
