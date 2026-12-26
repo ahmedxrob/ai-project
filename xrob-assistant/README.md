@@ -1,4 +1,4 @@
-# XROB Assistant 3.0.6
+# XROB Assistant 3.0.8
 
 A local-first Home Assistant add-on for personal planning, routines, meals, fitness, bills, finance tracking, solar-energy monitoring and the Mikasa Telegram companion.
 
@@ -58,3 +58,14 @@ python -m compileall -q rootfs tests
 Targeted 3.0.6 verification covers the existing forecast schema (without a `predicted_kw` column), Energy overview response, removal of the Overview transactions card, the two-row Finance viewport, signed iPhone NFC completion, duplicate-scan behavior, key rotation and Home Assistant ingress URL preservation. Five finance-category regression checks and 65 Overview/Energy/NFC/UI regression checks pass. Broader legacy tests are present; in this environment, the complete test runner printed all test outcomes but did not exit cleanly, so a clean full-suite shutdown remains unverified.
 
 Static release checks also verify the inline JavaScript bundle, Python compilation, unique HTML IDs, version consistency, and archive integrity. A live Home Assistant deployment, actual inverter and physical iPhone NFC scan still need to be checked on the target devices after installation.
+
+
+## 3.0.8 Planner and Overview improvements
+
+- Removed the duplicate legacy Planner calendar renderer that shadowed the compact `+N` overflow display.
+- Calendar month data now covers all 42 visible grid dates, including adjacent-month spillover days.
+- Added date-specific income/expense transactions and routine completion history with source labels (You, Mikasa, iPhone NFC, Home Assistant).
+- Added stable transaction-time ordering to Planner entries.
+- Rebuilt Overview into a responsive three-column card grid with a full-width agenda and consistent card spacing.
+- Solar Overview now shows expected daily energy, PV array capacity, strongest production hour/time, cloud cover and daylight-hour context instead of the unhelpful forecast-row count.
+- Kept the 3.0.6 Energy SQL compatibility fix and existing database structures intact.
