@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.0.5'
+APP_VERSION = '3.0.6'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -1303,7 +1303,7 @@ async def add_security_and_cache_headers(request, call_next):
     SYSTEM_RUNTIME['last_request_at'] = datetime.now().astimezone().isoformat(timespec='seconds')
     if AUTH_ENABLED:
         path = request.url.path
-        allowed = path in {'/login', '/api/auth/login', '/api/auth/session', '/api/routines/nfc/iphone/complete'} or path.startswith('/static/')
+        allowed = path in {'/login', '/api/auth/login', '/api/auth/session', '/api/routines/nfc/iphone/complete'} or path.startswith('/api/routines/nfc/iphone/scan/') or path.startswith('/static/')
         authenticated = _validate_session_token(request.cookies.get(SESSION_COOKIE_NAME))
         if not allowed and not authenticated:
             if path == '/' or (not path.startswith('/api/') and request.method == 'GET'):
@@ -7663,7 +7663,11 @@ async def home_assistant_solar_forecast(force: bool = False):
 @app.get('/api/energy/overview')
 def home_assistant_energy_overview():
     tomorrow = (datetime.now().astimezone().date()+timedelta(days=1)).isoformat()
-    forecast = rows('''SELECT target_hour,predicted_kw,predicted_kwh,cloud_cover_pct,irradiance_wm2
+    # Forecast rows store hourly energy as predicted_kwh. For a one-hour
+    # interval its numeric value is also the interval-average kW; expose that
+    # as an SQL alias rather than querying a non-existent database column.
+    forecast = rows('''SELECT target_hour,predicted_kwh AS predicted_kw,predicted_kwh,
+                              cloud_cover_pct,irradiance_wm2
                        FROM ha_solar_forecasts WHERE substr(target_hour,1,10)=? ORDER BY target_hour''', (tomorrow,))
     daylight = [item for item in forecast if float(item.get('irradiance_wm2') or 0) >= 25]
     peak = max(forecast, key=lambda item: float(item.get('predicted_kw') or 0), default=None)
@@ -7765,6 +7769,61 @@ def _iphone_nfc_token(create: bool = True) -> str:
     return token
 
 
+def _iphone_nfc_signature(routine_id: int, create_token: bool = False) -> str:
+    """Return a routine-scoped capability signature without exposing the master token."""
+    token = _iphone_nfc_token(create=create_token)
+    if not token:
+        return ''
+    message = f'xrob-iphone-nfc-v1:{int(routine_id)}'.encode('utf-8')
+    return hmac.new(token.encode('utf-8'), message, hashlib.sha256).hexdigest()
+
+
+@app.get('/api/routines/nfc/iphone/link/{routine_id}')
+def iphone_nfc_routine_link(routine_id: int, request: Request):
+    """Create a one-field iPhone Shortcut URL. This route requires app login."""
+    routine = one('SELECT id,name,nfc_tag_id FROM routines WHERE id=?', (routine_id,))
+    if not routine:
+        raise HTTPException(404, 'Routine not found.')
+    if not str(routine.get('nfc_tag_id') or '').strip():
+        raise HTTPException(409, 'Add an iPhone NFC label to this routine first.')
+    signature = _iphone_nfc_signature(routine_id, create_token=True)
+    # url_for preserves an add-on ingress root_path when XROB is opened inside HA.
+    # A plain request.base_url would lose that prefix and produce a broken iPhone link.
+    scan_url = str(request.url_for('iphone_nfc_scan', routine_id=routine_id, signature=signature))
+    return {'url': scan_url, 'method': 'GET', 'routine_name': routine['name'],
+            'message': 'Paste this one URL into Get Contents of URL in your iPhone NFC automation.'}
+
+
+async def _complete_iphone_nfc_routine(routine_id: int) -> dict[str, Any]:
+    routine = one('SELECT id,name,nfc_tag_id FROM routines WHERE id=?', (routine_id,))
+    if not routine:
+        raise HTTPException(404, 'Routine not found.')
+    if not str(routine.get('nfc_tag_id') or '').strip():
+        raise HTTPException(409, 'This routine has not been enabled for iPhone NFC. Add an iPhone tag label first.')
+    stamp = datetime.now().astimezone().isoformat(timespec='seconds')
+    try:
+        result = await _complete_routine_record(routine_id, 'nfc')
+        state = 'already_completed' if result.get('already_completed_today') else 'completed'
+    except Exception:
+        _LOGGER.exception('iPhone NFC routine completion failed for routine %s', routine_id)
+        raise
+    with connect() as c:
+        c.execute('''INSERT INTO ha_tag_scans(tag_id,tag_name,device_id,scanned_at,routine_id,result)
+                     VALUES(?,?,?,?,?,?)''', (str(routine.get('nfc_tag_id') or f'iphone-routine:{routine_id}')[:120], str(routine['name'])[:120], 'iPhone Shortcuts', stamp, routine_id, state))
+        c.execute('DELETE FROM ha_tag_scans WHERE id NOT IN (SELECT id FROM ha_tag_scans ORDER BY id DESC LIMIT 100)')
+    return {'accepted': True, 'result': state, 'routine_id': routine_id, 'routine_name': routine['name'],
+            'message': f"{routine['name']} was {'already completed today' if state == 'already_completed' else 'marked complete'}."}
+
+
+@app.get('/api/routines/nfc/iphone/scan/{routine_id}/{signature}')
+async def iphone_nfc_scan(routine_id: int, signature: str):
+    """iPhone Shortcuts GET endpoint: one pasted URL, no headers or request body."""
+    expected = _iphone_nfc_signature(routine_id, create_token=False)
+    if not expected or not hmac.compare_digest(expected, signature):
+        raise HTTPException(401, 'This iPhone NFC link is invalid or has been rotated. Copy a new link from XROB.')
+    return await _complete_iphone_nfc_routine(routine_id)
+
+
 @app.get('/api/routines/nfc/iphone/settings')
 def iphone_nfc_settings(request: Request, include_token: bool = False):
     token = _iphone_nfc_token(create=include_token)
@@ -7781,7 +7840,7 @@ def iphone_nfc_settings(request: Request, include_token: bool = False):
 def iphone_nfc_rotate_token():
     token = secrets.token_urlsafe(32)
     _telegram_setting_set('iphone_nfc_token', token)
-    return {'status': 'ready', 'message': 'Security token rotated. Copy the setup again for each linked routine.'}
+    return {'status': 'ready', 'message': 'NFC key rotated. Copy fresh scan URLs for each linked routine.'}
 
 
 @app.get('/api/routines/nfc/iphone/status')
@@ -7803,24 +7862,7 @@ async def iphone_nfc_complete(request: Request, payload: Payload):
         routine_id = int(data.get('routine_id'))
     except (TypeError, ValueError, OverflowError):
         raise HTTPException(400, 'A valid routine_id is required.')
-    routine = one("SELECT id,name,nfc_tag_id FROM routines WHERE id=?", (routine_id,))
-    if not routine:
-        raise HTTPException(404, 'Routine not found.')
-    if not str(routine.get('nfc_tag_id') or '').strip():
-        raise HTTPException(409, 'This routine has not been enabled for iPhone NFC. Add an iPhone tag label in the routine settings first.')
-    stamp = datetime.now().astimezone().isoformat(timespec='seconds')
-    try:
-        result = await _complete_routine_record(routine_id, 'nfc')
-        state = 'already_completed' if result.get('already_completed_today') else 'completed'
-    except Exception:
-        _LOGGER.exception('iPhone NFC routine completion failed for routine %s', routine_id)
-        raise
-    with connect() as c:
-        c.execute('''INSERT INTO ha_tag_scans(tag_id,tag_name,device_id,scanned_at,routine_id,result)
-                     VALUES(?,?,?,?,?,?)''', (str(routine.get('nfc_tag_id') or f'iphone-routine:{routine_id}')[:120], str(routine['name'])[:120], 'iPhone Shortcuts', stamp, routine_id, state))
-        c.execute('DELETE FROM ha_tag_scans WHERE id NOT IN (SELECT id FROM ha_tag_scans ORDER BY id DESC LIMIT 100)')
-    return {'accepted': True, 'result': state, 'routine_id': routine_id, 'routine_name': routine['name'],
-            'message': f"{routine['name']} was {'already completed today' if state == 'already_completed' else 'marked complete'}."}
+    return await _complete_iphone_nfc_routine(routine_id)
 
 
 @app.get('/api/home-assistant/status')
