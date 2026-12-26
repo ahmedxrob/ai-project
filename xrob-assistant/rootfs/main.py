@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.0.6'
+APP_VERSION = '3.0.8'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -5318,7 +5318,7 @@ def delete_resource(resource: str, item_id: int, delete_series: bool = Query(Fal
 
 async def _complete_routine_record(routine_id: int, source: str = 'manual') -> dict[str, Any]:
     # Complete a routine from the dashboard or a signed iPhone Shortcuts NFC request.
-    if source not in ('manual', 'nfc'):
+    if source not in ('manual', 'mikasa', 'nfc', 'home_assistant'):
         source = 'manual'
     routine = one('SELECT * FROM routines WHERE id=?', (routine_id,))
     if not routine:
@@ -5698,8 +5698,13 @@ def build_today_agenda(day: date | None = None) -> dict[str, Any]:
                          AND NOT ((lower(r.name) LIKE '%weight%' OR lower(r.name) LIKE '%weigh%')
                                   AND EXISTS (SELECT 1 FROM weights w WHERE w.date=rl.completed_at))
                        ORDER BY r.name,rl.id''', (day_key,)):
-        source = str(log.get('source') or 'manual').replace('_', ' ').title()
-        add('routine-done', int(log['id']), log['name'], f'Routine completed · {source}', 'completed')
+        source = str(log.get('source') or 'manual').strip().lower()
+        source_label = {
+            'manual': 'You', 'mikasa': 'Mikasa', 'nfc': 'iPhone NFC',
+            'home_assistant': 'Home Assistant', 'weight': 'Fitness log',
+            'treadmill': 'Fitness log',
+        }.get(source, source.replace('_', ' ').title() or 'You')
+        add('routine-done', int(log['id']), log['name'], f'Routine completed by {source_label}', 'completed')
 
     for workout in logged_workouts:
         if int(workout['id']) in consumed_workout_ids:
@@ -5735,6 +5740,54 @@ def build_today_agenda(day: date | None = None) -> dict[str, Any]:
 @app.get('/api/agenda/today')
 def today_agenda_endpoint():
     return build_today_agenda()
+
+
+@app.get('/api/planner/calendar-entries')
+def planner_calendar_entries(start_date: str, end_date: str):
+    # Read-only and range-limited: Planner loads only the currently visible month.
+    start = validate_date_field(start_date, 'Calendar start date')
+    end = validate_date_field(end_date, 'Calendar end date')
+    if start > end:
+        raise HTTPException(400, 'Calendar start date must be on or before its end date.')
+    if (date.fromisoformat(end) - date.fromisoformat(start)).days > 62:
+        raise HTTPException(400, 'Calendar range cannot exceed 63 days.')
+
+    with connect() as c:
+        routine_rows = c.execute('''
+            SELECT rl.id,rl.routine_id,rl.completed_at,r.name,COALESCE(rl.source,'manual') AS source
+            FROM routine_logs rl JOIN routines r ON r.id=rl.routine_id
+            WHERE substr(rl.completed_at,1,10) BETWEEN ? AND ?
+              AND COALESCE(rl.source,'manual') NOT IN ('weight','treadmill')
+            ORDER BY rl.completed_at,rl.id
+        ''', (start, end)).fetchall()
+        finance_rows = c.execute('''
+            SELECT t.id,t.transaction_date,t.transaction_time,t.transaction_type,t.amount_mad,t.category,
+                   t.description,a.name AS account_name
+            FROM finance_transactions t
+            JOIN finance_accounts a ON a.id=t.account_id
+            WHERE t.transaction_date BETWEEN ? AND ?
+              AND t.transaction_type IN ('income','expense')
+            ORDER BY t.transaction_date,t.id
+        ''', (start, end)).fetchall()
+
+    actor_labels = {
+        'manual': 'You', 'mikasa': 'Mikasa', 'nfc': 'iPhone NFC',
+        'home_assistant': 'Home Assistant',
+    }
+    routines = []
+    for row in routine_rows:
+        item = dict(row)
+        source = str(item.get('source') or 'manual').strip().lower()
+        item['actor'] = actor_labels.get(source, source.replace('_', ' ').title() or 'You')
+        item['date'] = str(item.get('completed_at') or '')[:10]
+        routines.append(item)
+    finance = []
+    for row in finance_rows:
+        item = dict(row)
+        item['amount_mad'] = round(float(item.get('amount_mad') or 0), 2)
+        finance.append(item)
+    return {'start_date': start, 'end_date': end, 'routine_completions': routines,
+            'financial_transactions': finance}
 
 
 def build_weight_progress() -> dict[str, Any]:
@@ -7672,11 +7725,14 @@ def home_assistant_energy_overview():
     daylight = [item for item in forecast if float(item.get('irradiance_wm2') or 0) >= 25]
     peak = max(forecast, key=lambda item: float(item.get('predicted_kw') or 0), default=None)
     clouds = [float(item['cloud_cover_pct']) for item in daylight if item.get('cloud_cover_pct') is not None]
+    config = _energy_config()
     return {'tomorrow_kwh': round(sum(float(x['predicted_kwh'] or 0) for x in forecast), 2) if forecast else None,
-            'forecast_hours': len(forecast), 'forecast_date': tomorrow,
+            'forecast_hours': len(forecast), 'forecast_daylight_hours': len(daylight),
+            'forecast_date': tomorrow,
             'forecast_peak_kw': round(float(peak['predicted_kw'] or 0), 2) if peak else None,
             'forecast_peak_time': str(peak.get('target_hour') or '')[11:16] if peak else None,
-            'forecast_cloud_pct': round(sum(clouds) / len(clouds)) if clouds else None}
+            'forecast_cloud_pct': round(sum(clouds) / len(clouds)) if clouds else None,
+            'pv_capacity_kw': round(float(config['pv_capacity_kw']), 2)}
 
 
 @app.get('/api/energy/dashboard')
@@ -11250,7 +11306,7 @@ async def _telegram_command_core(text: str) -> str:
             if len(matches) > 1:
                 return 'Which routine did you complete, love? ' + ', '.join(item['name'] for item in matches[:6])
             return f"I couldn't match '{done_name}' to a saved routine. Send Routines to see your list. Nothing was changed. 🤍"
-        updated = await complete_routine(matched['id'])
+        updated = await _complete_routine_record(matched['id'], 'mikasa')
         next_due = _telegram_date_label(updated.get('next_due'))
         event_id = one('SELECT id FROM mikasa_progress_events WHERE event_key=?', (f'routine:{int(matched["id"])}:{date.today().isoformat()}',))
         return mikasa_persona.routine_completed(updated['name'], next_due) + "\n\n" + _mikasa_react_to_progress_event(int(event_id['id']) if event_id else None)
