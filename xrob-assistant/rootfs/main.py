@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.1.4'
+APP_VERSION = '3.2.0'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -7181,6 +7181,7 @@ def _energy_sensor_candidates(states: list[dict[str, Any]]) -> list[dict[str, An
             'name': str(attributes.get('friendly_name') or entity_id)[:120],
             'unit': unit[:24],
             'device_class': str(attributes.get('device_class') or '')[:40],
+            'state_class': str(attributes.get('state_class') or '')[:40],
             'state': value,
         })
     candidates.sort(key=lambda item: (item['name'].casefold(), item['entity_id']))
@@ -7240,20 +7241,31 @@ def _detect_energy_sensors(candidates: list[dict[str, Any]]) -> dict[str, str]:
                 if unit not in ('a', 'ma') and dc != 'current': continue
                 if 'battery' in label and 'current' in label: score += 10
                 elif 'battery' in label: score += 4
-            elif field == 'pv_energy_today':
-                if unit not in ('kwh', 'wh', 'mwh'): continue
-                solar_named = any(token in label for token in ('solar', 'photovoltaic', ' pv ', 'pv '))
-                daily_named = any(token in label for token in ('today', 'daily', 'day'))
-                if solar_named: score += 7
-                if daily_named: score += 5
-                if dc == 'energy' and (solar_named or daily_named): score += 1
-            elif field == 'load_energy_today':
-                if unit not in ('kwh', 'wh', 'mwh'): continue
-                load_named = any(token in label for token in ('load', 'consumption', 'house', 'home energy'))
-                daily_named = any(token in label for token in ('today', 'daily', 'day'))
-                if load_named: score += 7
-                if daily_named: score += 5
-                if dc == 'energy' and (load_named or daily_named): score += 1
+            elif field in ('pv_energy_today', 'load_energy_today'):
+                if unit not in ('kwh', 'wh', 'mwh') or dc not in ('', 'energy'):
+                    continue
+                # A lifetime/cumulative counter must never be interpreted as a
+                # today counter merely because its name contains "solar" or
+                # "load". Require an explicit daily/reset-period marker.
+                tokens = set(re.findall(r'[a-z0-9]+', label))
+                daily_named = bool(tokens.intersection({'today', 'daily', 'day'}))
+                lifetime_named = bool(tokens.intersection({'lifetime', 'cumulative', 'ever', 'since', 'installed'}))
+                if not daily_named or lifetime_named:
+                    continue
+                if field == 'pv_energy_today':
+                    solar_named = bool(tokens.intersection({'solar', 'photovoltaic', 'pv'}))
+                    if not solar_named:
+                        continue
+                    score += 13
+                else:
+                    load_named = bool(tokens.intersection({'load', 'consumption', 'house', 'home'}))
+                    if not load_named:
+                        continue
+                    score += 13
+                if dc == 'energy': score += 2
+                if 'today' in tokens: score += 3
+                if str(item.get('state_class') or '').casefold() in ('total', 'total_increasing'):
+                    score += 2
             elif field == 'total_energy':
                 if unit not in ('kwh', 'wh', 'mwh'): continue
                 if any(token in label for token in ('today', 'daily', 'day')): continue
@@ -7268,6 +7280,29 @@ def _detect_energy_sensors(candidates: list[dict[str, Any]]) -> dict[str, str]:
             chosen[field] = scored[0][1]
             used.add(chosen[field])
     return chosen
+
+
+def _energy_daily_mapping_error(item: dict[str, Any] | None) -> str:
+    if not isinstance(item, dict):
+        return ''
+    attributes = item.get('attributes') or {}
+    entity = str(item.get('entity_id') or '')
+    name = str(attributes.get('friendly_name') or '')
+    label = f'{entity} {name}'.casefold().replace('_', ' ').replace('-', ' ')
+    tokens = set(re.findall(r'[a-z0-9]+', label))
+    lifetime_named = bool(tokens.intersection({'lifetime', 'cumulative', 'ever', 'installed'}))
+    daily_named = bool(tokens.intersection({'today', 'daily', 'day'}))
+    state_class = str(attributes.get('state_class') or '').casefold()
+    if lifetime_named or ('total' in tokens and not daily_named):
+        return 'This looks like a lifetime/cumulative energy counter, not a today-only sensor.'
+    # Home Assistant's total_increasing sensors are normally cumulative meters.
+    # Require an explicit daily/reset-period name before accepting one as a
+    # today-only field, otherwise a valid-looking kWh value can be misleading.
+    if not daily_named:
+        if state_class in ('total', 'total_increasing'):
+            return 'This energy counter does not identify a daily reset period. Select a sensor named Today or Daily, or leave this field empty.'
+        return 'The sensor name does not identify a daily reset period. Select a sensor named Today or Daily, or leave this field empty.'
+    return ''
 
 
 def _energy_read_value(states_by_id: dict[str, dict[str, Any]], entity_id: str, kind: str) -> float | None:
@@ -7297,7 +7332,6 @@ def _energy_read_value(states_by_id: dict[str, dict[str, Any]], entity_id: str, 
     if kind in ('pv_energy_today', 'load_energy_today', 'total_energy'):
         if unit == 'kwh': return max(0.0, value)
         if unit == 'wh': return max(0.0, value / 1000)
-        if unit == 'mwh': return max(0.0, value * 1000)
         if unit == 'mwh': return max(0.0, value * 1000)
         return None
     return None
@@ -7701,6 +7735,10 @@ async def save_energy_config(payload: Payload):
         if entity_id:
             if not entity_id.startswith('sensor.') or entity_id not in available:
                 raise HTTPException(400, f'{ENERGY_SENSOR_LABELS[field]} must be an available Home Assistant sensor.')
+            if field in ('pv_energy_today', 'load_energy_today'):
+                daily_error = _energy_daily_mapping_error(available[entity_id])
+                if daily_error:
+                    raise HTTPException(400, f'{ENERGY_SENSOR_LABELS[field]}: {daily_error}')
             normalized = _energy_read_value(available, entity_id, field)
             if normalized is None:
                 raise HTTPException(400, f'{ENERGY_SENSOR_LABELS[field]} has an unsupported or non-numeric unit.')
@@ -7843,6 +7881,24 @@ async def home_assistant_energy_dashboard():
         today_row = next((item for item in days if item['day'] == today_iso), None) or {'pv_kwh': 0, 'load_kwh': 0, 'grid_import_kwh': 0, 'samples': 0}
         pv_daily_sensor = readings.get('pv_energy_today')
         load_daily_sensor = readings.get('load_energy_today')
+        pv_sensor_entity = str(config.get('pv_energy_today') or '')
+        load_sensor_entity = str(config.get('load_energy_today') or '')
+        pv_sensor_item = by_id.get(pv_sensor_entity) if pv_sensor_entity else None
+        load_sensor_item = by_id.get(load_sensor_entity) if load_sensor_entity else None
+        pv_sensor_warning = _energy_daily_mapping_error(pv_sensor_item)
+        load_sensor_warning = _energy_daily_mapping_error(load_sensor_item)
+        if pv_sensor_entity and pv_sensor_item is None:
+            pv_sensor_warning = 'The mapped solar daily-energy entity is no longer available in Home Assistant.'
+        elif pv_sensor_entity and pv_sensor_item is not None and pv_daily_sensor is None and not pv_sensor_warning:
+            pv_sensor_warning = 'The mapped solar daily-energy sensor has no valid numeric reading right now; sampled power is used until it recovers.'
+        if load_sensor_entity and load_sensor_item is None:
+            load_sensor_warning = 'The mapped house daily-energy entity is no longer available in Home Assistant.'
+        elif load_sensor_entity and load_sensor_item is not None and load_daily_sensor is None and not load_sensor_warning:
+            load_sensor_warning = 'The mapped house daily-energy sensor has no valid numeric reading right now; sampled power is used until it recovers.'
+        if pv_sensor_warning:
+            pv_daily_sensor = None
+        if load_sensor_warning:
+            load_daily_sensor = None
         pv_samples_today = int(today_row.get('pv_samples') or 0)
         load_samples_today = int(today_row.get('load_samples') or 0)
         pv_today = pv_daily_sensor if pv_daily_sensor is not None else (float(today_row.get('pv_kwh') or 0) if pv_samples_today >= 2 else None)
@@ -7890,6 +7946,14 @@ async def home_assistant_energy_dashboard():
                       'pv_samples': pv_samples_today, 'load_samples': load_samples_today,
                       'pv_source': 'daily energy sensor' if pv_daily_sensor is not None else 'sampled power estimate' if pv_today is not None else 'waiting for PV samples',
                       'load_source': 'daily energy sensor' if load_daily_sensor is not None else 'sampled power estimate' if load_today is not None else 'waiting for load samples',
+                      'pv_sensor_entity': pv_sensor_entity if pv_daily_sensor is not None else '',
+                      'pv_sensor_unit': str((pv_sensor_item or {}).get('attributes', {}).get('unit_of_measurement') or ''),
+                      'pv_sensor_state_class': str((pv_sensor_item or {}).get('attributes', {}).get('state_class') or ''),
+                      'pv_sensor_warning': pv_sensor_warning,
+                      'load_sensor_entity': load_sensor_entity if load_daily_sensor is not None else '',
+                      'load_sensor_unit': str((load_sensor_item or {}).get('attributes', {}).get('unit_of_measurement') or ''),
+                      'load_sensor_state_class': str((load_sensor_item or {}).get('attributes', {}).get('state_class') or ''),
+                      'load_sensor_warning': load_sensor_warning,
                       'estimated': pv_daily_sensor is None or load_daily_sensor is None},
             'days': days, 'analysis': {'average_pv_kwh': round(avg_pv, 3) if avg_pv is not None else None,
                                       'average_load_kwh': round(avg_load, 3) if avg_load is not None else None,
