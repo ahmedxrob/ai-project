@@ -1,33 +1,26 @@
-# XROB Assistant 3.2.0
+# XROB Assistant 3.2.7
 
-A foundation release focused on dependable Home Assistant energy totals, a live MUST inverter flow on Overview, a clearer vertical daily agenda, and a consistent responsive application design.
+## 3.2.7 release highlights
 
-## 3.2.0 release highlights
-
-### Daily energy accuracy
-- Solar/house daily-energy auto-detection now requires a clear `today`, `daily`, or `day` marker and matching PV/house naming.
-- Lifetime/cumulative counters and ambiguous `total_increasing` meters cannot be saved as daily energy sensors without a daily/reset-period name.
-- Legacy invalid mappings are ignored for daily totals. Missing or non-numeric mapped sensors are reported and sampled power estimates are used when enough samples exist.
-- The dashboard returns the source entity, unit, state class and mapping warning so daily kWh can be traced to Home Assistant.
-- Wh, kWh and MWh values are normalized to kWh.
-
-### Overview and MUST energy flow
-- Overview shows today's measured solar generation and house consumption, including the direct daily sensor value when configured.
-- The live flow follows the user's MUST PV18-35 PREM arrangement: PV/grid inputs, inverter hub, house load and battery.
-- Battery power is shown in W/kW from dedicated charging/discharging sensors, with SOC kept as a separate reading.
-- The battery-side flow arrow follows charging/discharging direction. A signed-only battery sensor is never assigned a direction without a known convention.
-- Overview KPI cards now open their related Planner, Fitness or Bills screens. Overview flow nodes open the full Energy page; full Energy flow nodes open Energy sensor settings.
-- The detailed Energy page keeps its sensor details, power history, daily comparison, forecast, lifetime meter and insights.
-
-### Overview and application design
-- Today's agenda categories and entries are stacked in one vertical column.
-- Overview is rebalanced into an agenda column, a meal/finance/fitness stack and a two-card solar forecast/live-flow row.
-- The final design layer standardizes card surfaces, spacing, typography, button sizes, inputs, focus states, shadows and responsive behavior.
-- Planner day cells retain the taller 144 px desktop sizing, with responsive tablet/phone sizes from 3.1.4.
-- The existing database schema and records are preserved; no migration was added. Add-on port remains 8090/tcp.
+- Removes the awkward `DC ↔ AC` text from the live energy topology. The MUST inverter is now represented by its custom SVG power-hub icon, a compact `ACTIVE` / `STANDBY` / `WAITING` status, and a simple routing description.
+- Makes live power direction much easier to read: connector lanes are wider, arrowheads are larger and brighter, three staggered moving particles trace active routes, battery-discharge animation reverses direction, and warning/unknown paths remain visually distinct.
+- Enriches Solar Outlook with an estimated peak-to-array-rating indicator and a daylight cloud-cover meter, plus clearer plain-language weather context. These indicators are derived only from the existing forecast fields; missing capacity or weather values show an unavailable state rather than fabricated values.
+- Refines the forecast hero, sun/orbit animation, metric surfaces, hover feedback and responsive behavior across desktop, tablet and narrow mobile layouts.
+- Honors `prefers-reduced-motion` by disabling decorative motion while retaining clear static route arrows and state indicators.
+- Preserves the solar estimator rebuild behavior introduced in 3.2.6, add-on port `8090`, Home Assistant mappings, and the existing SQLite database. No manual migration is required.
 
 ## Validation
-- Full Python test suite: 257 tests passed.
-- Python compilation, JavaScript syntax, CSS parsing, unique HTML IDs and label-target checks passed.
-- Browser smoke test at desktop (1440×1000) and phone (390×844) used deterministic mocked Home Assistant data. It verified 1.88 kWh solar today, the battery power/SOC display, four clickable Overview KPI actions, clickable flow navigation, 144 px desktop Planner days, no horizontal overflow and no browser JavaScript errors.
-- Live Home Assistant/inverter data, actual browser rendering inside HA ingress, and physical iPhone/Android behavior still require deployment on the user's system.
+
+- **102 offline regression tests passed** across 11 focused modules covering energy flow/sensors, the Overview, Planner and finance, Mikasa/Telegram presentation, release integrity, estimator rebuild/reset behavior, and the new 3.2.7 flow/forecast UI.
+- Component-level headless Chromium checks at 1440 px, 1024 px, 390 px and 320 px verified the energy topology and Solar Outlook card. The responsive preview had no horizontal document overflow and reported no browser JavaScript errors.
+- Python compilation, inline JavaScript syntax checks, CSS parsing, YAML parsing, HTML ID uniqueness, and ZIP integrity checks passed.
+- `test_telegram_ux.py` was not included in the offline pass count because its setup performs Telegram profile and scheduler network requests. Live Home Assistant readings, actual Telegram delivery, and the final UI on the target HAOS host still require post-installation verification.
+
+See `GITHUB_CHANGE_REPORT_3.2.7.md` for the exact modified/added/deleted path report and validation details.
+
+## Compatibility
+
+- Existing data and add-on options are preserved.
+- Port `8090` is unchanged.
+- Database schema and stored energy history are unchanged by this release.
+- The estimator reset remains user-triggered and is not run during installation.
