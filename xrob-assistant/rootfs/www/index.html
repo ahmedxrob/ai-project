@@ -543,8 +543,7 @@ h4{font-size:13px;font-weight:700;color:#dce9df}
 .form-grid{gap:14px}
 .form,.plan-inline{gap:13px}
 .form label,.plan-inline label{color:#bdcbbf;font-size:11px;font-weight:650}
-.form input,.form select,.form textarea,.plan-inline input,.plan-inline select,
-input:not([type=checkbox]):not([type=radio]),select,textarea{
+.form input,.form select,.form textarea,.plan-inline input,.plan-inline select,input:not([type=checkbox]):not([type=radio]),select,textarea{
   color:var(--text);background:#0d1510;border:1px solid #334438;border-radius:9px;min-height:40px;padding:9px 11px;font-size:13px;max-width:100%;
 }
 .form input::placeholder,.form textarea::placeholder,input::placeholder,textarea::placeholder{color:#718276}
@@ -981,8 +980,7 @@ body{min-height:100vh;min-height:100dvh}
 #overview .today-meal-main.is-compact .today-meal-copy{display:grid;gap:4px;min-width:0;}
 #overview .today-meal-main.is-compact .today-meal-copy h3{font-size:16px;line-height:1.35;overflow-wrap:anywhere;}
 #overview .today-meal-main.is-compact .today-meal-copy .muted{margin:0;font-size:11px;}
-#overview .today-meal-main.is-compact .meal-confirmed,
-#overview .today-meal-main.is-compact .meal-pending{font-size:10px;line-height:1.35;}
+#overview .today-meal-main.is-compact .meal-confirmed,#overview .today-meal-main.is-compact .meal-pending{font-size:10px;line-height:1.35;}
 #overview .today-meal-main.is-compact .today-meal-actions{justify-content:flex-start;gap:7px;}
 #overview .today-meal-main.is-compact .today-meal-actions .mini-btn{min-height:34px;padding:7px 10px;}
 #overview .today-meal-empty-overview{gap:10px;padding:2px 0;}
@@ -992,8 +990,7 @@ body{min-height:100vh;min-height:100dvh}
 }
 @media(max-width:760px){
  #overview .overview-day-grid{grid-template-columns:minmax(0,1fr);}
- #overview .overview-day-grid>.today-agenda-panel,
- #overview .overview-day-grid>.today-meal-panel{grid-column:1;grid-row:auto;}
+ #overview .overview-day-grid>.today-agenda-panel,#overview .overview-day-grid>.today-meal-panel{grid-column:1;grid-row:auto;}
  #overview .overview-day-grid>.today-meal-panel{margin-top:0;}
 }
 
@@ -1011,15 +1008,13 @@ body{min-height:100vh;min-height:100dvh}
 #overview .overview-day-grid>.today-agenda-panel{grid-column:1;grid-row:1;min-width:0}
 #overview .overview-day-grid>.today-meal-panel{grid-column:2;grid-row:1;align-self:start;height:fit-content;min-width:0}
 #overview .today-meal-panel .today-meal-main.is-compact{width:100%;min-width:0}
-#overview .today-meal-main.is-compact .today-meal-copy,
-#overview .today-meal-main.is-compact .today-meal-actions{min-width:0}
+#overview .today-meal-main.is-compact .today-meal-copy,#overview .today-meal-main.is-compact .today-meal-actions{min-width:0}
 @media(min-width:701px) and (max-width:900px){
   #overview .overview-day-grid{grid-template-columns:minmax(0,1.2fr) minmax(245px,.8fr)}
 }
 @media(max-width:760px){
   #overview .overview-day-grid{grid-template-columns:minmax(0,1fr)}
-  #overview .overview-day-grid>.today-agenda-panel,
-  #overview .overview-day-grid>.today-meal-panel{grid-column:1;grid-row:auto}
+  #overview .overview-day-grid>.today-agenda-panel,#overview .overview-day-grid>.today-meal-panel{grid-column:1;grid-row:auto}
 }
 @media(max-width:700px){
   body{padding-bottom:calc(64px + env(safe-area-inset-bottom))}
@@ -1663,7 +1658,7 @@ main>.page>*{min-width:0}
 .overview-layout{width:100%;grid-template-columns:minmax(0,1.42fr) minmax(280px,.88fr);gap:var(--xrob-ui-gap)}
 .overview-column{min-width:0}
 .stats,.fitness-stats,.form-grid,.two-col,.history-grid{min-width:0}
-.stats>* ,.fitness-stats>*,.form-grid>*,.two-col>*,.history-grid>*{min-width:0}
+.stats>*,.fitness-stats>*,.form-grid>*,.two-col>*,.history-grid>*{min-width:0}
 .panel{overflow-wrap:anywhere}
 .panel-head,.section-head{min-width:0;flex-wrap:wrap}
 .panel-head>*,.section-head>*{min-width:0}
@@ -2415,9 +2410,7 @@ main>.page{width:100%;max-width:var(--xrob-page-max);margin-inline:auto}
 /* Keep the finance ledger and its action buttons unobstructed by the floating chat control. */
 /* The header shortcut and page navigation replace the floating widget on working pages. */
 #modal-form:has(#finance-recurring-type){grid-template-columns:repeat(2,minmax(0,1fr));gap:13px 14px}
-#modal-form:has(#finance-recurring-type)>.finance-modal-intro,
-#modal-form:has(#finance-recurring-type)>small,
-#modal-form:has(#finance-recurring-type)>button[type="submit"]{grid-column:1/-1}
+#modal-form:has(#finance-recurring-type)>.finance-modal-intro,#modal-form:has(#finance-recurring-type)>small,#modal-form:has(#finance-recurring-type)>button[type="submit"]{grid-column:1/-1}
 @media(max-width:700px){#modal-form:has(#finance-recurring-type){grid-template-columns:minmax(0,1fr)}}
 
 /* XROB 2.8.0 — layout normalization and page-specific density fixes. */
@@ -2437,10 +2430,7 @@ main>.page{width:100%;max-width:var(--xrob-page-max);margin-inline:auto}
 }
 #overview .overview-layout>.panel>.panel-head{align-items:flex-start;gap:12px;min-width:0}
 #overview .overview-layout>.panel>.panel-head>div{min-width:0}
-#overview .overview-layout>.panel .today-agenda,
-#overview .overview-layout>.panel .today-meal-card,
-#overview .overview-layout>.panel .snapshot,
-#overview .overview-layout>.panel .today-progress{min-width:0;flex:1 1 auto}
+#overview .overview-layout>.panel .today-agenda,#overview .overview-layout>.panel .today-meal-card,#overview .overview-layout>.panel .snapshot,#overview .overview-layout>.panel .today-progress{min-width:0;flex:1 1 auto}
 @media(max-width:700px){
  #overview .overview-layout{grid-template-columns:minmax(0,1fr)!important;grid-auto-rows:auto;gap:11px!important}
  #overview .overview-layout>.panel{height:auto!important;min-height:0;padding:15px!important}
@@ -2469,10 +2459,7 @@ main>.page{width:100%;max-width:var(--xrob-page-max);margin-inline:auto}
 @media(max-width:520px){#bills #bill-summary{grid-template-columns:minmax(0,1fr)!important;gap:10px}#bills #bill-summary>.stat{min-height:104px;padding:15px}}
 /* Recurring transaction form includes date, time, and optional Mikasa confirmation. */
 #modal-form:has(#finance-recurring-type){grid-template-columns:repeat(2,minmax(0,1fr));gap:13px 14px}
-#modal-form:has(#finance-recurring-type)>.finance-modal-intro,
-#modal-form:has(#finance-recurring-type)>small,
-#modal-form:has(#finance-recurring-type)>button[type="submit"],
-#modal-form:has(#finance-recurring-type)>.finance-notify-field{grid-column:1/-1}
+#modal-form:has(#finance-recurring-type)>.finance-modal-intro,#modal-form:has(#finance-recurring-type)>small,#modal-form:has(#finance-recurring-type)>button[type="submit"],#modal-form:has(#finance-recurring-type)>.finance-notify-field{grid-column:1/-1}
 #modal-form:has(#finance-recurring-type) .finance-notify-field{display:flex;align-items:flex-start;gap:10px;padding:12px 13px;border:1px solid var(--line);border-radius:13px;background:var(--panel-soft)}
 #modal-form:has(#finance-recurring-type) .finance-notify-field input{width:18px;height:18px;min-width:18px;margin:2px 0 0;accent-color:var(--accent)}
 #modal-form:has(#finance-recurring-type) .finance-notify-field span{display:grid;gap:3px}
@@ -2496,10 +2483,7 @@ body[data-active-page="meals"] .mikasa-header-shortcut{display:none!important}
  width:100%;min-width:0;margin:0!important;
  padding:16px 17px!important;overflow:visible!important;
 }
-#overview .overview-layout>.panel .today-agenda,
-#overview .overview-layout>.panel .today-meal-card,
-#overview .overview-layout>.panel .snapshot,
-#overview .overview-layout>.panel .today-progress{flex:0 1 auto!important;min-height:0;min-width:0}
+#overview .overview-layout>.panel .today-agenda,#overview .overview-layout>.panel .today-meal-card,#overview .overview-layout>.panel .snapshot,#overview .overview-layout>.panel .today-progress{flex:0 1 auto!important;min-height:0;min-width:0}
 #overview .overview-layout .panel-head{margin-bottom:10px}
 #overview .overview-layout .panel-head h3{font-size:15px;line-height:1.35}
 @media(max-width:700px){
@@ -2575,9 +2559,7 @@ body[data-active-page="meals"] .mikasa-header-shortcut{display:none!important}
 #meals .meal-collection-panel .meal-stock-control{gap:6px;padding:7px 8px;margin:1px 0}
 #meals .meal-collection-panel .meal-stock-control input{min-height:31px;padding:6px 7px;font-size:11px}
 #meals .meal-collection-panel .meal-stock-control .mini-btn{min-height:29px;padding:5px 8px;font-size:10px}
-#meals .meal-collection-panel .meal-reminder-state,
-#meals .meal-collection-panel .meal-excluded-days,
-#meals .meal-collection-panel .meal-outside-note{font-size:9px;line-height:1.35;margin:0}
+#meals .meal-collection-panel .meal-reminder-state,#meals .meal-collection-panel .meal-excluded-days,#meals .meal-collection-panel .meal-outside-note{font-size:9px;line-height:1.35;margin:0}
 #meals .meal-collection-panel .recipe-ingredients{gap:4px;margin:1px 0 0}
 #meals .meal-collection-panel .recipe-ingredients>b{font-size:9px}
 #meals .meal-collection-panel .ingredient-chip-list{gap:3px}
@@ -2595,7 +2577,7 @@ body[data-active-page="meals"] .mikasa-header-shortcut{display:none!important}
 
 /* XROB 3.0.6 — responsive polish, concise Settings accordions, solar forecast and overview cards
    Keep layout rules page-scoped to avoid regressions in other workspaces. */
-#overview, #finance{
+#overview,#finance{
   --xrob-page-line:rgba(151,190,169,.15);
   --xrob-page-muted:#9eafa5;
   --xrob-page-surface:#151e1a;
@@ -3215,10 +3197,7 @@ main>.page{width:100%!important;max-width:none!important;margin-inline:0!importa
 .page .panel-head{gap:12px;margin-bottom:15px}
 .page .panel-head>div{min-width:0}
 .page .panel-head h2,.page .panel-head h3,.page .section-head h2{overflow-wrap:anywhere}
-.page .form-grid,.page .history-grid,.page .finance-content-grid,.page .overview-layout,
-#overview .overview-layout,#overview .overview-stats,#meals .meal-overview-strip,
-#meals .meal-workspace-grid,#meals .meal-collection-grid,#fitness .fitness-log-grid,
-#fitness .history-grid,#settings .settings-grid{gap:var(--xrob-content-gap)}
+.page .form-grid,.page .history-grid,.page .finance-content-grid,.page .overview-layout,#overview .overview-layout,#overview .overview-stats,#meals .meal-overview-strip,#meals .meal-workspace-grid,#meals .meal-collection-grid,#fitness .fitness-log-grid,#fitness .history-grid,#settings .settings-grid{gap:var(--xrob-content-gap)}
 .page .section-head{gap:12px;margin-bottom:var(--xrob-content-gap)}
 .page .panel .panel-head+*{min-width:0}
 .page .panel button,.page .panel input,.page .panel select,.page .panel textarea{max-width:100%}
@@ -3845,7 +3824,7 @@ html.xrob-login-route #xrob-login-view{display:grid!important}
 
 
 /* Calendar sizing baseline; final fit is calculated after the page becomes visible. */
-.energy-flow-live{display:grid;gap:12px;min-width:0}
+
 
 
 
@@ -3858,9 +3837,9 @@ html.xrob-login-route #xrob-login-view{display:grid!important}
 
 #calendar .cal-day{height:144px;min-height:144px;max-height:144px}
 @media(max-width:900px){#calendar .cal-day{height:128px;min-height:128px;max-height:128px}}
-@media(max-width:700px){}
+
 @media(max-width:620px){#calendar .cal-day{height:112px;min-height:112px;max-height:112px}}
-@media(max-width:430px){}
+
 
 .energy-flow-section-label{margin:0 0 -5px;color:var(--muted);font-size:9px;font-weight:800;letter-spacing:.1em;text-transform:uppercase}
 
@@ -3869,7 +3848,7 @@ html.xrob-login-route #xrob-login-view{display:grid!important}
 
 
 
-@media(max-width:430px){}
+
 
 /* 3.2.0 HAOS-style power history and lifetime energy meter */
 .energy-history-card{display:grid;gap:8px;min-width:0;padding:12px 13px;border:1px solid rgba(148,163,184,.18);border-radius:13px;background:rgba(3,10,6,.2)}
@@ -3877,12 +3856,12 @@ html.xrob-login-route #xrob-login-view{display:grid!important}
 .energy-history-chart-wrap{display:grid;grid-template-columns:33px minmax(0,1fr);gap:5px;align-items:stretch;min-width:0}.energy-history-ylabels{display:flex;flex-direction:column;justify-content:space-between;text-align:right;color:var(--muted);font-size:8px;line-height:1.2;padding:5px 0 2px}.energy-history-svg{width:100%;height:auto;display:block;overflow:visible}.energy-history-svg line{stroke:rgba(174,194,180,.15);stroke-width:1;stroke-dasharray:3 4}.energy-history-line{fill:none;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke}.energy-history-line.solar{stroke:#e9b96d}.energy-history-line.load{stroke:#82d6a0}.energy-history-line.grid{stroke:#8db7ea;stroke-dasharray:4 3}
 .energy-history-times{display:flex;justify-content:space-between;margin-left:38px;color:var(--muted);font-size:8px}.energy-history-legend{display:flex;gap:12px;flex-wrap:wrap}.energy-history-legend span{display:inline-flex;align-items:center;gap:5px;font-size:9px;color:var(--muted)}.energy-history-legend i{width:8px;height:3px;border-radius:3px;background:#82d6a0}.energy-history-legend .solar i{background:#e9b96d}.energy-history-legend .grid i{background:#8db7ea}
 .energy-history-empty{padding:10px;border:1px dashed var(--line);border-radius:10px;color:var(--muted);font-size:10px;line-height:1.5}.energy-total-meter{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid rgba(148,163,184,.18);border-radius:12px;background:rgba(255,255,255,.025)}.energy-total-meter>span{width:31px;height:31px;display:grid;place-items:center;border-radius:9px;background:rgba(233,185,109,.12);font-size:16px}.energy-total-meter>div{display:grid;gap:2px;min-width:0}.energy-total-meter small{font-size:9px;color:var(--muted)}.energy-total-meter b{font-size:15px;font-variant-numeric:tabular-nums}.energy-total-meter em{font-size:8px;color:var(--muted);font-style:normal;overflow-wrap:anywhere}
-.energy-flow-live.compact .energy-history-card{gap:5px;padding:7px 8px;border-radius:9px}.energy-flow-live.compact .energy-history-head b{font-size:9px}.energy-flow-live.compact .energy-history-head small{font-size:7px}.energy-flow-live.compact .energy-history-head>span,.energy-flow-live.compact .energy-history-ylabels,.energy-flow-live.compact .energy-history-times{font-size:7px}.energy-flow-live.compact .energy-history-chart-wrap{grid-template-columns:24px minmax(0,1fr);gap:3px}.energy-flow-live.compact .energy-history-legend{gap:7px}.energy-flow-live.compact .energy-history-legend span{font-size:7px}.energy-flow-live.compact .energy-total-meter{padding:6px 8px;gap:7px}.energy-flow-live.compact .energy-total-meter>span{width:24px;height:24px;font-size:12px}.energy-flow-live.compact .energy-total-meter b{font-size:11px}.energy-flow-live.compact .energy-total-meter small,.energy-flow-live.compact .energy-total-meter em{font-size:7px}
+.energy-flow-live.compact .energy-history-card{gap:5px;padding:7px 8px;border-radius:9px}.energy-flow-live.compact .energy-history-head b{font-size:9px}.energy-flow-live.compact .energy-history-head small{font-size:7px}.energy-flow-live.compact .energy-history-head>span,.energy-flow-live.compact .energy-history-ylabels,.energy-flow-live.compact .energy-history-times{font-size:7px}.energy-flow-live.compact .energy-history-chart-wrap{grid-template-columns:24px minmax(0,1fr);gap:3px}.energy-flow-live.compact .energy-history-legend{gap:7px}.energy-flow-live.compact .energy-history-legend span{font-size:7px}
 #energy .energy-kpis{grid-template-columns:repeat(5,minmax(0,1fr))}
 @media(max-width:1050px){#energy .energy-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:900px){#energy .energy-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:700px){.energy-history-card{padding:9px}.energy-history-line{stroke-width:2}#overview .energy-flow-live.compact .energy-history-card{padding:6px}}
-@media(max-width:430px){}
+
 
 
 /* XROB Assistant 3.2.0 — cohesive application design foundation */
@@ -3968,14 +3947,6 @@ label{min-width:0;line-height:1.4}
 #overview .ovx-live-energy-content{min-width:0;flex:1 1 auto}
 #overview .ovx-stack-insights .ovx-card-head{min-height:0}
 /* HAOS-inspired live flow: daily totals, solar/grid inputs, inverter hub, house/battery outputs. */
-#overview .energy-flow-overview{display:grid;gap:9px;min-width:0}
-#overview .energy-flow-today-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
-#overview .energy-flow-today-metric{display:grid;gap:3px;min-width:0;padding:8px 9px;border:1px solid var(--xrob-border);border-radius:10px;background:rgba(4,12,7,.26)}
-#overview .energy-flow-today-metric span{font-size:8px;color:var(--xrob-muted);font-weight:750;letter-spacing:.04em;text-transform:uppercase}
-#overview .energy-flow-today-metric b{font-size:16px;line-height:1.15;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
-#overview .energy-flow-today-metric small{font-size:7px;color:var(--xrob-muted);overflow-wrap:anywhere;line-height:1.3}
-#overview .energy-flow-today-metric.solar{border-color:rgba(231,189,118,.24)}
-#overview .energy-flow-today-metric.home{border-color:rgba(140,218,162,.2)}
 
 
 
@@ -3996,7 +3967,15 @@ label{min-width:0;line-height:1.4}
 
 
 
-#overview .energy-flow-warning{margin:0;padding:7px 9px;border:1px solid rgba(229,139,139,.24);border-radius:9px;color:#efb2b2;background:rgba(229,139,139,.07);font-size:8px;line-height:1.4}
+
+
+
+
+
+
+
+
+
 /* Full Energy screen: predictable card rhythm and responsive metric grids. */
 #energy{display:grid;gap:var(--xrob-card-gap);min-width:0}
 #energy .panel{height:auto;min-width:0}
@@ -4012,7 +3991,7 @@ label{min-width:0;line-height:1.4}
 #calendar .calendar-detail-row{min-width:0;border-color:var(--xrob-border);border-radius:11px;background:rgba(255,255,255,.025)}
 #calendar .cal-day{border-radius:10px}
 /* Keep each data list inside its own card and avoid accidental page-wide stretching. */
-.history-card,.history-list,.history-entry,.calendar-day-detail,.finance-transaction-list,.energy-flow-live{min-width:0;max-width:100%}
+.history-card,.history-list,.history-entry,.calendar-day-detail,.finance-transaction-list{min-width:0;max-width:100%}
 .history-card{height:clamp(340px,34vw,450px);display:flex;flex-direction:column}
 .history-card .history-list{flex:1 1 auto;min-height:0}
 .modal-card{max-width:min(720px,calc(100vw - 24px));border-color:var(--xrob-border)!important}
@@ -4038,8 +4017,8 @@ label{min-width:0;line-height:1.4}
  .history-card{height:390px}
 }
 @media(max-width:420px){
- #overview .energy-flow-today-metrics{gap:6px}
- #overview .energy-flow-today-metric{padding:7px}
+ 
+ 
  
  
  
@@ -4111,39 +4090,39 @@ html.xrob-login-route .xrob-login-card{width:min(440px,100%);margin:0!important;
 @media(max-width:1050px){#overview .ovx-content-grid{grid-template-columns:minmax(0,1.1fr) minmax(270px,.9fr)!important;gap:12px!important}#overview .ovx-stack-insights{gap:12px!important}#overview .ovx-stats{grid-template-columns:repeat(2,minmax(0,1fr))!important}}
 @media(max-width:820px){#overview .ovx-content-grid{grid-template-columns:minmax(0,1fr)!important;gap:11px!important}#overview .ovx-stack-agenda,#overview .ovx-stack-day,#overview .ovx-stack-insights{grid-column:1;grid-row:auto}#overview .ovx-stack-insights{grid-template-columns:minmax(0,1fr)!important}#overview .ovx-stack-day{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch}#overview .ovx-fitness-card{grid-column:1/-1}}
 @media(max-width:600px){#overview .ovx-hero{min-height:0;padding:20px 17px;border-radius:17px}#overview .ovx-hero-mark{grid-template-columns:24px auto;font-size:12px}#overview .ovx-hero-mark-dot{width:24px;height:24px;border-radius:8px}#overview .ovx-hero-mark small{display:none}#overview .ovx-hero h2{font-size:25px}#overview .ovx-stats>.stat{min-height:82px;padding:10px!important}#overview .ovx-stack-day{grid-template-columns:minmax(0,1fr)}#overview .ovx-fitness-card{grid-column:auto}#overview .ovx-card{padding:14px!important}#overview .ovx-card-head{gap:8px}#overview .ovx-card-head p{max-width:34ch}}
-.energy-flow-map{display:grid;gap:9px;min-width:0;padding:11px;border:1px solid rgba(123,187,141,.2);border-radius:13px;background:radial-gradient(ellipse at 50% 0,rgba(104,171,121,.1),transparent 55%),rgba(4,12,7,.24)}
-.energy-flow-map-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
-.energy-flow-map-head>span{display:flex;align-items:center;gap:7px;color:#cfe4d4;font-size:9px;font-weight:900;letter-spacing:.09em}
-.energy-flow-map-head>span i{width:7px;height:7px;border-radius:50%;background:#7bd497;box-shadow:0 0 0 3px rgba(123,212,151,.12)}
-.energy-flow-map-head>small{color:var(--xrob-muted);font-size:8px;text-align:right}
-.energy-flow-map .energy-flow-explanation{padding:9px 10px;gap:4px;border-radius:9px;background:rgba(84,139,99,.07)}
-.energy-flow-map .energy-flow-explanation>b{font-size:9px;color:#d5e7d9}
-.energy-flow-map .energy-flow-explanation>p{font-size:9px;line-height:1.45}
-.energy-flow-entity-note{display:flex;flex-wrap:wrap;gap:5px;margin:4px 0}
-.energy-flow-entity-note span{max-width:100%;padding:5px 7px;border:1px solid var(--xrob-border);border-radius:7px;color:var(--xrob-muted);font-size:8px;overflow-wrap:anywhere}
-.energy-flow-overview .energy-flow-map{padding:9px;gap:7px}
-.energy-flow-overview .energy-flow-map-head>small{font-size:7px}
-.energy-flow-overview .energy-flow-map .energy-flow-explanation>p{font-size:8px}
-.energy-flow-today-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin-bottom:8px}
-.energy-flow-today-metric{display:grid;align-content:start;gap:4px;min-width:0;padding:8px;border:1px solid rgba(132,169,141,.15);border-radius:9px;background:rgba(255,255,255,.025)}
-.energy-flow-today-metric>span{color:var(--xrob-muted);font-size:8px;line-height:1.3}
-.energy-flow-today-metric>b{color:#e5efe7;font-size:12px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
-.energy-flow-today-metric>small{color:#819888;font-size:7px;line-height:1.35;overflow-wrap:anywhere}
-.energy-flow-today-metric.forecast{border-color:rgba(223,184,115,.24);background:rgba(182,133,58,.055)}
-.energy-flow-today-metric.forecast>span{color:#d7b77d}
-.energy-flow-overview .energy-flow-warning{margin:4px 0 0;color:#dcbf8b;font-size:8px;line-height:1.4}
-.energy-flow-live{display:grid;gap:9px;min-width:0}
-.energy-flow-forecast-note{display:grid;gap:3px;padding:9px 11px;border:1px solid rgba(223,184,115,.2);border-radius:10px;background:rgba(182,133,58,.06)}
-.energy-flow-forecast-note>b{font-size:10px;color:#eacb93}.energy-flow-forecast-note>small{font-size:9px;color:var(--xrob-muted);overflow-wrap:anywhere}
-.energy-flow-footnote{color:var(--xrob-muted);font-size:8px;line-height:1.45}
-.energy-flow-explanation{display:grid;gap:4px;min-width:0;padding:10px 12px;border:1px solid rgba(128,185,143,.2);border-radius:11px;background:linear-gradient(110deg,rgba(69,133,86,.12),rgba(255,255,255,.018))}
-.energy-flow-explanation>b{font-size:10px;color:#d8ebdc;letter-spacing:.025em}
-.energy-flow-explanation>p{margin:0;color:var(--xrob-muted);font-size:10px;line-height:1.5;overflow-wrap:anywhere}
-.energy-flow-overview .energy-flow-explanation{padding:8px 9px}
-.energy-flow-overview .energy-flow-explanation>b{font-size:9px}
-.energy-flow-overview .energy-flow-explanation>p{font-size:8px;line-height:1.4}
-@media(max-width:720px){.energy-flow-map-head>small{font-size:7px}}
-@media(max-width:420px){.energy-flow-overview .energy-flow-today-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 @media(prefers-reduced-motion:reduce){#overview .ovx-card{animation:none!important}}
 #finance .finance-analysis-daily-panel{position:relative;overflow:visible}
 #finance .finance-analysis-day{cursor:pointer;appearance:none;text-align:center;color:inherit;font:inherit;outline-offset:3px}
@@ -4172,7 +4151,7 @@ html.xrob-login-route .xrob-login-card{width:min(440px,100%);margin:0!important;
 #overview .ovx-energy-hub-card{position:relative;isolation:isolate;border-color:rgba(130,183,145,.25)!important;background:radial-gradient(ellipse at 92% 0,rgba(105,172,122,.13),transparent 35%),linear-gradient(145deg,#18271e 0%,#121b16 62%,#111813 100%)!important}
 #overview .ovx-energy-hub-card:after{content:"";position:absolute;inset:0 0 auto;height:1px;background:linear-gradient(90deg,transparent,rgba(165,224,178,.55),transparent);pointer-events:none}
 #overview .ovx-energy-hub-body{display:grid;gap:14px;min-width:0}
-#overview .ovx-energy-hub-forecast,#overview .ovx-energy-hub-flow{min-width:0;padding:12px;border:1px solid rgba(149,184,156,.13);border-radius:13px;background:rgba(5,13,8,.22)}
+#overview .ovx-energy-hub-forecast{min-width:0;padding:12px;border:1px solid rgba(149,184,156,.13);border-radius:13px;background:rgba(5,13,8,.22)}
 #overview .ovx-energy-hub-subhead{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 10px;min-width:0}
 #overview .ovx-energy-hub-subhead>b{color:#dcebe0;font-size:10px;font-weight:800;letter-spacing:.025em}
 #overview .ovx-energy-hub-subhead>span{color:#8fa497;font-size:8px;font-weight:700;white-space:nowrap}
@@ -4185,16 +4164,16 @@ html.xrob-login-route .xrob-login-card{width:min(440px,100%);margin:0!important;
 #overview .ovx-energy-hub-forecast .ovx-energy-metrics span{font-size:8px}
 #overview .ovx-energy-hub-forecast .ovx-energy-metrics b{font-size:16px}
 #overview .ovx-energy-hub-forecast .ovx-energy-updated{display:block;margin-top:8px;color:#8fa195;font-size:8px;line-height:1.45}
-#overview .ovx-energy-hub-flow .energy-flow-overview{display:grid;gap:9px}
-#overview .ovx-energy-hub-flow .energy-flow-today-metrics{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
-#overview .ovx-energy-hub-flow .energy-flow-today-metric{min-height:66px;padding:9px 10px;border-radius:10px}
-#overview .ovx-energy-hub-flow .energy-flow-today-metric>span{font-size:9px}
-#overview .ovx-energy-hub-flow .energy-flow-today-metric>b{font-size:14px}
-#overview .ovx-energy-hub-flow .energy-flow-today-metric>small{font-size:8px}
-#overview .ovx-energy-hub-flow .energy-flow-map{padding:12px;gap:9px;border-radius:12px}
-#overview .ovx-energy-hub-flow .energy-flow-map .energy-flow-explanation{padding:10px 12px}
-#overview .ovx-energy-hub-flow .energy-flow-map .energy-flow-explanation>b{font-size:10px}
-#overview .ovx-energy-hub-flow .energy-flow-map .energy-flow-explanation>p{font-size:9px}
+
+
+
+
+
+
+
+
+
+
 #overview .ovx-fitness-content{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,.9fr);gap:9px;align-items:stretch}
 #overview .ovx-weight-feature{display:grid;grid-template-columns:minmax(0,1fr) minmax(90px,.75fr);align-items:center;gap:8px;min-width:0;padding:11px 12px;border:1px solid rgba(128,184,144,.2);border-radius:12px;background:radial-gradient(ellipse at 100% 0,rgba(112,185,132,.1),transparent 60%),rgba(5,13,8,.24)}
 #overview .ovx-weight-feature-copy{display:grid;gap:4px;min-width:0}
@@ -4220,20 +4199,20 @@ html.xrob-login-route .xrob-login-card{width:min(440px,100%);margin:0!important;
 .page button:focus-visible,.page a:focus-visible,.page [role="button"]:focus-visible{outline:2px solid rgba(151,218,166,.9);outline-offset:3px}
 @media(hover:hover){#overview .ovx-card:hover{border-color:rgba(147,204,158,.3)!important;box-shadow:0 15px 38px rgba(0,0,0,.24);transform:translateY(-1px)}#overview .ovx-fitness-mini-metric:hover{border-color:rgba(151,211,165,.3);background:rgba(94,154,108,.07)}}
 @media(max-width:820px){#overview .ovx-energy-hub-forecast .ovx-energy-forecast{grid-template-columns:minmax(0,1fr)}#overview .ovx-energy-hub-forecast .ovx-energy-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:560px){#overview .ovx-fitness-content{grid-template-columns:minmax(0,1fr)}#overview .ovx-fitness-mini-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}#overview .ovx-energy-hub-body{gap:10px}#overview .ovx-energy-hub-forecast,#overview .ovx-energy-hub-flow{padding:9px}#overview .ovx-energy-hub-subhead{align-items:flex-start;flex-direction:column;gap:3px}#overview .ovx-energy-hub-flow .energy-flow-today-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}#overview .ovx-energy-hub-flow .energy-flow-today-metric.forecast{grid-column:1/-1}}
+@media(max-width:560px){#overview .ovx-fitness-content{grid-template-columns:minmax(0,1fr)}#overview .ovx-fitness-mini-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}#overview .ovx-energy-hub-body{gap:10px}#overview .ovx-energy-hub-forecast{padding:9px}#overview .ovx-energy-hub-subhead{align-items:flex-start;flex-direction:column;gap:3px}}
 @media(prefers-reduced-motion:reduce){.page .panel,.page .ovx-card,.page .stat,.page button,.page [role="button"]{transition:none!important}#overview .ovx-card{animation:none!important}}
 
 
 
-/* XROB Assistant 3.2.11 — compact Home Assistant-style power topology and complete Planner cells. */
-/* XROB Assistant 3.2.11 — compact Home Assistant-style power topology and complete Planner cells. */
-/* XROB Assistant 3.2.11 — single-file Mikasa persona and conversation engine. */
+/* XROB Assistant 3.2.12 — compact Home Assistant-style power topology and complete Planner cells. */
+/* XROB Assistant 3.2.12 — compact Home Assistant-style power topology and complete Planner cells. */
+/* XROB Assistant 3.2.12 — single-file Mikasa persona and conversation engine. */
 #overview .ovx-energy-hub-card{padding:12px!important}
 #overview .ovx-energy-hub-card .ovx-card-head{margin-bottom:9px!important;gap:8px}
 #overview .ovx-energy-hub-card .ovx-card-head h3{font-size:15px}
 #overview .ovx-energy-hub-card .ovx-card-head p{font-size:9px;line-height:1.35;margin-top:3px}
 #overview .ovx-energy-hub-body{gap:6px}
-#overview .ovx-energy-hub-forecast,#overview .ovx-energy-hub-flow{padding:7px;border-radius:10px}
+#overview .ovx-energy-hub-forecast{padding:7px;border-radius:10px}
 #overview .ovx-energy-hub-subhead{margin-bottom:7px}
 #overview .ovx-energy-hub-subhead>b{font-size:9px}
 #overview .ovx-energy-hub-subhead>span{font-size:7px}
@@ -4244,78 +4223,78 @@ html.xrob-login-route .xrob-login-card{width:min(440px,100%);margin:0!important;
 #overview .ovx-energy-hub-forecast .ovx-energy-metrics>div{min-height:66px;padding:8px}
 #overview .ovx-energy-hub-forecast .ovx-energy-metrics b{font-size:13px}
 #overview .ovx-energy-hub-forecast .ovx-energy-updated{margin-top:5px;font-size:7px}
-#overview .ovx-energy-hub-flow .energy-flow-overview{gap:7px}
-#overview .ovx-energy-hub-flow .energy-flow-today-metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
-#overview .ovx-energy-hub-flow .energy-flow-today-metric{min-height:42px;padding:5px 7px;gap:2px;border-radius:8px}
-#overview .ovx-energy-hub-flow .energy-flow-today-metric>span{font-size:8px}
-#overview .ovx-energy-hub-flow .energy-flow-today-metric>b{font-size:12px}
-#overview .ovx-energy-hub-flow .energy-flow-today-metric>small{font-size:7px;line-height:1.2}
-.energy-flow-map{padding:10px!important;gap:7px!important;border-radius:11px!important}
-.energy-flow-map-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
-.energy-flow-map-head>span{font-size:8px;letter-spacing:.09em;font-weight:850;color:#cde4d2}
-.energy-flow-map-head>small{font-size:7px;color:#84998b;text-align:right}
-.energy-flow-map-head>span>i{display:inline-block;width:6px;height:6px;margin-right:5px;border-radius:50%;background:#63d48b;box-shadow:0 0 0 3px rgba(99,212,139,.12);vertical-align:1px}
-.energy-flow-topology{display:grid;grid-template-columns:minmax(0,1fr) 28px minmax(0,1.08fr) 28px minmax(0,1fr);grid-template-rows:auto 18px auto 18px auto;grid-template-areas:'. . solar . .' '. . pvlink . .' 'grid gridlink inverter houselink house' '. . batterylink . .' 'battery battery battery battery battery';gap:3px 0;align-items:stretch;min-width:0;padding:5px 1px}
-.energy-flow-node{display:flex;align-items:center;justify-content:center;gap:7px;min-width:0;min-height:55px;padding:7px 8px;border:1px solid rgba(132,168,143,.17);border-radius:10px;background:linear-gradient(145deg,rgba(30,45,34,.86),rgba(16,25,19,.9));transition:border-color .18s ease,background .18s ease,box-shadow .18s ease}
-.energy-flow-node.is-active{border-color:rgba(99,212,139,.42);background:linear-gradient(145deg,rgba(35,72,47,.72),rgba(17,32,22,.94));box-shadow:inset 0 0 0 1px rgba(99,212,139,.06)}
-.energy-flow-node.is-warning{border-color:rgba(228,174,104,.4);background:rgba(77,55,30,.24)}
-.energy-flow-node-icon{display:grid;place-items:center;width:26px;height:26px;flex:0 0 26px;border:1px solid rgba(140,179,150,.16);border-radius:8px;background:rgba(255,255,255,.035);font-size:15px}
-.energy-flow-node-copy{display:grid;gap:1px;min-width:0}
-.energy-flow-node-copy>small{font-size:7px;letter-spacing:.08em;font-weight:850;color:#91a797;line-height:1.2}
-.energy-flow-node-copy>b{font-size:clamp(9px,1vw,12px);font-weight:850;line-height:1.2;color:#edf6ef;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
-.energy-flow-node-copy>em{font-size:7px;line-height:1.25;color:#8fa195;font-style:normal;overflow-wrap:anywhere}
-.energy-flow-node.solar{grid-area:solar;justify-self:center;width:min(100%,210px)}
-.energy-flow-node.grid{grid-area:grid}
-.energy-flow-node.inverter{grid-area:inverter;justify-content:center;text-align:center;flex-direction:column;gap:3px;border-color:rgba(115,174,130,.36);background:radial-gradient(circle at 50% 0,rgba(95,165,111,.16),transparent 80%),linear-gradient(145deg,#1b3021,#121c15)}
-.energy-flow-node.inverter .energy-flow-node-icon{width:25px;height:25px}
-.energy-flow-node.inverter .energy-flow-node-copy{justify-items:center}
-.energy-flow-node.inverter .energy-flow-node-copy>b{font-size:10px}
-.energy-flow-node.house{grid-area:house}
-.energy-flow-node.battery{grid-area:battery;justify-self:center;width:min(100%,320px)}
-.energy-flow-link{position:relative;display:grid;place-items:center;min-width:0;min-height:0;color:#66776b}
-.energy-flow-link.pv-link{grid-area:pvlink}.energy-flow-link.grid-link{grid-area:gridlink}.energy-flow-link.house-link{grid-area:houselink}.energy-flow-link.battery-link{grid-area:batterylink}
-.energy-flow-link-track{position:absolute;display:block;background:rgba(128,153,135,.28);border-radius:20px;overflow:hidden}
-.energy-flow-link.horizontal .energy-flow-link-track{height:2px;width:100%}
-.energy-flow-link.vertical .energy-flow-link-track{width:2px;height:100%}
-.energy-flow-link-track>i{position:absolute;display:block;width:7px;height:7px;border-radius:50%;background:#7bdc98;box-shadow:0 0 8px rgba(99,212,139,.75);opacity:0}
-.energy-flow-link.horizontal .energy-flow-link-track>i{top:50%;left:-8px;transform:translateY(-50%)}
-.energy-flow-link.vertical .energy-flow-link-track>i{left:50%;top:-8px;transform:translateX(-50%)}
-.energy-flow-link-arrow{position:relative;z-index:1;display:grid;place-items:center;width:17px;height:17px;border:1px solid rgba(111,145,120,.18);border-radius:50%;background:#152119;color:#7e9384;font-size:12px;line-height:1}
-.energy-flow-link.is-active .energy-flow-link-track{background:rgba(99,212,139,.45)}
-.energy-flow-link.is-active .energy-flow-link-track>i{opacity:1;animation:energy-path-horizontal 1.45s linear infinite}
-.energy-flow-link.vertical.is-active .energy-flow-link-track>i{animation-name:energy-path-vertical}
-.energy-flow-link.vertical.reverse.is-active .energy-flow-link-track>i{animation-name:energy-path-vertical-reverse}
-.energy-flow-link.is-active .energy-flow-link-arrow{border-color:rgba(99,212,139,.42);background:#1c3825;color:#a8efba;box-shadow:0 0 12px rgba(99,212,139,.12)}
-.energy-flow-link.is-warning .energy-flow-link-track{background:repeating-linear-gradient(90deg,rgba(226,174,105,.55) 0 4px,transparent 4px 7px)}
-.energy-flow-link.vertical.is-warning .energy-flow-link-track{background:repeating-linear-gradient(180deg,rgba(226,174,105,.55) 0 4px,transparent 4px 7px)}
-.energy-flow-link.is-warning .energy-flow-link-arrow{color:#e8c18e;border-color:rgba(226,174,105,.35)}
-@keyframes energy-path-horizontal{0%{left:-8px}100%{left:calc(100% + 2px)}}
-@keyframes energy-path-vertical{0%{top:-8px}100%{top:calc(100% + 2px)}}
-@keyframes energy-path-vertical-reverse{0%{top:calc(100% + 2px)}100%{top:-8px}}
-.energy-flow-explanation{display:flex;align-items:flex-start;gap:8px;min-width:0;padding:7px 9px;border:1px solid rgba(133,175,143,.12);border-radius:8px;background:rgba(255,255,255,.022)}
-.energy-flow-explanation>b{flex:0 0 auto;color:#a8dcb5;font-size:8px;font-weight:850}
-.energy-flow-explanation>p{margin:0;color:#a5b4a9;font-size:8px;line-height:1.4;min-width:0}
-#overview .ovx-energy-hub-flow .energy-flow-map{padding:8px!important}
-#overview .ovx-energy-hub-flow .energy-flow-node{min-height:42px;padding:5px}
-#overview .ovx-energy-hub-flow .energy-flow-node-icon{width:22px;height:22px;flex-basis:22px;font-size:13px}
-#overview .ovx-energy-hub-flow .energy-flow-node-copy>small{font-size:7px}
-#overview .ovx-energy-hub-flow .energy-flow-node-copy>b{font-size:10px}
-#overview .ovx-energy-hub-flow .energy-flow-node-copy>em{font-size:7px}
-#overview .ovx-energy-hub-flow .energy-flow-topology{grid-template-columns:minmax(0,1fr) 19px minmax(0,1.08fr) 19px minmax(0,1fr);grid-template-rows:auto 10px auto 10px auto;gap:2px 0;padding:2px 0}
-#overview .ovx-energy-hub-flow .energy-flow-link-arrow{width:13px;height:13px;font-size:9px}
-#overview .ovx-energy-hub-flow .energy-flow-explanation{padding:6px 8px}
-@media(max-width:760px){.energy-flow-topology{grid-template-columns:minmax(0,1fr) 20px minmax(0,1.08fr) 20px minmax(0,1fr)}.energy-flow-node{gap:4px;padding:6px 4px}.energy-flow-node-icon{width:21px;height:21px;flex-basis:21px;font-size:12px}.energy-flow-node-copy>small{font-size:6px}.energy-flow-node-copy>b{font-size:9px}.energy-flow-node-copy>em{font-size:6px}}
-@media(max-width:560px){#overview .ovx-energy-hub-forecast .ovx-energy-forecast{grid-template-columns:minmax(0,1fr)}#overview .ovx-energy-hub-forecast .ovx-energy-total{min-height:54px}#overview .ovx-energy-hub-forecast .ovx-energy-metrics>div{min-height:54px}#overview .ovx-energy-hub-flow .energy-flow-today-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}#overview .ovx-energy-hub-flow .energy-flow-today-metric{min-height:44px;padding:5px}#overview .ovx-energy-hub-flow .energy-flow-today-metric>span{font-size:7px}#overview .ovx-energy-hub-flow .energy-flow-today-metric>b{font-size:10px}#overview .ovx-energy-hub-flow .energy-flow-today-metric>small{font-size:6px}.energy-flow-map-head>small{font-size:7px}}
-@media(max-width:380px){.energy-flow-topology{grid-template-columns:minmax(0,1fr) 16px minmax(0,1.08fr) 16px minmax(0,1fr)}.energy-flow-node{flex-direction:column;gap:3px;text-align:center;min-height:62px}.energy-flow-node-copy{justify-items:center}.energy-flow-node-copy>small{font-size:6px}.energy-flow-node-copy>b{font-size:8px}.energy-flow-node-copy>em{font-size:6px}.energy-flow-link-arrow{width:13px;height:13px;font-size:9px}}
-@media(prefers-reduced-motion:reduce){.energy-flow-link.is-active .energy-flow-link-track>i{animation:none!important;opacity:.75;left:45%;top:45%}}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+@media(max-width:560px){#overview .ovx-energy-hub-forecast .ovx-energy-forecast{grid-template-columns:minmax(0,1fr)}#overview .ovx-energy-hub-forecast .ovx-energy-total{min-height:54px}#overview .ovx-energy-hub-forecast .ovx-energy-metrics>div{min-height:54px}}
+
+
 /* 3.2.10 — accessible Overview stats, estimator controls and a dedicated inverter hub. */
-.energy-flow-node.inverter{min-height:64px!important;gap:2px!important;padding:6px!important;border-color:rgba(118,197,140,.38)!important;background:radial-gradient(circle at 50% 0,rgba(105,193,126,.2),transparent 72%),linear-gradient(155deg,#1c3524,#101a14)!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.035),0 5px 17px rgba(0,0,0,.12)}
-.energy-flow-node.inverter .energy-flow-node-icon{width:38px!important;height:38px!important;flex:0 0 38px!important;border:1px solid rgba(139,211,157,.22);border-radius:11px;background:rgba(106,185,125,.1);color:#a7e5b5}
-.energy-flow-node.inverter .energy-inverter-svg{display:block;width:30px;height:30px;filter:drop-shadow(0 0 7px rgba(118,220,145,.18))}
-.energy-flow-node.inverter .energy-flow-node-copy>small{font-size:7px;letter-spacing:.12em;color:#9dcbaa}
-.energy-flow-node.inverter .energy-flow-node-copy>b{font-size:10px;letter-spacing:.02em}
-.energy-flow-node.inverter .energy-flow-node-copy>em{font-size:7px;color:#a5b7a9}
-.energy-flow-node.inverter.is-active .energy-inverter-svg{animation:energy-inverter-pulse 2.6s ease-in-out infinite}
+
+
+
+
+
+
+
 @keyframes energy-inverter-pulse{0%,100%{filter:drop-shadow(0 0 4px rgba(118,220,145,.12));transform:translateY(0)}50%{filter:drop-shadow(0 0 10px rgba(118,220,145,.34));transform:translateY(-1px)}}
 #overview #stats .overview-stat-action{box-sizing:border-box;min-height:112px;border-radius:14px!important;background:linear-gradient(155deg,rgba(27,41,32,.98),rgba(16,25,20,.98))!important}
 #overview #stats .overview-stat-action>.label{letter-spacing:.045em;text-transform:uppercase}
@@ -4332,8 +4311,8 @@ html.xrob-login-route .xrob-login-card{width:min(440px,100%);margin:0!important;
 .solar-estimator-reset-status:empty{display:none}
 .solar-estimator-reset-status.is-success{color:#9de0b0}.solar-estimator-reset-status.is-warning{color:#e6c18e}.solar-estimator-reset-button[aria-busy="true"]{opacity:.7;cursor:progress}
 @media(max-width:620px){#overview #stats .overview-stat-action{min-height:105px;padding:11px!important}.solar-estimator-reset{align-items:stretch;flex-direction:column;margin-left:9px;margin-right:9px}.solar-estimator-reset-button{width:100%}}
-@media(max-width:380px){.energy-flow-node.inverter .energy-flow-node-icon{width:30px!important;height:30px!important;flex-basis:30px!important}.energy-flow-node.inverter .energy-inverter-svg{width:24px;height:24px}}
-@media(prefers-reduced-motion:reduce){.energy-flow-node.inverter.is-active .energy-inverter-svg{animation:none!important}}
+
+
 
 /* 3.2.10 — hard-separated Overview KPI hierarchy and premium power-hub icon. */
 #overview #stats .overview-stat-action{
@@ -4366,13 +4345,8 @@ html.xrob-login-route .xrob-login-card{width:min(440px,100%);margin:0!important;
 @media(prefers-reduced-motion:reduce){#overview #stats .overview-stat-arrow{transition:none!important}}
 
 /* Compact Overview flow inherits its parent card heading and avoids repeating tiny node subtitles. */
-#overview .ovx-energy-hub-flow .energy-flow-map.compact{padding:9px;border-color:rgba(135,176,145,.14);background:linear-gradient(145deg,rgba(10,20,13,.76),rgba(8,16,11,.54))}
-@media(max-width:560px){
- #overview .ovx-energy-hub-flow .energy-flow-map.compact .energy-flow-node:not(.battery) .energy-flow-node-copy>em{display:none!important}
- #overview .ovx-energy-hub-flow .energy-flow-map.compact .energy-flow-node.battery .energy-flow-node-copy>em{font-size:6px;line-height:1.2;letter-spacing:0}
- #overview .ovx-energy-hub-flow .energy-flow-map.compact .energy-flow-node.inverter .energy-inverter-svg{width:25px;height:25px}
- #overview .ovx-energy-hub-flow .energy-flow-map.compact .energy-flow-explanation{margin-top:2px}
-}
+
+
 
 /* Every calendar entry stays in its date cell; overflow is a native touch-friendly list. */
 #calendar .cal-day-items{display:flex!important;flex:1 1 auto;flex-direction:column;align-items:stretch;gap:3px;min-width:0;min-height:0;overflow-x:hidden!important;overflow-y:auto!important;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:rgba(119,190,138,.55) rgba(255,255,255,.025);padding:0 3px 2px 0;touch-action:pan-y}
@@ -4383,7 +4357,7 @@ html.xrob-login-route .xrob-login-card{width:min(440px,100%);margin:0!important;
 @media(max-width:620px){#calendar .cal-day-items{gap:2px;padding-right:2px}#calendar .cal-event{min-height:14px;padding:2px;font-size:7px;line-height:1.2}}
 
 
-/* XROB Assistant 3.2.11 — estimator controls and unified Mikasa persona updater. */
+/* XROB Assistant 3.2.12 — estimator controls and unified Mikasa persona updater. */
 .energy-history-chart-wrap{position:relative;align-items:start}
 .energy-history-chart-wrap .energy-history-tooltip{grid-column:2;display:grid;gap:7px;min-width:0;margin-top:5px;padding:9px 10px;border:1px solid rgba(143,190,153,.24);border-radius:11px;background:linear-gradient(145deg,rgba(23,39,29,.98),rgba(12,20,15,.98));box-shadow:0 9px 24px rgba(0,0,0,.22);color:#eaf3ec;pointer-events:none;animation:energy-tooltip-in .14s ease-out}
 .energy-history-chart-wrap .energy-history-tooltip[hidden]{display:none!important}
@@ -4455,32 +4429,32 @@ html.xrob-login-route .xrob-login-card{width:min(440px,100%);margin:0!important;
 @media(prefers-reduced-motion:reduce){.solar-outlook-card:before,.solar-outlook-orb>span,.solar-outlook-orb>i,.energy-history-chart-wrap .energy-history-tooltip{animation:none!important}.solar-outlook-metric,.solar-outlook-open{transition:none!important}}
 
 
-/* XROB Assistant 3.2.11 — consolidated Mikasa conversation engine. */
-.energy-flow-topology{grid-template-columns:minmax(0,1fr) 34px minmax(0,1.08fr) 34px minmax(0,1fr);grid-template-rows:auto 24px auto 24px auto;gap:4px 0}
-.energy-flow-node.inverter{min-height:68px!important;gap:4px!important;border-radius:13px!important;background:radial-gradient(ellipse at 50% 0,rgba(119,209,144,.22),transparent 72%),linear-gradient(155deg,#1d3827,#101a14)!important;box-shadow:inset 0 1px rgba(255,255,255,.07),0 8px 24px rgba(0,0,0,.2),0 0 0 1px rgba(118,197,140,.07)}
-.energy-flow-node.inverter .energy-flow-node-icon{width:41px!important;height:41px!important;flex-basis:41px!important;border-radius:13px!important;background:linear-gradient(145deg,rgba(103,195,128,.18),rgba(55,108,72,.08));box-shadow:inset 0 1px rgba(255,255,255,.08),0 4px 14px rgba(0,0,0,.16)}
-.energy-flow-node.inverter .energy-inverter-svg{width:33px;height:33px;filter:drop-shadow(0 0 6px rgba(118,220,145,.16))}
-.energy-flow-node.inverter .energy-flow-node-copy>small{color:#a7d8b2;font-size:7px;letter-spacing:.15em}
-.energy-flow-node.inverter .energy-flow-node-copy>b{font-size:11px;letter-spacing:.08em}
-.energy-flow-node.inverter .energy-flow-node-copy>em{font-size:7px;color:#a9bbaa}
-.energy-flow-link.horizontal .energy-flow-link-track{height:3px;background:rgba(136,164,143,.3);box-shadow:0 0 0 1px rgba(255,255,255,.015)}
-.energy-flow-link.vertical .energy-flow-link-track{width:3px;background:rgba(136,164,143,.3);box-shadow:0 0 0 1px rgba(255,255,255,.015)}
-.energy-flow-link-track>i{width:7px;height:7px;background:radial-gradient(circle at 35% 35%,#e5ffec,#66df8e 65%);box-shadow:0 0 8px rgba(99,212,139,.7),0 0 15px rgba(99,212,139,.25)}
-.energy-flow-link-track>i:nth-child(2){animation-delay:-.48s!important}
-.energy-flow-link-track>i:nth-child(3){animation-delay:-.96s!important}
-.energy-flow-link-arrow{width:26px;height:26px;border:1px solid rgba(143,177,151,.26);border-radius:9px;background:linear-gradient(145deg,#1b2b20,#101a14);color:#b5c9b9;font-size:18px;font-weight:900;line-height:1;box-shadow:0 3px 10px rgba(0,0,0,.22);transition:transform .2s ease,border-color .2s ease,background .2s ease,color .2s ease,box-shadow .2s ease}
-.energy-flow-link.is-active .energy-flow-link-arrow{border-color:rgba(125,224,151,.58);background:linear-gradient(145deg,#285a38,#173321);color:#d8ffe1;box-shadow:0 0 0 3px rgba(99,212,139,.07),0 0 18px rgba(99,212,139,.18),0 4px 12px rgba(0,0,0,.24);animation:energy-arrow-breathe 1.8s ease-in-out infinite}
-.energy-flow-link.is-active .energy-flow-link-track{background:rgba(99,212,139,.56);box-shadow:0 0 10px rgba(99,212,139,.12)}
-.energy-flow-link.is-warning .energy-flow-link-arrow{width:25px;height:25px;border-radius:9px}
-.energy-flow-link.horizontal.reverse .energy-flow-link-track>i{animation-name:energy-path-horizontal-reverse!important}
-@keyframes energy-path-horizontal-reverse{0%{left:calc(100% + 2px)}100%{left:-8px}}
-@keyframes energy-arrow-breathe{0%,100%{transform:scale(1);filter:brightness(1)}50%{transform:scale(1.09);filter:brightness(1.18)}}
-#overview .ovx-energy-hub-flow .energy-flow-topology{grid-template-columns:minmax(0,1fr) 24px minmax(0,1.08fr) 24px minmax(0,1fr);grid-template-rows:auto 17px auto 17px auto;gap:3px 0}
-#overview .ovx-energy-hub-flow .energy-flow-node.inverter{min-height:58px!important}
-#overview .ovx-energy-hub-flow .energy-flow-node.inverter .energy-flow-node-icon{width:34px!important;height:34px!important;flex-basis:34px!important}
-#overview .ovx-energy-hub-flow .energy-flow-node.inverter .energy-inverter-svg{width:28px;height:28px}
-#overview .ovx-energy-hub-flow .energy-flow-link-arrow{width:21px;height:21px;font-size:15px;border-radius:7px}
-#overview .ovx-energy-hub-flow .energy-flow-link-track>i{width:6px;height:6px}
+/* XROB Assistant 3.2.12 — consolidated Mikasa conversation engine. */
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 .solar-outlook-card{gap:13px;padding:14px;border-color:rgba(224,187,119,.25);background:radial-gradient(ellipse at 8% -5%,rgba(239,190,100,.2),transparent 48%),radial-gradient(ellipse at 100% 20%,rgba(113,153,116,.1),transparent 42%),linear-gradient(140deg,#202b20,#111b15 66%,#101812);box-shadow:inset 0 1px rgba(255,255,255,.06),0 10px 30px rgba(0,0,0,.16)}
 .solar-outlook-card:after{content:"";position:absolute;z-index:-1;top:-40%;left:-65%;width:45%;height:180%;transform:rotate(22deg);background:linear-gradient(90deg,transparent,rgba(255,239,195,.045),transparent);pointer-events:none;animation:solar-outlook-sheen 10s ease-in-out infinite}
 .solar-outlook-main{grid-template-columns:82px minmax(0,1fr);gap:14px}
@@ -4506,135 +4480,292 @@ html.xrob-login-route .xrob-login-card{width:min(440px,100%);margin:0!important;
 @keyframes solar-outlook-sheen{0%,68%{left:-65%;opacity:0}78%{opacity:1}100%{left:130%;opacity:0}}
 @keyframes solar-orbit-breathe{0%,100%{transform:scale(.98);opacity:.5}50%{transform:scale(1.04);opacity:1}}
 @keyframes solar-rating-fill{from{width:0;filter:brightness(1.5)}to{filter:brightness(1)}}
-@media(max-width:760px){.energy-flow-topology{grid-template-columns:minmax(0,1fr) 26px minmax(0,1.08fr) 26px minmax(0,1fr);grid-template-rows:auto 20px auto 20px auto}.energy-flow-link-arrow{width:23px;height:23px;font-size:16px}.solar-outlook-main{grid-template-columns:66px minmax(0,1fr);gap:10px}.solar-outlook-orb{width:64px;height:64px}}
-@media(max-width:560px){#overview .ovx-energy-hub-flow .energy-flow-topology{grid-template-columns:minmax(0,1fr) 22px minmax(0,1.08fr) 22px minmax(0,1fr);grid-template-rows:auto 16px auto 16px auto}.solar-outlook-card{padding:11px;gap:10px}.solar-outlook-main{grid-template-columns:54px minmax(0,1fr);gap:8px}.solar-outlook-orb{width:52px;height:52px}.solar-outlook-orb>span{font-size:25px}.solar-outlook-orb>i{inset:5px}.solar-outlook-kicker>span{font-size:7px}.solar-outlook-energy>strong{font-size:28px}.solar-outlook-peak-rating>div{font-size:7px}.solar-outlook-metrics{gap:6px}.solar-outlook-metric{padding:8px 7px}.solar-outlook-metric b{font-size:14px}}
-@media(max-width:380px){.energy-flow-topology{grid-template-columns:minmax(0,1fr) 19px minmax(0,1.08fr) 19px minmax(0,1fr)}.energy-flow-link-arrow{width:19px;height:19px;font-size:14px}#overview .ovx-energy-hub-flow .energy-flow-link-arrow{width:18px;height:18px;font-size:13px}.energy-flow-node.inverter .energy-flow-node-icon{width:34px!important;height:34px!important;flex-basis:34px!important}.solar-outlook-metric{gap:5px}.solar-outlook-metric-icon{display:none}}
-@media(prefers-reduced-motion:reduce){.energy-flow-link.is-active .energy-flow-link-arrow,.energy-flow-link.is-active .energy-flow-link-track>i,.energy-inverter-svg,.solar-outlook-card:after,.solar-outlook-orb:after,.solar-outlook-rating-track>i{animation:none!important}.energy-flow-link.is-active .energy-flow-link-track>i{opacity:.8;left:45%;top:45%}.solar-outlook-card:after{display:none}}
+@media(max-width:760px){.solar-outlook-main{grid-template-columns:66px minmax(0,1fr);gap:10px}.solar-outlook-orb{width:64px;height:64px}}
+@media(max-width:560px){.solar-outlook-card{padding:11px;gap:10px}.solar-outlook-main{grid-template-columns:54px minmax(0,1fr);gap:8px}.solar-outlook-orb{width:52px;height:52px}.solar-outlook-orb>span{font-size:25px}.solar-outlook-orb>i{inset:5px}.solar-outlook-kicker>span{font-size:7px}.solar-outlook-energy>strong{font-size:28px}.solar-outlook-peak-rating>div{font-size:7px}.solar-outlook-metrics{gap:6px}.solar-outlook-metric{padding:8px 7px}.solar-outlook-metric b{font-size:14px}}
+@media(max-width:380px){.solar-outlook-metric{gap:5px}.solar-outlook-metric-icon{display:none}}
+@media(prefers-reduced-motion:reduce){.energy-inverter-svg,.solar-outlook-card:after,.solar-outlook-orb:after,.solar-outlook-rating-track>i{animation:none!important}.solar-outlook-card:after{display:none}}
 
 
 /* 3.2.10: clearer power-flow hierarchy — visible route glyphs, compact equipment nodes. */
-.energy-flow-topology{grid-template-columns:minmax(0,1fr) 38px minmax(0,1fr) 38px minmax(0,1fr)!important;gap:4px 0!important}
-.energy-flow-node{min-height:50px!important;padding:7px 8px!important;gap:6px!important;border-radius:11px!important}
-.energy-flow-node-icon{width:32px!important;height:32px!important;flex:0 0 32px!important;font-size:20px!important;border-radius:10px!important}
-.energy-flow-node-copy>small{font-size:8px!important;letter-spacing:.08em!important}
-.energy-flow-node-copy>b{font-size:11px!important;line-height:1.15!important}
-.energy-flow-node-copy>em{font-size:8px!important;line-height:1.25!important}
-.energy-flow-node.inverter{min-height:54px!important;padding:5px 7px!important;gap:3px!important}
-.energy-flow-node.inverter .energy-flow-node-icon{width:30px!important;height:30px!important;flex-basis:30px!important;border-radius:9px!important}
-.energy-flow-node.inverter .energy-inverter-svg{width:24px!important;height:24px!important}
-.energy-flow-node.inverter .energy-flow-node-copy>small{font-size:7px!important}
-.energy-flow-node.inverter .energy-flow-node-copy>b{font-size:10px!important}
-.energy-flow-node.inverter .energy-flow-node-copy>em{font-size:7px!important}
-.energy-flow-node.house,.energy-flow-node.grid{min-height:48px!important;padding:6px 7px!important;gap:5px!important}
-.energy-flow-node.house .energy-flow-node-icon,.energy-flow-node.grid .energy-flow-node-icon{width:28px!important;height:28px!important;flex-basis:28px!important;font-size:18px!important}
-.energy-flow-link-arrow{width:32px!important;height:32px!important;font-size:23px!important;font-weight:900!important;border-radius:11px!important;line-height:1!important}
-.energy-flow-link.is-active .energy-flow-link-arrow{box-shadow:0 0 0 4px rgba(99,212,139,.08),0 0 22px rgba(99,212,139,.25),0 5px 13px rgba(0,0,0,.23)!important;animation:energy-arrow-breathe 1.55s ease-in-out infinite}
-.energy-flow-link-track>i{width:8px!important;height:8px!important;box-shadow:0 0 10px rgba(99,212,139,.8),0 0 18px rgba(99,212,139,.28)!important}
-#overview .ovx-energy-hub-flow .energy-flow-topology{grid-template-columns:minmax(0,1fr) 32px minmax(0,1fr) 32px minmax(0,1fr)!important;gap:3px 0!important}
-#overview .ovx-energy-hub-flow .energy-flow-node{min-height:46px!important;padding:5px 5px!important;gap:4px!important}
-#overview .ovx-energy-hub-flow .energy-flow-node-icon{width:29px!important;height:29px!important;flex-basis:29px!important;font-size:18px!important}
-#overview .ovx-energy-hub-flow .energy-flow-node.inverter{min-height:50px!important}
-#overview .ovx-energy-hub-flow .energy-flow-node.inverter .energy-flow-node-icon{width:28px!important;height:28px!important;flex-basis:28px!important}
-#overview .ovx-energy-hub-flow .energy-flow-node.inverter .energy-inverter-svg{width:22px!important;height:22px!important}
-#overview .ovx-energy-hub-flow .energy-flow-link-arrow{width:28px!important;height:28px!important;font-size:21px!important;border-radius:9px!important}
-@media(max-width:760px){.energy-flow-topology{grid-template-columns:minmax(0,1fr) 32px minmax(0,1fr) 32px minmax(0,1fr)!important}.energy-flow-link-arrow{width:28px!important;height:28px!important;font-size:21px!important}.energy-flow-node{min-height:46px!important;padding:6px 5px!important}}
-@media(max-width:560px){.energy-flow-topology{grid-template-columns:minmax(0,1fr) 27px minmax(0,1fr) 27px minmax(0,1fr)!important}.energy-flow-link-arrow{width:25px!important;height:25px!important;font-size:19px!important}.energy-flow-node-icon{width:27px!important;height:27px!important;flex-basis:27px!important;font-size:17px!important}.energy-flow-node.house,.energy-flow-node.grid{min-height:44px!important;padding:5px 4px!important}.energy-flow-node.inverter{min-height:49px!important}}
-@media(max-width:380px){.energy-flow-topology{grid-template-columns:minmax(0,1fr) 23px minmax(0,1fr) 23px minmax(0,1fr)!important}.energy-flow-link-arrow{width:22px!important;height:22px!important;font-size:17px!important;border-radius:7px!important}.energy-flow-node{padding:5px 3px!important}.energy-flow-node-copy>small{font-size:6px!important}.energy-flow-node-copy>b{font-size:9px!important}.energy-flow-node-copy>em{font-size:6px!important}}
-@media(prefers-reduced-motion:reduce){.energy-flow-link.is-active .energy-flow-link-arrow,.energy-flow-link.is-active .energy-flow-link-track>i{animation:none!important}}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 /* 3.2.10 refinement: high-visibility routes with compact equipment nodes. */
-.energy-flow-topology{grid-template-columns:minmax(0,1fr) 44px minmax(0,1fr) 44px minmax(0,1fr)!important;column-gap:0!important;row-gap:4px!important}
-.energy-flow-node{min-height:48px!important;padding:5px 6px!important;gap:5px!important;border-radius:12px!important}
-.energy-flow-node-icon{width:36px!important;height:36px!important;flex:0 0 36px!important;font-size:25px!important;border-radius:11px!important;line-height:1!important;filter:drop-shadow(0 2px 5px rgba(0,0,0,.2))}
-.energy-flow-node-copy>small{font-size:7px!important;letter-spacing:.1em!important}
-.energy-flow-node-copy>b{font-size:10px!important;line-height:1.12!important}
-.energy-flow-node-copy>em{font-size:7px!important;line-height:1.2!important}
-.energy-flow-node.inverter{min-height:43px!important;padding:4px 5px!important;gap:2px!important;border-radius:10px!important;box-shadow:inset 0 1px rgba(255,255,255,.06),0 4px 12px rgba(0,0,0,.14)!important}
-.energy-flow-node.inverter .energy-flow-node-icon{width:27px!important;height:27px!important;flex:0 0 27px!important;border-radius:8px!important}
-.energy-flow-node.inverter .energy-inverter-svg{width:21px!important;height:21px!important}
-.energy-flow-node.inverter .energy-flow-node-copy>small{font-size:6px!important;letter-spacing:.1em!important}
-.energy-flow-node.inverter .energy-flow-node-copy>b{font-size:9px!important;letter-spacing:.04em!important}
-.energy-flow-node.inverter .energy-flow-node-copy>em{font-size:6px!important;line-height:1.05!important}
-.energy-flow-node.house{min-height:42px!important;padding:4px 5px!important;gap:3px!important}
-.energy-flow-node.house .energy-flow-node-icon{width:27px!important;height:27px!important;flex:0 0 27px!important;font-size:20px!important;border-radius:8px!important}
-.energy-flow-node.house .energy-flow-node-copy>small{font-size:6px!important}
-.energy-flow-node.house .energy-flow-node-copy>b{font-size:9px!important}
-.energy-flow-node.house .energy-flow-node-copy>em{font-size:6px!important;line-height:1.05!important}
-.energy-flow-link-arrow{width:37px!important;height:37px!important;font-size:27px!important;font-weight:950!important;border-radius:12px!important;line-height:1!important;display:grid!important;place-items:center!important;text-shadow:0 0 10px currentColor;box-shadow:0 4px 14px rgba(0,0,0,.24),inset 0 1px rgba(255,255,255,.08)!important}
-.energy-flow-link.is-active .energy-flow-link-arrow{animation:energy-arrow-breathe 1.45s ease-in-out infinite!important;box-shadow:0 0 0 4px rgba(99,212,139,.09),0 0 24px rgba(99,212,139,.28),0 5px 14px rgba(0,0,0,.22)!important}
-.energy-flow-link-track{opacity:.95;filter:drop-shadow(0 0 4px rgba(99,212,139,.18))}
-.energy-flow-link-track>i{width:9px!important;height:9px!important;box-shadow:0 0 11px rgba(99,212,139,.9),0 0 20px rgba(99,212,139,.34)!important}
-#overview .ovx-energy-hub-flow .energy-flow-topology{grid-template-columns:minmax(0,1fr) 37px minmax(0,1fr) 37px minmax(0,1fr)!important;row-gap:3px!important}
-#overview .ovx-energy-hub-flow .energy-flow-node{min-height:43px!important;padding:4px!important;gap:3px!important}
-#overview .ovx-energy-hub-flow .energy-flow-node-icon{width:33px!important;height:33px!important;flex-basis:33px!important;font-size:23px!important}
-#overview .ovx-energy-hub-flow .energy-flow-node.inverter{min-height:40px!important}
-#overview .ovx-energy-hub-flow .energy-flow-node.inverter .energy-flow-node-icon{width:25px!important;height:25px!important;flex-basis:25px!important}
-#overview .ovx-energy-hub-flow .energy-flow-node.inverter .energy-inverter-svg{width:19px!important;height:19px!important}
-#overview .ovx-energy-hub-flow .energy-flow-node.house{min-height:39px!important}
-#overview .ovx-energy-hub-flow .energy-flow-node.house .energy-flow-node-icon{width:24px!important;height:24px!important;flex-basis:24px!important;font-size:18px!important}
-#overview .ovx-energy-hub-flow .energy-flow-link-arrow{width:32px!important;height:32px!important;font-size:24px!important;border-radius:10px!important}
-@media(max-width:760px){.energy-flow-topology{grid-template-columns:minmax(0,1fr) 34px minmax(0,1fr) 34px minmax(0,1fr)!important}.energy-flow-link-arrow{width:30px!important;height:30px!important;font-size:22px!important}.energy-flow-node-icon{width:32px!important;height:32px!important;flex-basis:32px!important;font-size:22px!important}}
-@media(max-width:560px){.energy-flow-topology{grid-template-columns:minmax(0,1fr) 29px minmax(0,1fr) 29px minmax(0,1fr)!important}.energy-flow-link-arrow{width:26px!important;height:26px!important;font-size:20px!important;border-radius:8px!important}.energy-flow-node{min-height:43px!important;padding:4px 3px!important;gap:3px!important}.energy-flow-node-icon{width:29px!important;height:29px!important;flex-basis:29px!important;font-size:20px!important}.energy-flow-node.inverter{min-height:39px!important}.energy-flow-node.inverter .energy-flow-node-icon{width:24px!important;height:24px!important;flex-basis:24px!important}.energy-flow-node.inverter .energy-inverter-svg{width:18px!important;height:18px!important}.energy-flow-node.house{min-height:37px!important}.energy-flow-node.house .energy-flow-node-icon{width:23px!important;height:23px!important;flex-basis:23px!important;font-size:17px!important}#overview .ovx-energy-hub-flow .energy-flow-topology{grid-template-columns:minmax(0,1fr) 27px minmax(0,1fr) 27px minmax(0,1fr)!important}#overview .ovx-energy-hub-flow .energy-flow-link-arrow{width:24px!important;height:24px!important;font-size:18px!important}}
-@media(max-width:380px){.energy-flow-topology{grid-template-columns:minmax(0,1fr) 23px minmax(0,1fr) 23px minmax(0,1fr)!important}.energy-flow-link-arrow{width:21px!important;height:21px!important;font-size:16px!important}.energy-flow-node{padding:4px 2px!important}.energy-flow-node-icon{width:26px!important;height:26px!important;flex-basis:26px!important;font-size:18px!important}.energy-flow-node.inverter .energy-flow-node-icon{width:22px!important;height:22px!important;flex-basis:22px!important}.energy-flow-node.inverter .energy-inverter-svg{width:16px!important;height:16px!important}.energy-flow-node.house .energy-flow-node-icon{width:21px!important;height:21px!important;flex-basis:21px!important;font-size:16px!important}#overview .ovx-energy-hub-flow .energy-flow-topology{grid-template-columns:minmax(0,1fr) 22px minmax(0,1fr) 22px minmax(0,1fr)!important}#overview .ovx-energy-hub-flow .energy-flow-link-arrow{width:20px!important;height:20px!important;font-size:15px!important}}
-@media(prefers-reduced-motion:reduce){.energy-flow-link.is-active .energy-flow-link-arrow,.energy-flow-link.is-active .energy-flow-link-track>i{animation:none!important}.energy-flow-link-track>i{opacity:.8}}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 /* 3.2.10 final polish: compact hub/load cards, larger arrows, differentiated live paths. */
-.energy-flow-node.inverter{width:min(100%,226px)!important;justify-self:center!important}
-.energy-flow-node.house{width:min(100%,226px)!important;justify-self:center!important}
-.energy-flow-link-arrow{width:39px!important;height:39px!important;font-size:29px!important}
-#overview .ovx-energy-hub-flow .energy-flow-link-arrow{width:38px!important;height:38px!important;font-size:28px!important;border-radius:12px!important}
-.energy-flow-link.pv-link.is-active .energy-flow-link-track{background:rgba(247,190,89,.72)!important;box-shadow:0 0 13px rgba(247,190,89,.22)!important}
-.energy-flow-link.pv-link.is-active .energy-flow-link-arrow{color:#ffe3a5!important;border-color:rgba(247,190,89,.6)!important;background:linear-gradient(145deg,#5c4520,#2a2417)!important;box-shadow:0 0 18px rgba(247,190,89,.2)!important}
-.energy-flow-link.grid-link.is-active .energy-flow-link-track{background:rgba(100,178,255,.7)!important;box-shadow:0 0 13px rgba(100,178,255,.2)!important}
-.energy-flow-link.grid-link.is-active .energy-flow-link-arrow{color:#d7edff!important;border-color:rgba(100,178,255,.55)!important;background:linear-gradient(145deg,#1e4565,#142b3d)!important;box-shadow:0 0 18px rgba(100,178,255,.18)!important}
-.energy-flow-link.house-link.is-active .energy-flow-link-arrow{color:#d9ffe3!important}
-.energy-flow-link.battery-link.is-active .energy-flow-link-arrow{color:#d9f4ff!important;border-color:rgba(113,197,218,.48)!important;background:linear-gradient(145deg,#1b4b50,#142a31)!important;box-shadow:0 0 18px rgba(113,197,218,.18)!important}
-.energy-flow-node.solar .energy-flow-node-icon{filter:drop-shadow(0 0 7px rgba(246,190,83,.24))}
-.energy-flow-node.grid .energy-flow-node-icon{filter:drop-shadow(0 0 7px rgba(100,178,255,.22))}
-.energy-flow-node.inverter .energy-inverter-svg{opacity:.94}
-@media(max-width:760px){.energy-flow-node.inverter,.energy-flow-node.house{width:min(100%,190px)!important}.energy-flow-link-arrow{width:31px!important;height:31px!important;font-size:23px!important}#overview .ovx-energy-hub-flow .energy-flow-link-arrow{width:30px!important;height:30px!important;font-size:22px!important}}
-@media(max-width:560px){.energy-flow-node.inverter,.energy-flow-node.house{width:100%!important}.energy-flow-link-arrow{width:27px!important;height:27px!important;font-size:20px!important}#overview .ovx-energy-hub-flow .energy-flow-link-arrow{width:27px!important;height:27px!important;font-size:20px!important}}
-@media(max-width:380px){.energy-flow-link-arrow,#overview .ovx-energy-hub-flow .energy-flow-link-arrow{width:23px!important;height:23px!important;font-size:17px!important;border-radius:8px!important}}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 /* 3.2.10 micro-polish: remove redundant equipment captions and preserve power units. */
-.energy-flow-node.inverter .energy-flow-node-copy>em,.energy-flow-node.house .energy-flow-node-copy>em{display:none!important}
-.energy-flow-node.solar .energy-flow-node-copy>b,.energy-flow-node.grid .energy-flow-node-copy>b,.energy-flow-node.house .energy-flow-node-copy>b{white-space:nowrap;overflow-wrap:normal}
-@media(max-width:380px){.energy-flow-node.solar .energy-flow-node-copy>b,.energy-flow-node.grid .energy-flow-node-copy>b,.energy-flow-node.house .energy-flow-node-copy>b{white-space:normal;overflow-wrap:anywhere}}
+
+
+
 
 
 /* 3.2.10 visual hierarchy refinement: make power directions unmistakable
    while keeping the inverter and house/load nodes compact. */
-.energy-flow-topology{grid-template-columns:minmax(0,1fr) 54px minmax(0,1fr) 54px minmax(0,1fr)!important;column-gap:0!important}
-.energy-flow-node.grid,.energy-flow-node.inverter,.energy-flow-node.house{width:min(100%,174px)!important;max-width:174px!important;min-height:42px!important;padding:4px 6px!important;gap:5px!important;justify-self:center!important;border-radius:13px!important}
-.energy-flow-node-icon{width:42px!important;height:42px!important;flex-basis:42px!important;font-size:30px!important}
-.energy-flow-node.solar .energy-flow-node-icon,.energy-flow-node.grid .energy-flow-node-icon{width:46px!important;height:46px!important;flex-basis:46px!important;font-size:34px!important}
-.energy-flow-node.house .energy-flow-node-icon{width:31px!important;height:31px!important;flex-basis:31px!important;font-size:24px!important}
-.energy-flow-node.inverter .energy-flow-node-icon{width:31px!important;height:31px!important;flex-basis:31px!important}
-.energy-flow-node.inverter .energy-inverter-svg{width:28px!important;height:28px!important}
-.energy-flow-node-copy>small{font-size:8px!important;letter-spacing:.075em!important}
-.energy-flow-node-copy>b{font-size:12px!important;line-height:1.15!important}
-.energy-flow-node-copy>em{font-size:7px!important;line-height:1.15!important}
-.energy-flow-link-arrow{width:48px!important;height:48px!important;font-size:36px!important;font-weight:1000!important;border-radius:15px!important;line-height:1!important;text-shadow:0 0 14px currentColor,0 0 26px currentColor!important;box-shadow:0 6px 18px rgba(0,0,0,.3),inset 0 1px rgba(255,255,255,.12)!important}
-.energy-flow-link.is-active .energy-flow-link-arrow{animation:energy-arrow-breathe 1.25s ease-in-out infinite!important}
-.energy-flow-link.is-active .energy-flow-link-track>i{filter:drop-shadow(0 0 5px currentColor)}
-#overview .ovx-energy-hub-flow .energy-flow-topology{grid-template-columns:minmax(0,1fr) 48px minmax(0,1fr) 48px minmax(0,1fr)!important}
-#overview .ovx-energy-hub-flow .energy-flow-link-arrow{width:43px!important;height:43px!important;font-size:33px!important}
-#overview .ovx-energy-hub-flow .energy-flow-node.grid,#overview .ovx-energy-hub-flow .energy-flow-node.inverter,#overview .ovx-energy-hub-flow .energy-flow-node.house{width:min(100%,158px)!important;max-width:158px!important}
-@media(max-width:900px){.energy-flow-topology{grid-template-columns:minmax(0,1fr) 48px minmax(0,1fr) 48px minmax(0,1fr)!important}.energy-flow-link-arrow{width:43px!important;height:43px!important;font-size:32px!important}.energy-flow-node.grid,.energy-flow-node.inverter,.energy-flow-node.house{width:min(100%,164px)!important;max-width:164px!important}}
-@media(max-width:760px){.energy-flow-topology{grid-template-columns:minmax(0,1fr) 44px minmax(0,1fr) 44px minmax(0,1fr)!important}.energy-flow-link-arrow{width:40px!important;height:40px!important;font-size:30px!important}.energy-flow-node-icon{width:38px!important;height:38px!important;flex-basis:38px!important;font-size:28px!important}.energy-flow-node.solar .energy-flow-node-icon,.energy-flow-node.grid .energy-flow-node-icon{width:41px!important;height:41px!important;flex-basis:41px!important;font-size:31px!important}.energy-flow-node.grid,.energy-flow-node.inverter,.energy-flow-node.house{width:min(100%,150px)!important;max-width:150px!important}}
-@media(max-width:560px){.energy-flow-topology{grid-template-columns:minmax(0,1fr) 39px minmax(0,1fr) 39px minmax(0,1fr)!important}.energy-flow-link-arrow{width:36px!important;height:36px!important;font-size:27px!important;border-radius:12px!important}.energy-flow-node{min-height:40px!important;padding:3px 3px!important;gap:3px!important}.energy-flow-node-icon{width:34px!important;height:34px!important;flex-basis:34px!important;font-size:25px!important}.energy-flow-node.solar .energy-flow-node-icon,.energy-flow-node.grid .energy-flow-node-icon{width:37px!important;height:37px!important;flex-basis:37px!important;font-size:28px!important}.energy-flow-node.grid,.energy-flow-node.inverter,.energy-flow-node.house{width:min(100%,142px)!important;max-width:142px!important;min-height:37px!important;padding:3px 4px!important}.energy-flow-node.inverter .energy-flow-node-icon{width:27px!important;height:27px!important;flex-basis:27px!important}.energy-flow-node.inverter .energy-inverter-svg{width:24px!important;height:24px!important}.energy-flow-node.house .energy-flow-node-icon{width:27px!important;height:27px!important;flex-basis:27px!important;font-size:21px!important}#overview .ovx-energy-hub-flow .energy-flow-topology{grid-template-columns:minmax(0,1fr) 37px minmax(0,1fr) 37px minmax(0,1fr)!important}#overview .ovx-energy-hub-flow .energy-flow-link-arrow{width:34px!important;height:34px!important;font-size:26px!important}}
-@media(max-width:380px){.energy-flow-topology{grid-template-columns:minmax(0,1fr) 34px minmax(0,1fr) 34px minmax(0,1fr)!important}.energy-flow-link-arrow{width:31px!important;height:31px!important;font-size:24px!important;border-radius:10px!important}.energy-flow-node{padding:3px 2px!important}.energy-flow-node-icon{width:31px!important;height:31px!important;flex-basis:31px!important;font-size:23px!important}.energy-flow-node.solar .energy-flow-node-icon,.energy-flow-node.grid .energy-flow-node-icon{width:33px!important;height:33px!important;flex-basis:33px!important;font-size:25px!important}.energy-flow-node.grid,.energy-flow-node.inverter,.energy-flow-node.house{width:100%!important;max-width:100%!important}.energy-flow-node.inverter .energy-flow-node-icon,.energy-flow-node.house .energy-flow-node-icon{width:25px!important;height:25px!important;flex-basis:25px!important}.energy-flow-node.inverter .energy-inverter-svg{width:22px!important;height:22px!important}}
-@media(prefers-reduced-motion:reduce){.energy-flow-link.is-active .energy-flow-link-arrow{animation:none!important}}
+
+/* XROB Assistant 3.2.12 — unified, responsive Home Assistant-style energy topology. */
+:root{
+  --xrob-card-radius:16px;
+  --xrob-card-border:rgba(145,177,151,.17);
+  --xrob-card-shadow:0 10px 28px rgba(0,0,0,.16),inset 0 1px rgba(255,255,255,.025);
+}
+.panel,.stat,.ovx-card,.solar-outlook-card,.energy-history-card,.energy-total-meter,.energy-insight{
+  border-radius:var(--xrob-card-radius);
+  box-shadow:var(--xrob-card-shadow);
+  transition:border-color .22s ease,box-shadow .22s ease,background-color .22s ease,transform .22s ease;
+}
+.solar-outlook-metric{
+  border-radius:13px;
+  box-shadow:0 5px 15px rgba(0,0,0,.14),inset 0 1px rgba(255,255,255,.025);
+  transition:border-color .22s ease,box-shadow .22s ease,background-color .22s ease,transform .22s ease;
+}
+.energy-flow-live{display:grid;gap:12px;min-width:0;max-width:100%}
+.energy-flow-overview{display:grid;gap:10px;min-width:0}
+.energy-flow-map{
+  --flow-arrow-lane:clamp(48px,5.2vw,68px);
+  display:grid;gap:12px;min-width:0;max-width:100%;padding:clamp(12px,1.5vw,17px);
+  border:1px solid rgba(128,183,143,.22);border-radius:17px;
+  background:radial-gradient(ellipse at 50% 0,rgba(91,169,111,.12),transparent 58%),linear-gradient(145deg,rgba(19,31,23,.97),rgba(10,17,13,.98));
+  box-shadow:0 12px 28px rgba(0,0,0,.2),inset 0 1px rgba(255,255,255,.035);
+}
+.energy-flow-map-head{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0;padding:0 2px}
+.energy-flow-map-head>span{display:flex;align-items:center;gap:8px;color:#d5e8d9;font-size:10px;font-weight:850;letter-spacing:.09em}
+.energy-flow-map-head>span i{width:7px;height:7px;flex:0 0 7px;border-radius:50%;background:#74d493;box-shadow:0 0 0 4px rgba(116,212,147,.11),0 0 13px rgba(116,212,147,.42)}
+.energy-flow-map-head>small{color:#8da394;font-size:9px;text-align:right}
+.energy-flow-topology{
+  display:grid;grid-template-columns:minmax(0,1fr) var(--flow-arrow-lane) minmax(0,1fr) var(--flow-arrow-lane) minmax(0,1fr);
+  grid-template-rows:minmax(72px,auto) 44px minmax(72px,auto) 44px minmax(66px,auto);
+  grid-template-areas:'. . solar . .' '. . pvlink . .' 'grid gridlink inverter houselink house' '. . batterylink . .' 'battery battery battery battery battery';
+  align-items:center;justify-items:stretch;gap:0;min-width:0;padding:3px 0;
+}
+.energy-flow-node{
+  display:flex;align-items:center;justify-content:flex-start;gap:9px;width:min(100%,190px);min-width:0;min-height:68px;justify-self:center;
+  padding:9px 10px;border:1px solid rgba(143,177,151,.17);border-radius:14px;
+  background:linear-gradient(150deg,rgba(34,49,39,.94),rgba(16,25,19,.97));
+  box-shadow:0 5px 14px rgba(0,0,0,.13),inset 0 1px rgba(255,255,255,.035);
+}
+.energy-flow-node.is-active{border-color:rgba(110,219,143,.42);background:linear-gradient(145deg,rgba(37,75,48,.88),rgba(16,31,21,.98));box-shadow:0 0 0 1px rgba(104,214,135,.06),0 8px 18px rgba(0,0,0,.18),inset 0 1px rgba(255,255,255,.055)}
+.energy-flow-node.is-warning{border-color:rgba(229,181,111,.4);background:linear-gradient(145deg,rgba(74,55,31,.42),rgba(28,24,17,.96))}
+.energy-flow-node-icon{display:grid;place-items:center;width:38px;height:38px;flex:0 0 38px;border:1px solid rgba(156,190,164,.16);border-radius:11px;background:rgba(255,255,255,.035);font-size:23px;line-height:1}
+.energy-flow-node-copy{display:grid;gap:3px;min-width:0}
+.energy-flow-node-copy>small{color:#96ad9c;font-size:8px;line-height:1.15;font-weight:850;letter-spacing:.1em}
+.energy-flow-node-copy>b{color:#edf5ef;font-size:clamp(10px,1vw,13px);line-height:1.2;font-weight:850;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.energy-flow-node-copy>em{color:#91a398;font-size:8px;line-height:1.3;font-style:normal;overflow-wrap:anywhere}
+.energy-flow-node.solar{grid-area:solar;width:min(100%,188px)}
+.energy-flow-node.grid{grid-area:grid}
+.energy-flow-node.inverter{grid-area:inverter;width:min(100%,172px);min-height:68px;justify-content:center;gap:8px;border-color:rgba(117,194,137,.32);background:radial-gradient(ellipse at 50% 0,rgba(103,191,126,.2),transparent 75%),linear-gradient(150deg,#1d3424,#111a14);box-shadow:0 8px 22px rgba(0,0,0,.2),inset 0 1px rgba(255,255,255,.07)}
+.energy-flow-node.inverter .energy-flow-node-icon{width:40px;height:40px;flex-basis:40px;border-color:rgba(135,213,153,.24);background:rgba(107,183,124,.1);color:#b4edc0}
+.energy-flow-node.inverter .energy-inverter-svg{display:block;width:31px;height:31px;filter:drop-shadow(0 0 7px rgba(118,220,145,.18))}
+.energy-flow-node.inverter .energy-flow-node-copy>small{color:#a8d8b4}
+.energy-flow-node.inverter .energy-flow-node-copy>b{font-size:11px;letter-spacing:.07em}
+.energy-flow-node.house{grid-area:house}
+.energy-flow-node.battery{grid-area:battery;width:min(100%,300px);min-height:60px;justify-self:center;border-color:rgba(112,183,198,.2);background:linear-gradient(145deg,rgba(26,51,51,.82),rgba(15,26,27,.96))}
+.energy-flow-node.battery.is-active{border-color:rgba(105,204,218,.42);box-shadow:0 0 0 1px rgba(105,204,218,.05),0 8px 18px rgba(0,0,0,.18)}
+.energy-flow-node.battery .energy-flow-node-icon{color:#b9eaf1;border-color:rgba(112,195,208,.22);background:rgba(84,171,188,.09)}
+.energy-flow-node.battery .energy-flow-node-copy>small{color:#9bcbd1}
+.energy-flow-link{position:relative;display:grid;place-items:center;width:100%;height:100%;min-width:0;min-height:0;color:#809287;isolation:isolate}
+.energy-flow-link.pv-link{grid-area:pvlink}.energy-flow-link.grid-link{grid-area:gridlink}.energy-flow-link.house-link{grid-area:houselink}.energy-flow-link.battery-link{grid-area:batterylink}
+.energy-flow-link-track{position:absolute;display:block;overflow:visible;border-radius:99px;background:rgba(136,164,143,.25);box-shadow:0 0 0 1px rgba(255,255,255,.018)}
+.energy-flow-link.horizontal .energy-flow-link-track{width:100%;height:3px;left:0;top:50%;transform:translateY(-50%)}
+.energy-flow-link.vertical .energy-flow-link-track{width:3px;height:100%;left:50%;top:0;transform:translateX(-50%)}
+.energy-flow-link-track>i{position:absolute;display:block;width:7px;height:7px;border-radius:50%;background:radial-gradient(circle at 35% 35%,#f1fff4,#66df8e 66%);box-shadow:0 0 8px rgba(99,212,139,.72),0 0 15px rgba(99,212,139,.24);opacity:0}
+.energy-flow-link.horizontal .energy-flow-link-track>i{top:50%;left:-8px;transform:translateY(-50%)}
+.energy-flow-link.vertical .energy-flow-link-track>i{left:50%;top:-8px;transform:translateX(-50%)}
+.energy-flow-link-arrow{position:relative;z-index:2;display:grid;place-items:center;width:39px;height:39px;border:1px solid rgba(145,178,153,.28);border-radius:12px;background:linear-gradient(145deg,#203126,#111b15);color:#bfd1c3;font-size:26px;font-weight:950;line-height:1;text-shadow:0 1px 8px currentColor;box-shadow:0 5px 14px rgba(0,0,0,.26),inset 0 1px rgba(255,255,255,.1);transition:transform .2s ease,border-color .2s ease,background .2s ease,box-shadow .2s ease,color .2s ease}
+.energy-flow-link.is-active .energy-flow-link-track{background:rgba(106,220,143,.58);box-shadow:0 0 12px rgba(106,220,143,.15)}
+.energy-flow-link.is-active .energy-flow-link-track>i{opacity:1;animation:energy-flow-horizontal 1.55s linear infinite}
+.energy-flow-link.vertical.is-active .energy-flow-link-track>i{animation-name:energy-flow-vertical}
+.energy-flow-link.horizontal.reverse.is-active .energy-flow-link-track>i{animation-name:energy-flow-horizontal-reverse}
+.energy-flow-link.vertical.reverse.is-active .energy-flow-link-track>i{animation-name:energy-flow-vertical-reverse}
+.energy-flow-link.is-active .energy-flow-link-arrow{border-color:rgba(129,230,156,.62);background:linear-gradient(145deg,#2b5a39,#173321);color:#e2ffe8;box-shadow:0 0 0 3px rgba(99,212,139,.07),0 0 18px rgba(99,212,139,.2),0 5px 14px rgba(0,0,0,.25);animation:energy-flow-arrow-pulse 1.8s ease-in-out infinite}
+.energy-flow-link.pv-link.is-active .energy-flow-link-track{background:rgba(242,194,107,.72);box-shadow:0 0 12px rgba(242,194,107,.18)}
+.energy-flow-link.pv-link.is-active .energy-flow-link-arrow{border-color:rgba(242,194,107,.56);background:linear-gradient(145deg,#5a4524,#2a2114);color:#ffe5af;box-shadow:0 0 18px rgba(242,194,107,.18)}
+.energy-flow-link.grid-link.is-active .energy-flow-link-track{background:rgba(107,180,244,.7);box-shadow:0 0 12px rgba(107,180,244,.16)}
+.energy-flow-link.grid-link.is-active .energy-flow-link-arrow{border-color:rgba(107,180,244,.54);background:linear-gradient(145deg,#234a65,#142b3d);color:#dff2ff;box-shadow:0 0 18px rgba(107,180,244,.17)}
+.energy-flow-link.battery-link.is-active .energy-flow-link-track{background:rgba(109,204,218,.68);box-shadow:0 0 12px rgba(109,204,218,.15)}
+.energy-flow-link.battery-link.is-active .energy-flow-link-arrow{border-color:rgba(109,204,218,.52);background:linear-gradient(145deg,#1c4d53,#142a30);color:#ddfbff;box-shadow:0 0 18px rgba(109,204,218,.17)}
+.energy-flow-link.is-warning .energy-flow-link-track{background:repeating-linear-gradient(90deg,rgba(229,181,111,.62) 0 4px,transparent 4px 8px)}
+.energy-flow-link.vertical.is-warning .energy-flow-link-track{background:repeating-linear-gradient(180deg,rgba(229,181,111,.62) 0 4px,transparent 4px 8px)}
+.energy-flow-link.is-warning .energy-flow-link-arrow{border-color:rgba(229,181,111,.5);color:#f1c991;background:linear-gradient(145deg,#493923,#251f16)}
+@keyframes energy-flow-horizontal{0%{left:-8px}100%{left:calc(100% + 2px)}}
+@keyframes energy-flow-horizontal-reverse{0%{left:calc(100% + 2px)}100%{left:-8px}}
+@keyframes energy-flow-vertical{0%{top:-8px}100%{top:calc(100% + 2px)}}
+@keyframes energy-flow-vertical-reverse{0%{top:calc(100% + 2px)}100%{top:-8px}}
+@keyframes energy-flow-arrow-pulse{0%,100%{transform:scale(1);filter:brightness(1)}50%{transform:scale(1.055);filter:brightness(1.13)}}
+.energy-flow-link-track>i:nth-child(2){animation-delay:-.5s!important}
+.energy-flow-link-track>i:nth-child(3){animation-delay:-1s!important}
+.energy-flow-explanation{display:grid;gap:4px;min-width:0;padding:10px 12px;border:1px solid rgba(131,179,143,.16);border-radius:12px;background:linear-gradient(110deg,rgba(69,133,86,.11),rgba(255,255,255,.018))}
+.energy-flow-explanation>b{color:#d6e8db;font-size:10px;letter-spacing:.02em}
+.energy-flow-explanation>p{margin:0;color:#aab9ae;font-size:9px;line-height:1.5;overflow-wrap:anywhere}
+.energy-flow-overview .energy-flow-today-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0 0 2px}
+.energy-flow-overview .energy-flow-today-metric{display:grid;gap:4px;min-width:0;padding:9px 10px;border:1px solid rgba(137,175,146,.16);border-radius:12px;background:linear-gradient(145deg,rgba(255,255,255,.035),rgba(5,12,8,.25))}
+.energy-flow-overview .energy-flow-today-metric>span{color:#9eafa3;font-size:8px;font-weight:750;letter-spacing:.04em;text-transform:uppercase}
+.energy-flow-overview .energy-flow-today-metric>b{color:#edf5ef;font-size:14px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.energy-flow-overview .energy-flow-today-metric>small{color:#8da094;font-size:7px;line-height:1.3;overflow-wrap:anywhere}
+.energy-flow-overview .energy-flow-today-metric.solar{border-color:rgba(236,191,109,.23)}
+.energy-flow-overview .energy-flow-today-metric.home{border-color:rgba(112,205,145,.2)}
+.energy-flow-warning{margin:4px 0 0;padding:8px 10px;border:1px solid rgba(229,181,111,.24);border-radius:10px;background:rgba(229,181,111,.06);color:#dfbf8e;font-size:8px;line-height:1.4}
+.energy-flow-forecast-note{display:grid;gap:4px;padding:10px 12px;border:1px solid rgba(223,184,115,.2);border-radius:12px;background:rgba(182,133,58,.06)}
+.energy-flow-forecast-note>b{color:#eacb93;font-size:10px}.energy-flow-forecast-note>small{color:#aab5aa;font-size:9px;overflow-wrap:anywhere}
+.energy-flow-entity-note{display:flex;flex-wrap:wrap;gap:6px;margin:3px 0}
+.energy-flow-entity-note>span{max-width:100%;padding:5px 8px;border:1px solid rgba(136,168,143,.15);border-radius:8px;color:#92a499;font-size:8px;overflow-wrap:anywhere}
+.energy-flow-footnote{color:#91a197;font-size:8px;line-height:1.45}
+#overview .ovx-energy-hub-flow .energy-flow-map{padding:10px 11px;gap:9px;border-radius:15px}
+#overview .ovx-energy-hub-flow .energy-flow-topology{--flow-arrow-lane:clamp(38px,4.5vw,54px);grid-template-rows:minmax(60px,auto) 38px minmax(60px,auto) 38px minmax(58px,auto)}
+#overview .ovx-energy-hub-flow .energy-flow-node{min-height:58px;padding:7px 8px;gap:7px}
+#overview .ovx-energy-hub-flow .energy-flow-node-icon{width:32px;height:32px;flex-basis:32px;font-size:20px}
+#overview .ovx-energy-hub-flow .energy-flow-node.inverter{min-height:60px}
+#overview .ovx-energy-hub-flow .energy-flow-node.inverter .energy-flow-node-icon{width:34px;height:34px;flex-basis:34px}
+#overview .ovx-energy-hub-flow .energy-flow-node.inverter .energy-inverter-svg{width:27px;height:27px}
+#overview .ovx-energy-hub-flow .energy-flow-link-arrow{width:32px;height:32px;font-size:22px;border-radius:10px}
+#overview .ovx-energy-hub-flow .energy-flow-explanation{padding:8px 10px}
+#overview .ovx-energy-hub-flow .energy-flow-explanation>p{font-size:8px}
+.energy-flow-map.compact .energy-flow-topology{--flow-arrow-lane:clamp(38px,4.2vw,52px);grid-template-rows:minmax(58px,auto) 36px minmax(58px,auto) 36px minmax(54px,auto)}
+.energy-flow-map.compact .energy-flow-node{min-height:56px;padding:6px 7px;gap:6px}
+.energy-flow-map.compact .energy-flow-node-icon{width:31px;height:31px;flex-basis:31px;font-size:19px}
+.energy-flow-map.compact .energy-flow-node.inverter{min-height:58px}
+.energy-flow-map.compact .energy-flow-node.inverter .energy-inverter-svg{width:26px;height:26px}
+.energy-flow-map.compact .energy-flow-link-arrow{width:30px;height:30px;font-size:21px;border-radius:10px}
+.energy-flow-map.compact .energy-flow-explanation{padding:8px 9px}
+.energy-flow-map.compact .energy-flow-explanation>b{font-size:9px}
+.energy-flow-map.compact .energy-flow-explanation>p{font-size:8px}
+@media(max-width:900px){.energy-flow-map{--flow-arrow-lane:52px}.energy-flow-node{width:min(100%,174px);padding:8px;gap:7px}.energy-flow-link-arrow{width:35px;height:35px;font-size:24px}}
+@media(max-width:640px){
+  .energy-flow-map{padding:10px;gap:9px;--flow-arrow-lane:38px}
+  .energy-flow-topology{grid-template-rows:minmax(66px,auto) 34px minmax(66px,auto) 34px minmax(62px,auto)}
+  .energy-flow-node{min-height:62px;padding:6px 5px;gap:5px}
+  .energy-flow-node-icon{width:30px;height:30px;flex-basis:30px;font-size:18px}
+  .energy-flow-node-copy>small{font-size:7px;letter-spacing:.065em}
+  .energy-flow-node-copy>b{font-size:10px}
+  .energy-flow-node-copy>em{font-size:7px}
+  .energy-flow-link-arrow{width:29px;height:29px;font-size:21px;border-radius:9px}
+  #overview .ovx-energy-hub-flow .energy-flow-topology,.energy-flow-map.compact .energy-flow-topology{--flow-arrow-lane:34px;grid-template-rows:minmax(60px,auto) 32px minmax(60px,auto) 32px minmax(56px,auto)}
+  #overview .ovx-energy-hub-flow .energy-flow-node,.energy-flow-map.compact .energy-flow-node{min-height:56px;padding:5px 4px;gap:4px}
+  #overview .ovx-energy-hub-flow .energy-flow-link-arrow,.energy-flow-map.compact .energy-flow-link-arrow{width:26px;height:26px;font-size:19px}
+  .energy-flow-node.inverter{min-height:62px}
+  .energy-flow-node.inverter .energy-flow-node-icon{width:35px;height:35px;flex-basis:35px}
+}
+@media(max-width:420px){
+  .energy-flow-map{padding:9px;--flow-arrow-lane:29px;gap:8px}
+  .energy-flow-topology{grid-template-rows:minmax(70px,auto) 28px minmax(70px,auto) 28px minmax(66px,auto)}
+  .energy-flow-node{flex-direction:column;justify-content:center;gap:3px;min-height:68px;padding:5px 3px;text-align:center}
+  .energy-flow-node-icon{width:27px;height:27px;flex-basis:27px;font-size:17px;border-radius:9px}
+  .energy-flow-node-copy{justify-items:center;gap:2px;width:100%}
+  .energy-flow-node-copy>small{font-size:6.5px;letter-spacing:.05em}
+  .energy-flow-node-copy>b{font-size:9px;line-height:1.15;white-space:normal;overflow-wrap:anywhere}
+  .energy-flow-node-copy>em{display:none}
+  .energy-flow-node.inverter{min-height:70px;gap:3px}
+  .energy-flow-node.inverter .energy-flow-node-icon{width:31px;height:31px;flex-basis:31px}
+  .energy-flow-node.inverter .energy-inverter-svg{width:25px;height:25px}
+  .energy-flow-node.inverter .energy-flow-node-copy>small{font-size:6px}
+  .energy-flow-node.inverter .energy-flow-node-copy>b{font-size:9px}
+  .energy-flow-node.battery{grid-column:1/-1;display:grid;grid-template-columns:30px minmax(0,1fr);justify-content:center;min-height:58px;padding:7px 11px;text-align:left}
+  .energy-flow-node.battery .energy-flow-node-copy{justify-items:start}
+  .energy-flow-node.battery .energy-flow-node-copy>em{display:block;font-size:7px}
+  .energy-flow-node.battery .energy-flow-node-icon{width:28px;height:28px;flex-basis:28px}
+  .energy-flow-link-arrow{width:24px;height:24px;font-size:18px;border-radius:8px}
+  #overview .ovx-energy-hub-flow .energy-flow-topology,.energy-flow-map.compact .energy-flow-topology{--flow-arrow-lane:27px;grid-template-rows:minmax(64px,auto) 26px minmax(64px,auto) 26px minmax(58px,auto)}
+  #overview .ovx-energy-hub-flow .energy-flow-node,.energy-flow-map.compact .energy-flow-node{min-height:62px;padding:4px 2px}
+  #overview .ovx-energy-hub-flow .energy-flow-node.battery,.energy-flow-map.compact .energy-flow-node.battery{min-height:56px;padding:6px 9px}
+  #overview .ovx-energy-hub-flow .energy-flow-link-arrow,.energy-flow-map.compact .energy-flow-link-arrow{width:22px;height:22px;font-size:17px}
+  .energy-flow-overview .energy-flow-today-metrics{gap:6px}
+  .energy-flow-overview .energy-flow-today-metric{padding:8px}
+}
+@media(hover:hover) and (pointer:fine){
+  .panel:hover,.stat:hover,.ovx-card:hover,.energy-flow-map:hover,.solar-outlook-card:hover,.energy-history-card:hover,.energy-total-meter:hover,.energy-insight:hover{border-color:rgba(151,203,162,.28);box-shadow:0 13px 30px rgba(0,0,0,.2),inset 0 1px rgba(255,255,255,.035)}
+  .energy-flow-node:hover{border-color:rgba(151,203,162,.3);transform:translateY(-1px)}
+}
+@media(prefers-reduced-motion:reduce){
+  .energy-flow-link.is-active .energy-flow-link-arrow,.energy-flow-link.is-active .energy-flow-link-track>i{animation:none!important}
+  .energy-flow-link-track>i{opacity:.8;left:50%;top:50%}
+  :where(.panel,.stat,.ovx-card,.solar-outlook-card,.solar-outlook-metric,.energy-history-card,.energy-total-meter,.energy-insight,.energy-flow-map,.energy-flow-node){transition:none!important}
+}
 </style></head>
 <body data-active-page="overview"><main id="xrob-login-view" aria-labelledby="xrob-login-title"><section class="xrob-login-card"><div class="xrob-login-brand"><img src="/static/xrob-logo.png" alt="XROB Assistant logo"><div><b>XROB</b><small>PERSONAL CONTROL CENTER</small></div></div><div class="eyebrow">SECURE ACCESS</div><h1 id="xrob-login-title">Welcome back.</h1><p>Sign in to continue to your private XROB workspace.</p><form class="xrob-login-form" id="login-form"><label for="login-username">Username<input id="login-username" name="username" autocomplete="username" required maxlength="80" autofocus></label><label for="login-password">Password<input id="login-password" name="password" type="password" autocomplete="current-password" required maxlength="256"></label><button class="xrob-login-submit" id="login-submit" type="submit">Sign in securely</button><p class="xrob-login-error" id="login-error" role="alert" aria-live="polite"></p></form><div class="xrob-login-foot">Your session uses a signed, HTTP-only browser cookie and expires after 12 hours.</div></section></main><div id="app-shell"><a class="skip-link" href="#main-content">Skip to content</a><aside class="sidebar"><div class="brand"><img alt="XROB Assistant logo" class="logo-img" src="/static/xrob-logo.png"/><div><b>XROB</b><small>Personal Life Manager</small></div></div><nav aria-label="Main navigation" id="nav"><span class="nav-group-label">WORKSPACE</span><button type="button" aria-current="page" aria-label="Overview" class="active" data-page="overview" title="Overview"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></svg></span><span class="nav-label">Overview</span></button><button type="button" aria-label="Planner" data-page="calendar" title="Planner"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M16 2v4M8 2v4M3 9h18M8 13h3M8 17h3M15 13h2M15 17h2"/></svg></span><span class="nav-label">Planner</span></button><button type="button" aria-label="Routines" data-page="care" title="Routines"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 8.7c0 5.2-8.8 11-8.8 11S3.2 13.9 3.2 8.7A4.7 4.7 0 0 1 12 6.1a4.7 4.7 0 0 1 8.8 2.6Z"/></svg></span><span class="nav-label">Routines</span></button><button type="button" aria-label="Meals" data-page="meals" title="Meals"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16a7 7 0 0 1-7 7h-2a7 7 0 0 1-7-7ZM3 12h18M7 8c-1-1 1-2 0-3M12 8c-1-1 1-2 0-3M17 8c-1-1 1-2 0-3"/></svg></span><span class="nav-label">Meals</span></button><span class="nav-group-label">TRACKING</span><button type="button" aria-label="Fitness" data-page="fitness" title="Fitness"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9v6M3.5 10v4M18 9v6M20.5 10v4M6 12h12M8 8v8M16 8v8"/></svg></span><span class="nav-label">Fitness</span></button><button type="button" aria-label="Bills" data-page="bills" title="Bills"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h11l3 3v15H5zM16 3v4h4M8 11h8M8 15h8M8 18h5"/></svg></span><span class="nav-label">Bills</span></button><button type="button" aria-label="Financials" data-page="finance" title="Financials"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5c-.7-.8-1.8-1.2-3.2-1.2-1.8 0-3 .9-3 2.2 0 1.1 1 1.7 3 2.1 2 .4 3.1 1 3.1 2.2 0 1.4-1.3 2.4-3.3 2.4-1.5 0-2.8-.5-3.7-1.5M12 5.8v12.4"/></svg></span><span class="nav-label">Financials</span></button><span class="nav-group-label">ENERGY</span><button type="button" aria-label="Home Assistant and solar" data-page="energy" title="Home Assistant & Solar"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg></span><span class="nav-label">Energy</span></button><span class="nav-group-label">PERSONAL</span><button type="button" aria-label="Settings" data-page="settings" title="Settings"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg></span><span class="nav-label">Settings</span></button><button type="button" aria-label="Mikasa" data-page="mikasa" title="Chat with Mikasa"><span class="nav-icon mikasa-nav-icon"><img data-mikasa-avatar alt="" aria-hidden="true"/></span><span class="nav-label">Mikasa</span></button></nav><div class="sidefoot">LOCAL · SELF-HOSTED<br/><button class="api-status-button" id="api-status" type="button" title="Click to retry the connection" aria-label="Connection status. Activate to retry">Connecting…</button></div></aside>
 <main id="main-content" tabindex="-1">
 <div id="boot-error" class="boot-error" role="alert" hidden><div><strong>Dashboard connection problem</strong><span id="boot-error-message">The app has not finished starting.</span></div><button id="boot-retry" type="button">Retry connection</button></div>
 <noscript><div class="boot-error">JavaScript is required to use XROB Assistant. Enable JavaScript and reload this page.</div></noscript>
 <header><div><p class="eyebrow">PERSONAL CONTROL CENTER</p><h1 id="page-title">Good day.</h1><p class="muted" id="today-label"></p></div><div class="header-right"><button class="mikasa-header-shortcut" data-go="mikasa" type="button"><img data-mikasa-avatar alt="Mikasa"/> Chat with Mikasa <span>↗</span></button><span class="local-pill">● Local database</span><button class="mini-btn" id="logout-button" type="button" hidden>Log out</button></div></header>
-<section class="page active ovx-page" id="overview" aria-labelledby="overview-greeting" data-overview-version="3.2.10">
+<section class="page active ovx-page" id="overview" aria-labelledby="overview-greeting" data-overview-version="3.2.12">
  <header class="ovx-hero">
   <div class="ovx-hero-copy">
    <p class="ovx-eyebrow"><i aria-hidden="true"></i> YOUR PERSONAL CONTROL CENTER</p>
@@ -4925,8 +5056,8 @@ html.xrob-login-route .xrob-login-card{width:min(440px,100%);margin:0!important;
  <div class="settings-category-content"><article class="panel iphone-nfc-settings-panel"><div class="panel-head"><div><h3>📱 iPhone NFC setup</h3><p class="muted">One routine, one sticker, one URL. No token, headers or JSON to configure in Shortcuts.</p></div><span class="tag" id="iphone-nfc-settings-status">Loading…</span></div><div class="iphone-nfc-steps"><b>Set up each sticker once</b><ol><li>In <b>Routines</b>, edit a routine, enter a short NFC label and save.</li><li>On that routine card, tap <b>📱 Copy scan URL</b>.</li><li>On iPhone, open <b>Shortcuts → Automation → NFC</b>, scan the sticker, add <b>Get Contents of URL</b> and paste the copied URL. Leave the method as <b>GET</b>.</li></ol><p class="muted">Save the automation and turn off <b>Ask Before Running</b> when iOS offers it. Repeat for each routine sticker. That's it—scanning the sticker completes the linked routine. Manual Done buttons still work.</p></div><div class="settings-save-row"><span class="muted">Each scan URL is signed for one routine. Rotating the security key invalidates previously copied URLs.</span><button class="mini-btn danger-btn" id="iphone-nfc-rotate" type="button">Rotate NFC links</button></div></article></div>
 </details>
 </section><section class="page app-about-page" id="app-info">
- <div class="section-head about-heading"><div><p class="eyebrow">XROB ASSISTANT · RELEASE 3.2.11</p><h2>App guide &amp; help</h2><p class="muted">What each area does, what it stores and how its automation works. Open only the section you need.</p></div><button class="secondary" data-go="settings" type="button">← Back to Settings</button></div>
- <article class="panel about-hero"><div class="about-logo"><img src="/static/xrob-logo.png" alt="XROB Assistant"/></div><div class="about-hero-copy"><span class="tag good">Version 3.2.11</span><h3>XROB Assistant</h3><p>A local-first personal manager for your schedule, routines, meals, fitness, bills, finances and home energy. Mikasa connects the sections through validated actions.</p><div class="about-feature-pills"><span>Local SQLite data</span><span>Telegram companion</span><span>Home Assistant integration</span><span>iPhone Shortcuts NFC</span></div></div></article>
+ <div class="section-head about-heading"><div><p class="eyebrow">XROB ASSISTANT · RELEASE 3.2.12</p><h2>App guide &amp; help</h2><p class="muted">What each area does, what it stores and how its automation works. Open only the section you need.</p></div><button class="secondary" data-go="settings" type="button">← Back to Settings</button></div>
+ <article class="panel about-hero"><div class="about-logo"><img src="/static/xrob-logo.png" alt="XROB Assistant"/></div><div class="about-hero-copy"><span class="tag good">Version 3.2.12</span><h3>XROB Assistant</h3><p>A local-first personal manager for your schedule, routines, meals, fitness, bills, finances and home energy. Mikasa connects the sections through validated actions.</p><div class="about-feature-pills"><span>Local SQLite data</span><span>Telegram companion</span><span>Home Assistant integration</span><span>iPhone Shortcuts NFC</span></div></div></article>
  <details class="settings-category-accordion about-guide-section"><summary class="settings-category-heading"><span class="settings-category-index">01</span><div><p class="eyebrow">START HERE</p><h3>🏠 Overview</h3><p class="muted">Your daily dashboard and at-a-glance cards.</p></div><span class="settings-chevron">⌄</span></summary><div class="settings-category-content"><p><b>What it does:</b> Combines today's agenda, plate, financial snapshot, fitness, tomorrow's solar forecast and daily progress.</p><p><b>How it works:</b> It refreshes from the XROB API and shows previously loaded values if one optional data source is temporarily unavailable. The agenda is the single place for due planner items and meal-preparation reminders, including the Snooze and Tomorrow actions.</p><p><b>Logic:</b> Financial week runs Thursday through Wednesday. The full transaction history is kept in Financials, where two entries are visible at a time and older entries are available by scrolling.</p></div></details>
  <details class="settings-category-accordion about-guide-section"><summary class="settings-category-heading"><span class="settings-category-index">02</span><div><p class="eyebrow">SCHEDULING</p><h3>📅 Planner</h3><p class="muted">Events, tasks, appointments and productivity reviews.</p></div><span class="settings-chevron">⌄</span></summary><div class="settings-category-content"><p><b>What it does:</b> Shows a calendar, selected-day agenda, tasks and productivity check-ins.</p><p><b>How it works:</b> Events use start/end times; tasks have due dates and completion status. The weekly productivity review and evening recap are previews of locally calculated summaries. Scheduled Telegram delivery is optional in Settings.</p><p><b>Logic:</b> A completed task stays in history; overdue tasks remain visible until completed or rescheduled.</p></div></details>
  <details class="settings-category-accordion about-guide-section"><summary class="settings-category-heading"><span class="settings-category-index">03</span><div><p class="eyebrow">HABITS</p><h3>↻ Routines</h3><p class="muted">Repeatable habits, schedules and optional NFC checks.</p></div><span class="settings-chevron">⌄</span></summary><div class="settings-category-content"><p><b>What it does:</b> Tracks recurring personal routines and routines managed by Mikasa, with completion history and optional reminders.</p><p><b>How it works:</b> Each routine has an interval, next due date and optional late reminder. “Keep scheduled day” preserves the original cycle when completed late. “Tomorrow” changes only the next due date; “Skip this time” advances to the next scheduled occurrence without marking it done.</p><p><b>iPhone NFC:</b> Add a short NFC label, save the routine and tap <b>Copy scan URL</b>. Create an iPhone Shortcuts NFC automation, add <b>Get Contents of URL</b> and paste the single copied URL; leave the method as GET. This does not use Home Assistant tag events.</p></div></details>
@@ -4950,7 +5081,7 @@ html.xrob-login-route .xrob-login-card{width:min(440px,100%);margin:0!important;
 </section>
 <button aria-controls="mikasa-widget-panel" aria-expanded="false" aria-label="Open chat with Mikasa" class="mikasa-widget-toggle" id="mikasa-widget-toggle" type="button"><img data-mikasa-avatar alt="Mikasa"/><span class="widget-status-dot"></span><span>Chat with Mikasa</span></button>
 </aside>
-<div aria-labelledby="modal-title" aria-modal="true" class="modal hidden" id="modal" role="dialog"><div class="modal-card"><div class="panel-head"><h3 id="modal-title">Add</h3><button aria-label="Cancel and close" class="icon-btn" id="modal-close" title="Cancel" type="button">✕</button></div><form class="form" id="modal-form"></form></div></div><div aria-atomic="true" aria-live="polite" class="toast" id="toast" role="status"></div></div><script id="xrob-app-bundle" data-version="3.2.11">
+<div aria-labelledby="modal-title" aria-modal="true" class="modal hidden" id="modal" role="dialog"><div class="modal-card"><div class="panel-head"><h3 id="modal-title">Add</h3><button aria-label="Cancel and close" class="icon-btn" id="modal-close" title="Cancel" type="button">✕</button></div><form class="form" id="modal-form"></form></div></div><div aria-atomic="true" aria-live="polite" class="toast" id="toast" role="status"></div></div><script id="xrob-app-bundle" data-version="3.2.12">
 /* XROB Assistant 3.0.6 · premium dashboard, finance analysis and responsive components */
 
 if (location.pathname === '/login') {
@@ -4990,7 +5121,7 @@ if (location.pathname === '/login') {
   };
   window.__xrobBootTimer = window.setTimeout(() => {
     if (!window.__xrobAppReady) {
-      show('The dashboard JavaScript did not finish loading. Refresh the page; if this continues, check the XROB add-on log and confirm that /api/health reports version 3.2.10.');
+      show('The dashboard JavaScript did not finish loading. Refresh the page; if this continues, check the XROB add-on log and confirm that /api/health reports version 3.2.12.');
     } else if (status && status.textContent === 'Connecting…') {
       show('The dashboard loaded, but the API did not respond within 12 seconds. Check the XROB add-on log, then retry.');
     }
@@ -5888,7 +6019,7 @@ function energyFlowMarkup(data,compact=false){
  const flowNode=(kind,icon,label,value,detail,active=false,warning=false)=>
   `<div class="energy-flow-node ${kind}${active?' is-active':''}${warning?' is-warning':''}" aria-label="${esc(label)}: ${esc(value)}. ${esc(detail)}"><span class="energy-flow-node-icon" aria-hidden="true">${icon}</span><span class="energy-flow-node-copy"><small>${esc(label)}</small><b>${esc(value)}</b><em>${esc(detail)}</em></span></div>`;
  const flowLink=(kind,orientation,arrow,label,active=false,warning=false,reverse=false)=>
-  `<div class="energy-flow-link ${kind} ${orientation}${active?' is-active':''}${warning?' is-warning':''}${reverse?' reverse':''}" role="img" aria-label="${esc(label)}"><span class="energy-flow-link-track" aria-hidden="true"><i></i><i></i><i></i></span><b class="energy-flow-link-arrow" aria-hidden="true">${arrow}</b></div>`;
+  `<div class="energy-flow-link ${kind} ${orientation}${active?' is-active':''}${warning?' is-warning':''}${reverse?' reverse':''}" data-flow-state="${active?'active':warning?'check':'idle'}" role="img" aria-label="${esc(label)}"><span class="energy-flow-link-track" aria-hidden="true"><i></i><i></i><i></i></span><b class="energy-flow-link-arrow" aria-hidden="true">${arrow}</b></div>`;
  const pvNode=flowNode('solar','☀️','SOLAR',energyFormatPower(pv),pv===null?'PV sensor not mapped':pv>5?'Generating now':'No meaningful output',pv!==null&&pv>5);
  const gridValue=grid===null?'—':grid < -1?`−${energyFormatPower(Math.abs(grid))} · sign unclear`:energyFormatPower(grid);
  const gridDetail=grid===null?'Grid sensor not mapped':grid < -1?'Negative reading · verify sign':grid>5?'Importing from utility':'Not importing';
@@ -5898,7 +6029,7 @@ function energyFlowMarkup(data,compact=false){
  const inverterStatus=flowMissing?'WAITING':inverterActive?'ACTIVE':'STANDBY';
  const inverterNode=flowNode('inverter',inverterIcon,'MUST',inverterStatus,'Power hub · live energy routing',inverterActive);
  const houseNode=flowNode('house','🏠','HOUSE',energyFormatPower(load),load===null?'Load sensor not mapped':load>5?'Measured home demand':'No meaningful demand',load!==null&&load>5);
- let batteryValue='—',batteryDetail='Battery sensors not mapped',batteryActive=false,batteryWarning=false,batteryArrow='·',batteryLinkLabel='Battery direction not confirmed';
+ let batteryValue='—',batteryDetail='Battery sensors not mapped',batteryActive=false,batteryWarning=false,batteryArrow='↕',batteryLinkLabel='Battery direction not confirmed';
  if(batteryDirection==='charging'){
   batteryValue=`Charging · ${energyFormatPower(batteryFlowPower)}`;batteryDetail='Power moving into battery';batteryActive=true;batteryArrow='↓';batteryLinkLabel='Power flows from inverter down into battery';
  }else if(batteryDirection==='discharging'){
@@ -5913,9 +6044,9 @@ function energyFlowMarkup(data,compact=false){
  const batteryDetails=[soc===null?null:`${Math.round(soc)}%`,voltage===null?null:`${Number(voltage).toFixed(2)} V`,current===null?null:`${Number(current).toFixed(1)} A`].filter(Boolean);
  const batteryDetailText=compact&&batteryDetails.length?batteryDetails.join(' · '):batteryDetails.length?`${batteryDetail} · ${batteryDetails.join(' · ')}`:batteryDetail;
  const batteryNode=flowNode('battery','🔋','BATTERY',batteryValue,batteryDetailText,batteryActive,batteryWarning);
- const pvLink=flowLink('pv-link','vertical',pv!==null&&pv>5?'↓':'·',pv!==null&&pv>5?'Solar power flows down to the inverter':'Solar route inactive or PV reading unavailable',pv!==null&&pv>5);
- const gridLink=flowLink('grid-link','horizontal',grid!==null&&grid>5?'→':grid!==null&&grid < -1?'↔':'·',grid!==null&&grid>5?'Grid power imports into inverter':grid!==null&&grid < -1?'Grid sign must be verified':'No confirmed grid import',grid!==null&&grid>5,grid!==null&&grid < -1);
- const houseLink=flowLink('house-link','horizontal',load!==null&&load>5?'→':'·',load!==null&&load>5?'Inverter supplies the measured house load':'No meaningful house load measured',load!==null&&load>5);
+ const pvLink=flowLink('pv-link','vertical','↓',pv!==null&&pv>5?'Solar power flows down to the inverter':'Solar route inactive or PV reading unavailable',pv!==null&&pv>5);
+ const gridLink=flowLink('grid-link','horizontal',grid!==null&&grid < -1?'↔':'→',grid!==null&&grid>5?'Grid power imports into inverter':grid!==null&&grid < -1?'Grid sign must be verified':'No confirmed grid import',grid!==null&&grid>5,grid!==null&&grid < -1);
+ const houseLink=flowLink('house-link','horizontal','→',load!==null&&load>5?'Inverter supplies the measured house load':'No meaningful house load measured',load!==null&&load>5);
  const batteryLink=flowLink('battery-link','vertical',batteryArrow,batteryLinkLabel,batteryActive,batteryWarning,batteryDirection==='discharging');
  let explanation='Waiting for live Home Assistant readings.';
  if(flowMissing)explanation='No mapped readings are available yet. Connect your PV, load, grid and battery sensors in Settings → Energy & Solar.';
