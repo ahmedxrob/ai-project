@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.1.0'
+APP_VERSION = '3.1.1'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -7692,6 +7692,34 @@ async def save_energy_config(payload: Payload):
             setting = field.replace('pv_', 'energy_pv_').replace('location_', 'energy_location_') if field != 'location_name' else 'energy_location_name'
         _telegram_setting_set(setting, str(value))
     return {'saved': True, 'config': _energy_config()}
+
+
+@app.get('/api/energy/today-comparison')
+def energy_today_comparison():
+    # Forecasts are hourly kWh; samples contain measured energy increments.
+    now = datetime.now().astimezone()
+    day = now.date().isoformat()
+    forecast = rows("SELECT target_hour,predicted_kwh FROM ha_solar_forecasts WHERE substr(target_hour,1,10)=?", (day,))
+    estimates = {}
+    for row in forecast:
+        try:
+            hour = datetime.fromisoformat(row['target_hour']).hour
+            estimates[hour] = float(row['predicted_kwh'])
+        except (TypeError, ValueError):
+            continue
+    samples = rows("""SELECT sampled_at, pv_delta_kwh FROM ha_energy_samples
+                      WHERE substr(sampled_at,1,10)=? AND pv_valid=1 ORDER BY sampled_at""", (day,))
+    actual = {}
+    for row in samples:
+        try:
+            stamp = datetime.fromisoformat(row['sampled_at'])
+            # Deltas describe the interval ending at the sample timestamp.
+            hour = (stamp - timedelta(microseconds=1)).hour
+            actual[hour] = actual.get(hour, 0.0) + float(row['pv_delta_kwh'] or 0)
+        except (TypeError, ValueError):
+            continue
+    return {'date': day, 'hours': [{'hour': h, 'estimated_kwh': estimates.get(h),
+            'actual_kwh': round(actual[h], 4) if h in actual else None} for h in range(24)]}
 
 
 @app.get('/api/energy/forecast')
