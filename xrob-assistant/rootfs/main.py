@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.2.3'
+APP_VERSION = '3.2.4'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -9483,7 +9483,7 @@ def _telegram_main_keyboard() -> dict:
             [{'text': '📅 Today'}, {'text': '📆 Tomorrow'}],
             [{'text': '🔁 Routines'}, {'text': '🍽 Meals'}],
             [{'text': '⚖️ Add weight'}, {'text': '🏃 Add treadmill'}],
-            [{'text': '💳 Bills'}],
+            [{'text': '☀️ Solar'}, {'text': '💳 Bills'}],
             [{'text': '➕ Add income'}, {'text': '➖ Add expense'}],
             [{'text': '📈 Fitness week'}, {'text': '💰 Financials'}],
         ],
@@ -12525,7 +12525,7 @@ async def _telegram_command_impl(text: str, source: str = 'telegram') -> str:
     energy_request = _normalize_telegram_command_text(raw)
     energy_request = re.sub(r'(?i)(/energy)@[a-z0-9_]+', r'\1', energy_request)
     energy_shortcuts = {
-        '/energy', 'energy', '☀️ live energy', 'live energy', 'home energy',
+        '/energy', '/solar', 'energy', 'solar', '☀️ solar', '☀️ live energy', 'live energy', 'home energy',
         'live home energy', 'energy status', 'energy now', 'show energy',
         'show live energy', 'show me energy', 'power flow', 'show power flow',
         'solar and battery status', 'home power',
