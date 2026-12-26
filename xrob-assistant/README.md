@@ -1,27 +1,26 @@
-# XROB Assistant 3.0.5
+# XROB Assistant 3.0.6
 
 A local-first Home Assistant add-on for personal planning, routines, meals, fitness, bills, finance tracking, solar-energy monitoring and the Mikasa Telegram companion.
 
-## 3.0.5 release changes
+## 3.0.6 release changes
 
-- **Mikasa simplified:** removed the unused saved-app-data drawer, personal-memory interface and legacy tab handler. The page now focuses on Chat & quick actions, local progress analysis, and Activity & exports. The redundant “Open full Mikasa workspace” popup link is removed.
-- **Legacy data safety:** the historical `mikasa_memory` SQLite table is retained only so existing databases open without destructive migration. Mikasa no longer stores, retrieves, displays or exports a separate personal-memory list. Existing rows are left untouched.
-- **App guide rebuilt:** App Info contains 12 collapsed, Settings-style sections explaining what each page does, where its data comes from, and the rules behind its actions.
-- **Overview simplified:** the daily agenda remains the single place for meal-preparation reminders and their Snooze/Tomorrow actions. The duplicate Meals to Prepare card is removed. It is replaced by **This week’s transactions**, showing at most two rows before scrolling, and the solar card now focuses on **Tomorrow’s forecast**.
-- **Thursday-first finance week:** the default Financials period runs Thursday through Wednesday. Daily income-versus-expense bars and the weekly ledger use that same seven-day order; the visible toolbar label now matches the actual date calculations.
-- **NFC is iPhone-native:** routine completion uses an iPhone Shortcuts NFC personal automation that sends a signed request to XROB. The Home Assistant `tag_scanned` listener and its old routine-scanning endpoints have been removed. A routine card’s **Copy iPhone setup** action copies the routine-specific URL, method, security header and JSON body. The private token is not returned by normal settings/status requests; it is only included after the user explicitly requests the copy action. Rotating the token invalidates existing Shortcut setups.
-- **Energy page stays focused:** live Home Assistant readings, tomorrow’s hourly solar forecast, forecast accuracy and expandable local history are the main content. Sensor mappings and technical settings remain inside collapsed Settings categories.
-- **UI/code cleanup:** removed stale JavaScript handlers, retired memory CSS, and unused NFC event code; kept the existing data model and current app pages intact.
+- **Fixed the Energy overview database error:** the live database stores each forecast hour as `predicted_kwh`; the overview now selects that existing field and aliases it as the one-hour average `predicted_kw`. This avoids querying a column that was never part of the schema and requires no database reset or migration.
+- **Overview simplified:** removed the duplicate “This week’s transactions” card. Transactions now appear in Financials only; the Overview remains focused on the agenda, daily summaries and tomorrow's solar forecast.
+- **Finance transaction list compacted:** the Financials transaction viewport is sized for two entries at a time, with a contained scrollbar for older entries. Each row is height-limited and long descriptions are ellipsized rather than expanding the card.
+- **iPhone NFC setup simplified:** each linked routine now has a **Copy scan URL** action. The URL is a routine-scoped HMAC capability link. On iPhone, create a Shortcuts NFC personal automation, add **Get Contents of URL**, and paste the single copied URL. Leave the action on its default GET method; no token header or JSON body is required.
+- **Ingress-aware NFC links:** link generation uses Starlette's route URL builder so the copied URL preserves the Home Assistant add-on ingress root path as well as direct-port access.
+- **NFC key rotation copy fixed:** rotation messaging now correctly explains that previously copied URLs stop working and must be recopied; it no longer refers to updating a request header.
+- **Shared layout polish:** applied consistent page width, responsive spacing tokens and card rhythm to direct page panels while retaining each page's existing responsive layout and contained scrolling.
 
 ## Main app areas
 
-- **Overview:** today's agenda, meal, finance, fitness, weekly transactions, tomorrow's solar forecast and daily progress.
+- **Overview:** today's agenda, concise meal/fitness/finance summaries, tomorrow's solar forecast and daily progress. The detailed transaction history is not duplicated here.
 - **Planner:** calendar, tasks, events, productivity previews, evening recap and optional scheduled Telegram summaries.
 - **Routines:** personal and Mikasa routines, due dates, late reminders, skip/tomorrow actions, completion history, optional Home Assistant actions and optional iPhone NFC.
 - **Meals:** meal choices, two-week plan, ready-plate stock, ingredient inventory with optional pictures and kcal basis, plus a separate shopping checklist.
 - **Fitness:** treadmill sessions, weight history, gym workouts and weekly trends.
 - **Bills:** due dates, payment state, reminders and optional synchronization with the finance ledger.
-- **Financials:** Thursday–Wednesday income, expense and transfer ledger, account balances, category analysis, bills, recurring local ledger entries and CSV export. XROB does not connect to a bank or move money.
+- **Financials:** Thursday–Wednesday income, expense and transfer ledger, account balances, category analysis, bills, recurring local ledger entries and CSV export. The transaction list displays two rows at a time and scrolls internally. XROB does not connect to a bank or move money.
 - **Energy:** Home Assistant sensor readings, hourly Open-Meteo solar forecast, measured-versus-predicted history and local calibration.
 - **Mikasa:** deterministic local intent routing, chat, supported app actions, saved-record analysis and activity exports. No paid cloud model is required.
 - **Settings:** collapsed categories for app preferences, finance, Mikasa, Home Energy and iPhone NFC.
@@ -29,16 +28,17 @@ A local-first Home Assistant add-on for personal planning, routines, meals, fitn
 
 ## iPhone NFC setup
 
-1. Edit a routine in XROB, enter a short **iPhone NFC label**, and save it.
-2. Tap **📱 Copy iPhone setup** on that routine card.
+1. In XROB → **Routines**, edit a routine, enter a short **iPhone NFC label**, and save it.
+2. Tap **📱 Copy scan URL** on that routine card.
 3. On iPhone, open **Shortcuts → Automation → NFC**, scan the physical sticker, and add **Get Contents of URL**.
-4. Set the method to `POST`, then paste the copied URL, security header and JSON request body into their matching fields. Save the automation. Create one personal automation per tag/routine pair.
+4. Paste the copied URL into the URL field. Leave the method as its default **GET**. No custom header or request body is needed.
+5. Save the automation. Repeat for each routine/sticker pair.
 
-This is native iPhone NFC through Shortcuts, not Home Assistant tag scanning. iOS does not let a website silently create a personal automation; the one-time Shortcuts setup must be completed on the iPhone. The routine can still be completed manually in XROB. If the security token is rotated, copy the setup again for each affected automation.
+XROB signs the URL for one routine and checks the signature before completing it. Scans are idempotent for the local day. The URL acts like a private key: do not share it. Rotating the NFC key invalidates all previously copied scan URLs, which must then be copied again. Manual routine completion remains available. This is native iPhone NFC through Shortcuts, not Home Assistant tag scanning; iOS requires the personal automation to be created on the iPhone.
 
 ## Energy estimates and learning
 
-Energy sensor mapping is in **Settings → Home Energy**. Map the actual PV power, household load, grid and battery entities, then verify the panel capacity, tilt, azimuth and reserve settings. XROB samples Home Assistant states locally and integrates power into estimated kWh. It starts collecting local history after installation and does not pretend to backfill older Recorder data.
+Energy sensor mapping is in **Settings → Energy & Solar**. Map the actual PV power, household load, grid and battery entities, then verify panel capacity, tilt, azimuth and reserve settings. XROB samples Home Assistant states locally and integrates power into estimated kWh. It starts collecting local history after installation and does not pretend to backfill older Recorder data.
 
 Tomorrow's forecast uses hourly tilted-plane irradiance, cloud cover and temperature from Open-Meteo, together with the configured array size and panel geometry. When a forecast hour has near-complete real PV sample coverage, XROB compares predicted energy with measured energy and slowly adjusts a correction factor. This is local statistical calibration, not a guarantee of accurate weather or inverter output. Open-Meteo's free API has non-commercial-use and fair-use conditions; attribution is shown in the dashboard. See the [Open-Meteo documentation](https://open-meteo.com/en/docs) and [terms](https://open-meteo.com/en/terms).
 
@@ -55,6 +55,6 @@ python -m unittest discover -s tests -v
 python -m compileall -q rootfs tests
 ```
 
-The 3.0.5 regression suite covers app page structure, Thursday–Wednesday finance dates, seven-day analysis order, the compact Overview transaction card, meal reminders in the agenda, NFC token privacy and signed iPhone routine completion, removal of the old Home Assistant tag-event path, App Info sections, sensor and forecast calculations, and existing finance, meal, routine, Telegram and backup behavior.
+Targeted 3.0.6 verification covers the existing forecast schema (without a `predicted_kw` column), Energy overview response, removal of the Overview transactions card, the two-row Finance viewport, signed iPhone NFC completion, duplicate-scan behavior, key rotation and Home Assistant ingress URL preservation. Five finance-category regression checks and 65 Overview/Energy/NFC/UI regression checks pass. Broader legacy tests are present; in this environment, the complete test runner printed all test outcomes but did not exit cleanly, so a clean full-suite shutdown remains unverified.
 
-Static release checks also verify the single inline JavaScript bundle, JavaScript syntax, content-security-policy hash generation, unique HTML IDs, collapsed Settings/App Guide sections, version consistency and ZIP integrity. A live Home Assistant deployment, actual inverter and physical iPhone NFC scan still need to be checked on the target devices after installation.
+Static release checks also verify the inline JavaScript bundle, Python compilation, unique HTML IDs, version consistency, and archive integrity. A live Home Assistant deployment, actual inverter and physical iPhone NFC scan still need to be checked on the target devices after installation.
