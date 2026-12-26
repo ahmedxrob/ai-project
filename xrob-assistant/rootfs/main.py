@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.2.1'
+APP_VERSION = '3.2.2'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -7398,6 +7398,123 @@ async def _ha_read_all_states() -> list[dict[str, Any]]:
     return value if isinstance(value, list) else []
 
 
+async def _mikasa_live_energy_reply() -> str:
+    """Build a conversational live power summary from validated HA sensor mappings."""
+    if not _ha_api_ready():
+        return ("I can't reach Home Assistant yet, love. 💗 Enable Home Assistant API access "
+                "for the XROB add-on, then try the Live energy button again.")
+    try:
+        states = await _ha_read_all_states()
+    except Exception:
+        return ("I couldn't read Home Assistant just now, love. 💗 Your XROB data is safe; "
+                "please check that Home Assistant is online and try again.")
+
+    candidates = _energy_sensor_candidates(states)
+    detected = _detect_energy_sensors(candidates)
+    saved = _energy_config()
+    by_id = {str(item.get('entity_id')): item for item in states if item.get('entity_id')}
+    config = _energy_effective_sensor_config(saved, detected, by_id)
+    readings = {
+        field: _energy_read_value(by_id, str(config.get(field) or ''), field)
+        for field in ENERGY_SENSOR_FIELDS
+    }
+
+    def power(value: float | None) -> str:
+        if value is None:
+            return 'Not mapped'
+        magnitude = abs(value)
+        return f'{magnitude / 1000:.2f} kW' if magnitude >= 1000 else f'{magnitude:.0f} W'
+
+    def signed_power(value: float | None) -> str:
+        if value is None:
+            return 'Not mapped'
+        magnitude = abs(value)
+        return f'{value:+.2f} kW' if magnitude >= 1000 else f'{value:+.0f} W'
+
+    def scalar(value: float | None, unit: str, digits: int = 1) -> str:
+        return 'Not mapped' if value is None else f'{value:.{digits}f} {unit}'
+
+    pv = readings.get('pv_power')
+    load = readings.get('load_power')
+    grid = readings.get('grid_power')
+    charge = readings.get('battery_charging_power')
+    discharge = readings.get('battery_discharging_power')
+    signed = readings.get('battery_power')
+    soc = readings.get('battery_soc')
+    voltage = readings.get('battery_voltage')
+    current = readings.get('battery_current')
+
+    if grid is None:
+        grid_line = 'Not mapped'
+        grid_route = 'Grid route is not confirmed because its sensor is not mapped.'
+    elif grid < -1:
+        grid_line = f'{signed_power(grid)} · negative reading; sign convention needs checking'
+        grid_route = 'The grid sensor is negative, so I am not guessing whether that means export or import.'
+    elif grid > 5:
+        grid_line = f'{power(grid)} importing'
+        grid_route = f'⚡ Grid → inverter · {power(grid)} imported'
+    else:
+        grid_line = f'{power(grid)} · no meaningful import'
+        grid_route = 'No meaningful grid import is being reported.'
+
+    battery_routes: list[str] = []
+    if charge is not None or discharge is not None:
+        if (charge is not None and charge < -1) or (discharge is not None and discharge < -1):
+            battery_line = 'Direction needs checking · a dedicated charge/discharge sensor is negative'
+            battery_routes.append('🔋 Battery direction is not shown until the sensor sign is verified.')
+        elif charge is not None and charge > 5 and (discharge is None or charge >= discharge):
+            battery_line = f'Charging · {power(charge)}'
+            battery_routes.append(f'⚡ Inverter → battery · {power(charge)} charging')
+        elif discharge is not None and discharge > 5:
+            battery_line = f'Discharging · {power(discharge)}'
+            battery_routes.append(f'🔋 Battery → inverter · {power(discharge)} discharging')
+        else:
+            battery_line = 'Idle · no meaningful charge or discharge'
+            battery_routes.append('🔋 Battery ↔ inverter · idle')
+    elif signed is not None:
+        battery_line = f'{signed_power(signed)} · direction not assumed from this signed sensor'
+        battery_routes.append('🔋 Battery power is available, but its direction is not assumed.')
+    else:
+        battery_line = 'Not mapped'
+        battery_routes.append('🔋 Battery flow is not confirmed; map the dedicated charge/discharge sensors.')
+
+    flow_lines = []
+    if pv is not None:
+        flow_lines.append(f'☀️ Solar → inverter · {power(pv)}' if pv > 5 else '☀️ Solar → inverter · no meaningful PV output')
+    else:
+        flow_lines.append('☀️ Solar power is not mapped.')
+    flow_lines.append(grid_route)
+    if load is not None:
+        flow_lines.append(f'🏠 Inverter → house · {power(load)}' if load > 5 else '🏠 House load · no meaningful demand reading')
+    else:
+        flow_lines.append('🏠 House load is not mapped.')
+    flow_lines.extend(battery_routes)
+
+    mapped_count = sum(readings.get(field) is not None for field in (
+        'pv_power', 'load_power', 'grid_power', 'battery_soc', 'battery_voltage',
+        'battery_current', 'battery_charging_power', 'battery_discharging_power', 'battery_power'))
+    if mapped_count == 0:
+        return ("I can open the live energy view, but Home Assistant hasn't supplied any usable "
+                "mapped readings yet. Open XROB → Settings → Energy & Solar and check the sensor mappings, love. 💗")
+
+    return (
+        "Here's what your home is doing right now, love. 💗\n\n"
+        "⚡ LIVE POWER\n"
+        f"☀️ Solar PV: {power(pv)}\n"
+        f"🏠 House load: {power(load)}\n"
+        f"⚡ Grid: {grid_line}\n"
+        f"🔋 Battery: {battery_line}\n\n"
+        "🔋 BATTERY DETAILS\n"
+        f"State of charge: {scalar(soc, '%', 0)}\n"
+        f"Voltage: {scalar(voltage, 'V', 2)}\n"
+        f"Current: {scalar(current, 'A', 2)}\n\n"
+        "↪ POWER FLOW\n"
+        + "\n".join(flow_lines)
+        + "\n\nThese are the latest Home Assistant sensor readings. I only describe a direction "
+          "when the mapped sensor confirms it, so I won't guess about battery or grid flow. 💗"
+    )
+
+
 async def _capture_energy_sample(states: list[dict[str, Any]] | None = None, force: bool = False) -> dict[str, Any] | None:
     if not _ha_api_ready():
         return None
@@ -9377,6 +9494,7 @@ def _telegram_main_keyboard() -> dict:
             [{'text': '💳 Bills'}],
             [{'text': '➕ Add income'}, {'text': '➖ Add expense'}],
             [{'text': '📈 Fitness week'}, {'text': '💰 Financials'}],
+            [{'text': '☀️ Live energy'}],
         ],
         'resize_keyboard': True,
         'is_persistent': True,
@@ -9400,6 +9518,7 @@ _TELEGRAM_CALLBACK_COMMANDS = {
     'xrob:income': '/income',
     'xrob:expense': '/expense',
     'xrob:finance': '/finance',
+    'xrob:energy': '/energy',
 }
 
 
@@ -9412,6 +9531,7 @@ def _telegram_inline_menu_keyboard() -> dict:
         (('💳 Bills', 'xrob:bills'),),
         (('➕ Add income', 'xrob:income'), ('➖ Add expense', 'xrob:expense')),
         (('📈 Fitness week', 'xrob:fitness'), ('💰 Financials', 'xrob:finance')),
+        (('☀️ Live energy', 'xrob:energy'),),
         (('📊 XROB status', 'xrob:status'),),
     )
     buttons = [[{'text': label, 'callback_data': data} for label, data in row] for row in rows]
@@ -9595,6 +9715,7 @@ def _telegram_bot_commands() -> list[dict[str, str]]:
         {'command': 'income', 'description': 'Quickly add income'},
         {'command': 'expense', 'description': 'Quickly add an expense'},
         {'command': 'finance', 'description': 'Show this week’s finances'},
+        {'command': 'energy', 'description': 'Show live home power flow and battery readings'},
         {'command': 'documents', 'description': 'Show document expiry dates'},
         {'command': 'status', 'description': 'Show XROB status'},
         {'command': 'analyse', 'description': 'Analyse your last 7 days of XROB data'},
@@ -12389,6 +12510,21 @@ async def _telegram_command_impl(text: str, source: str = 'telegram') -> str:
     raw = str(text or '').strip()
     if not raw:
         return "Please send your request in English, and I'll help you."
+
+    energy_request = _normalize_telegram_command_text(raw)
+    energy_request = re.sub(r'(?i)(/energy)@[a-z0-9_]+', r'\1', energy_request)
+    energy_shortcuts = {
+        '/energy', 'energy', '☀️ live energy', 'live energy', 'home energy',
+        'live home energy', 'energy status', 'energy now', 'show energy',
+        'show live energy', 'show me energy', 'power flow', 'show power flow',
+        'solar and battery status', 'home power',
+    }
+    if energy_request in energy_shortcuts:
+        reply = await _mikasa_live_energy_reply()
+        localized = await _mikasa_localize_for_delivery(reply)
+        _record_mikasa_conversation(source, raw, localized, 'home_energy_status')
+        _record_mikasa_activity(source, 'energy', 'live_status', 'energy.live_status', 'processed', raw, localized)
+        return localized
 
     quick_finance_reply = _telegram_quick_finance_reply(raw)
     if quick_finance_reply is not None:
