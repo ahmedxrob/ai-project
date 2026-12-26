@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.1.2'
+APP_VERSION = '3.1.3'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -7100,7 +7100,8 @@ async def _ha_core_request(method: str, path: str, json_body: dict | None = None
 
 ENERGY_SENSOR_FIELDS = (
     'pv_power', 'load_power', 'grid_power', 'battery_soc',
-    'battery_voltage', 'battery_current', 'pv_energy_today', 'load_energy_today',
+    'battery_voltage', 'battery_current', 'battery_charging_power', 'battery_discharging_power',
+    'battery_power', 'pv_energy_today', 'load_energy_today', 'total_energy',
 )
 ENERGY_SENSOR_LABELS = {
     'pv_power': 'Solar / PV power',
@@ -7109,8 +7110,12 @@ ENERGY_SENSOR_LABELS = {
     'battery_soc': 'Battery state of charge',
     'battery_voltage': 'Battery voltage',
     'battery_current': 'Battery current',
+    'battery_charging_power': 'Battery charging power',
+    'battery_discharging_power': 'Battery discharging power',
+    'battery_power': 'Battery power (signed fallback)',
     'pv_energy_today': 'Solar energy today',
     'load_energy_today': 'Consumption today',
+    'total_energy': 'Total energy (lifetime meter)',
 }
 ENERGY_CONFIG_DEFAULTS = {key: '' for key in ENERGY_SENSOR_FIELDS}
 
@@ -7186,6 +7191,16 @@ def _detect_energy_sensors(candidates: list[dict[str, Any]]) -> dict[str, str]:
     '''Suggest sensible power/battery entities using names, units and device classes.'''
     chosen: dict[str, str] = {}
     used: set[str] = set()
+    preferred_entities = {
+        'pv_power': 'sensor.pv_power',
+        'load_power': 'sensor.load_power',
+        'grid_power': 'sensor.grid_power_import',
+        'battery_soc': 'sensor.battery_soc',
+        'battery_charging_power': 'sensor.battery_charging',
+        'battery_discharging_power': 'sensor.battery_discharging',
+        'battery_power': 'sensor.battery_power',
+        'total_energy': 'sensor.breaker_total_energy',
+    }
     for field in ENERGY_SENSOR_FIELDS:
         scored: list[tuple[int, str]] = []
         for item in candidates:
@@ -7196,7 +7211,7 @@ def _detect_energy_sensors(candidates: list[dict[str, Any]]) -> dict[str, str]:
             unit = str(item.get('unit') or '').casefold().replace(' ', '')
             dc = str(item.get('device_class') or '').casefold()
             score = 0
-            if field in ('pv_power', 'load_power', 'grid_power'):
+            if field in ('pv_power', 'load_power', 'grid_power', 'battery_charging_power', 'battery_discharging_power', 'battery_power'):
                 if unit not in ('w', 'kw', 'mw') and dc != 'power':
                     continue
                 if field == 'pv_power' and any(token in label for token in ('solar', 'photovoltaic', ' pv ', 'pv ', ' pv')):
@@ -7204,6 +7219,13 @@ def _detect_energy_sensors(candidates: list[dict[str, Any]]) -> dict[str, str]:
                 if field == 'load_power' and any(token in label for token in ('load', 'consumption', 'house power', 'home power', 'ac output', 'output power')):
                     score += 8
                 if field == 'grid_power' and any(token in label for token in ('grid', 'mains', 'utility')):
+                    score += 8
+                    if 'import' in label: score += 7
+                if field == 'battery_charging_power' and 'battery' in label and any(token in label for token in ('charging', 'charge', 'chg')):
+                    score += 12
+                if field == 'battery_discharging_power' and 'battery' in label and any(token in label for token in ('discharging', 'discharge', 'dchg')):
+                    score += 12
+                if field == 'battery_power' and 'battery' in label and 'power' in label:
                     score += 8
                 if field == 'load_power' and 'power' in label: score += 1
             elif field == 'battery_soc':
@@ -7220,14 +7242,25 @@ def _detect_energy_sensors(candidates: list[dict[str, Any]]) -> dict[str, str]:
                 elif 'battery' in label: score += 4
             elif field == 'pv_energy_today':
                 if unit not in ('kwh', 'wh', 'mwh'): continue
-                if any(token in label for token in ('solar', 'photovoltaic', ' pv ', 'pv ')): score += 7
-                if any(token in label for token in ('today', 'daily', 'day')): score += 5
-                if dc == 'energy': score += 1
+                solar_named = any(token in label for token in ('solar', 'photovoltaic', ' pv ', 'pv '))
+                daily_named = any(token in label for token in ('today', 'daily', 'day'))
+                if solar_named: score += 7
+                if daily_named: score += 5
+                if dc == 'energy' and (solar_named or daily_named): score += 1
             elif field == 'load_energy_today':
                 if unit not in ('kwh', 'wh', 'mwh'): continue
-                if any(token in label for token in ('load', 'consumption', 'house', 'home energy')): score += 7
-                if any(token in label for token in ('today', 'daily', 'day')): score += 5
-                if dc == 'energy': score += 1
+                load_named = any(token in label for token in ('load', 'consumption', 'house', 'home energy'))
+                daily_named = any(token in label for token in ('today', 'daily', 'day'))
+                if load_named: score += 7
+                if daily_named: score += 5
+                if dc == 'energy' and (load_named or daily_named): score += 1
+            elif field == 'total_energy':
+                if unit not in ('kwh', 'wh', 'mwh'): continue
+                if any(token in label for token in ('today', 'daily', 'day')): continue
+                if any(token in label for token in ('total energy', 'lifetime energy', 'cumulative energy', 'total import')): score += 12
+                elif dc == 'energy' and 'total' in label: score += 8
+            if entity == preferred_entities.get(field):
+                score += 20
             if score:
                 scored.append((score, entity))
         if scored:
@@ -7244,7 +7277,7 @@ def _energy_read_value(states_by_id: dict[str, dict[str, Any]], entity_id: str, 
     if value is None:
         return None
     unit = unit.casefold().replace(' ', '')
-    if kind in ('pv_power', 'load_power', 'grid_power'):
+    if kind in ('pv_power', 'load_power', 'grid_power', 'battery_charging_power', 'battery_discharging_power', 'battery_power'):
         if unit == 'w': return value
         if unit == 'kw': return value * 1000
         if unit == 'mw': return value * 1_000_000
@@ -7261,9 +7294,10 @@ def _energy_read_value(states_by_id: dict[str, dict[str, Any]], entity_id: str, 
         if unit == 'a': return value
         if unit == 'ma': return value / 1000
         return None
-    if kind in ('pv_energy_today', 'load_energy_today'):
+    if kind in ('pv_energy_today', 'load_energy_today', 'total_energy'):
         if unit == 'kwh': return max(0.0, value)
         if unit == 'wh': return max(0.0, value / 1000)
+        if unit == 'mwh': return max(0.0, value * 1000)
         if unit == 'mwh': return max(0.0, value * 1000)
         return None
     return None
@@ -7357,6 +7391,32 @@ async def _energy_sampler_loop() -> None:
             _record_system_event('warning', 'energy-monitor', 'Home Assistant energy sample failed.', f'{type(exc).__name__}: {str(exc)[:300]}')
             _LOGGER.warning('Home Assistant energy sample failed: %s', exc)
         await asyncio.sleep(300)
+
+
+
+def _energy_power_history(hours: int = 12) -> list[dict[str, Any]]:
+    """Return recent sampled PV/load/grid power in chronological order."""
+    local_now = datetime.now().astimezone()
+    history_rows = rows("SELECT sampled_at,pv_power_w,load_power_w,grid_power_w "
+                        "FROM ha_energy_samples ORDER BY sampled_at DESC,id DESC LIMIT 500")
+    cutoff = local_now - timedelta(hours=max(1, min(48, int(hours))))
+    history: list[dict[str, Any]] = []
+    for sample in reversed(history_rows):
+        try:
+            sample_time = datetime.fromisoformat(str(sample.get('sampled_at') or ''))
+            if sample_time.tzinfo is None:
+                sample_time = sample_time.astimezone()
+            if sample_time < cutoff:
+                continue
+            history.append({
+                'sampled_at': str(sample.get('sampled_at') or ''),
+                'pv_power_w': round(float(sample['pv_power_w']), 1) if sample.get('pv_power_w') is not None else None,
+                'load_power_w': round(float(sample['load_power_w']), 1) if sample.get('load_power_w') is not None else None,
+                'grid_power_w': round(max(0.0, float(sample['grid_power_w'])), 1) if sample.get('grid_power_w') is not None else None,
+            })
+        except (TypeError, ValueError, OverflowError):
+            continue
+    return history
 
 
 def _energy_daily_history(days: int = 14) -> list[dict[str, Any]]:
@@ -7804,6 +7864,7 @@ async def home_assistant_energy_dashboard():
             battery_runtime = round((float(saved['battery_usable_kwh']) * remaining_fraction) / (load_power / 1000), 1)
         samples_today = int(today_row.get('samples') or 0)
         last_sample = one('SELECT sampled_at FROM ha_energy_samples ORDER BY sampled_at DESC,id DESC LIMIT 1')
+        power_history = _energy_power_history(12)
         insights = []
         if not config.get('pv_power') and not config.get('pv_energy_today'):
             insights.append({'kind': 'setup', 'title': 'Connect your solar sensor', 'text': 'Choose a PV power or daily solar-energy sensor below to start tracking production.'})
@@ -7821,7 +7882,7 @@ async def home_assistant_energy_dashboard():
         return {
             'connected': True, 'message': 'Connected to Home Assistant Core.',
             'config': saved, 'effective_config': config, 'suggested_config': detected,
-            'sensors': candidates, 'readings': readings,
+            'sensors': candidates, 'readings': readings, 'power_history': power_history,
             'today': {'date': today_iso, 'pv_kwh': round(float(pv_today), 3) if pv_today is not None else None,
                       'load_kwh': round(float(load_today), 3) if load_today is not None else None,
                       'grid_import_kwh': round(float(today_row.get('grid_import_kwh') or 0), 3) if int(today_row.get('grid_samples') or 0) >= 2 else None,
