@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.2.13'
+APP_VERSION = '3.3.0'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -49,8 +49,12 @@ AUTH_ENABLED = bool(LOGIN_USERNAME and LOGIN_PASSWORD)
 SESSION_COOKIE_NAME = 'xrob_session'
 SESSION_MAX_AGE_SECONDS = 12 * 60 * 60
 _AUTH_ATTEMPTS: dict[str, list[float]] = {}
+_AUTH_ATTEMPT_BUCKET_LIMIT = 2048
+_AUTH_SESSION_TOKEN_PATTERN = re.compile(r'^[A-Za-z0-9_-]{40,100}$')
 _SYSTEM_NOTIFY_LAST: dict[str, float] = {}
-SYSTEM_RUNTIME: dict[str, Any] = {'started_at': None, 'background_tasks': {}, 'last_backup_verification': None, 'request_count': 0, 'last_request_at': None}
+SYSTEM_RUNTIME: dict[str, Any] = {'started_at': None, 'ready': False, 'background_tasks': {}, 'last_backup_verification': None, 'request_count': 0, 'last_request_at': None}
+_SESSION_SECRET_LOCK = threading.Lock()
+_SESSION_SECRET_CACHE: bytes | None = None
 _LOGGER = logging.getLogger('xrob.system')
 _LOGGER.setLevel(logging.INFO)
 if not _LOGGER.handlers:
@@ -258,6 +262,17 @@ CREATE TABLE IF NOT EXISTS auth_device_identifiers (
  FOREIGN KEY(device_id) REFERENCES auth_devices(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_auth_device_identifiers_device ON auth_device_identifiers(device_id);
+CREATE TABLE IF NOT EXISTS auth_sessions (
+ token_hash TEXT PRIMARY KEY,
+ credential_fingerprint TEXT NOT NULL,
+ device_id INTEGER,
+ created_at INTEGER NOT NULL,
+ expires_at INTEGER NOT NULL,
+ last_seen_at INTEGER NOT NULL,
+ FOREIGN KEY (device_id) REFERENCES auth_devices(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS idx_auth_sessions_expiry ON auth_sessions(expires_at);
+CREATE INDEX IF NOT EXISTS idx_auth_sessions_device ON auth_sessions(device_id);
 CREATE TABLE IF NOT EXISTS telegram_inbox (update_id INTEGER PRIMARY KEY, chat_id TEXT NOT NULL, reply TEXT NOT NULL, sent_at TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS mikasa_response_history (intent TEXT PRIMARY KEY, last_variant INTEGER NOT NULL DEFAULT -1, recent_variants_json TEXT NOT NULL DEFAULT '[]', selections INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS mikasa_learning_log (
@@ -753,50 +768,108 @@ def _record_system_event(severity: str, component: str, message: str, details: s
 
 
 def _session_secret() -> bytes:
-    secret_path = DATA / '.xrob_session_secret'
-    try:
-        if not secret_path.exists():
-            fd = os.open(str(secret_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, 'w', encoding='utf-8') as handle:
-                handle.write(secrets.token_urlsafe(48))
+    """Load or atomically create the per-install key used for auth metadata."""
+    global _SESSION_SECRET_CACHE
+    if _SESSION_SECRET_CACHE is not None:
+        return _SESSION_SECRET_CACHE
+    with _SESSION_SECRET_LOCK:
+        if _SESSION_SECRET_CACHE is not None:
+            return _SESSION_SECRET_CACHE
+        secret_path = DATA / '.xrob_session_secret'
+        try:
+            if not secret_path.exists():
+                fd = os.open(str(secret_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, 'wb') as handle:
+                    handle.write(secrets.token_bytes(48))
+                    handle.flush()
+                    os.fsync(handle.fileno())
+        except FileExistsError:
+            # Another process may have won the first-create race. Read below.
+            pass
         try:
             os.chmod(secret_path, 0o600)
         except OSError:
             pass
-        return secret_path.read_bytes().strip()
-    except FileExistsError:
-        return secret_path.read_bytes().strip()
+        secret = secret_path.read_bytes()
+        if len(secret) < 32:
+            # Recover safely from an interrupted first write. Replacing this
+            # installation key invalidates old sessions but never user data.
+            replacement = secrets.token_bytes(48)
+            temporary = DATA / f'.xrob_session_secret.{uuid.uuid4().hex}.tmp'
+            fd = os.open(str(temporary), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, 'wb') as handle:
+                handle.write(replacement)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, secret_path)
+            secret = replacement
+        _SESSION_SECRET_CACHE = secret
+        return secret
 
 
-def _session_signing_key() -> bytes:
-    # Changing credentials invalidates existing sessions without storing the password.
-    secret = _session_secret()
-    credential_fingerprint = hashlib.sha256((LOGIN_USERNAME + ':' + LOGIN_PASSWORD).encode('utf-8')).digest()
-    return hmac.new(secret, credential_fingerprint, hashlib.sha256).digest()
+def _credential_fingerprint() -> str:
+    # A non-reversible fingerprint lets credential changes revoke every saved session.
+    return hmac.new(_session_secret(), (LOGIN_USERNAME + ':' + LOGIN_PASSWORD).encode('utf-8'), hashlib.sha256).hexdigest()
 
 
-def _create_session_token(now: int | None = None) -> str:
+def _issue_auth_session(device_id: int | None = None, now: int | None = None) -> str:
+    # Persist only the hash of a random opaque token, never the browser's bearer token.
     issued = int(now if now is not None else clock.time())
-    payload = base64.urlsafe_b64encode(f'{LOGIN_USERNAME}|{issued}'.encode()).decode().rstrip('=')
-    signature = hmac.new(_session_signing_key(), payload.encode(), hashlib.sha256).hexdigest()
-    return payload + '.' + signature
+    token = secrets.token_urlsafe(48)
+    token_hash = hashlib.sha256(token.encode('ascii')).hexdigest()
+    fingerprint = _credential_fingerprint()
+    with connect() as c:
+        c.execute('DELETE FROM auth_sessions WHERE expires_at<=? OR credential_fingerprint<>?', (issued, fingerprint))
+        c.execute(
+            'INSERT INTO auth_sessions(token_hash,credential_fingerprint,device_id,created_at,expires_at,last_seen_at) VALUES(?,?,?,?,?,?)',
+            (token_hash, fingerprint, int(device_id) if device_id is not None else None,
+             issued, issued + SESSION_MAX_AGE_SECONDS, issued),
+        )
+    return token
 
 
-def _validate_session_token(token: str | None, now: int | None = None) -> bool:
-    if not AUTH_ENABLED or not token or '.' not in token:
-        return not AUTH_ENABLED
-    payload, supplied = token.rsplit('.', 1)
-    expected = hmac.new(_session_signing_key(), payload.encode(), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(supplied, expected):
-        return False
-    try:
-        decoded = base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)).decode()
-        username, issued_text = decoded.rsplit('|', 1)
-        issued = int(issued_text)
-    except (ValueError, UnicodeDecodeError):
+def _validate_auth_session(token: str | None, now: int | None = None) -> bool:
+    # This server-side lookup makes logout revocable across tabs and browser copies.
+    if not AUTH_ENABLED:
+        return True
+    if not token or not _AUTH_SESSION_TOKEN_PATTERN.fullmatch(str(token)):
         return False
     current = int(now if now is not None else clock.time())
-    return username == LOGIN_USERNAME and issued <= current + 60 and current - issued <= SESSION_MAX_AGE_SECONDS
+    token_hash = hashlib.sha256(str(token).encode('ascii')).hexdigest()
+    fingerprint = _credential_fingerprint()
+    try:
+        with connect() as c:
+            row = c.execute(
+                'SELECT credential_fingerprint,expires_at,last_seen_at FROM auth_sessions WHERE token_hash=?',
+                (token_hash,),
+            ).fetchone()
+            if row is None:
+                return False
+            stored_fingerprint = str(row['credential_fingerprint'] or '')
+            expires_at = int(row['expires_at'] or 0)
+            if expires_at <= current or not hmac.compare_digest(stored_fingerprint, fingerprint):
+                c.execute('DELETE FROM auth_sessions WHERE token_hash=?', (token_hash,))
+                return False
+            # Avoid writing on every request while still keeping a useful last-seen time.
+            if current - int(row['last_seen_at'] or 0) >= 300:
+                c.execute('UPDATE auth_sessions SET last_seen_at=? WHERE token_hash=?', (current, token_hash))
+        return True
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        _LOGGER.exception('Session validation failed; denying access safely')
+        return False
+
+
+def _revoke_auth_session(token: str | None) -> bool:
+    if not token or not _AUTH_SESSION_TOKEN_PATTERN.fullmatch(str(token)):
+        return False
+    token_hash = hashlib.sha256(str(token).encode('ascii')).hexdigest()
+    try:
+        with connect() as c:
+            cursor = c.execute('DELETE FROM auth_sessions WHERE token_hash=?', (token_hash,))
+        return cursor.rowcount > 0
+    except sqlite3.Error:
+        _LOGGER.exception('Could not revoke browser session')
+        return False
 
 
 _DEVICE_COOKIE_NAME = 'xrob_device_id'
@@ -962,7 +1035,16 @@ def _auth_attempt_allowed(client_key: str) -> bool:
 
 
 def _record_auth_failure(client_key: str) -> None:
-    _AUTH_ATTEMPTS.setdefault(client_key, []).append(clock.monotonic())
+    now = clock.monotonic()
+    # Bound memory use if a public endpoint is probed from many source addresses.
+    if len(_AUTH_ATTEMPTS) >= _AUTH_ATTEMPT_BUCKET_LIMIT:
+        stale = [key for key, stamps in _AUTH_ATTEMPTS.items() if not stamps or now - stamps[-1] >= 300]
+        for key in stale:
+            _AUTH_ATTEMPTS.pop(key, None)
+        while len(_AUTH_ATTEMPTS) >= _AUTH_ATTEMPT_BUCKET_LIMIT:
+            oldest = min(_AUTH_ATTEMPTS, key=lambda key: _AUTH_ATTEMPTS[key][-1] if _AUTH_ATTEMPTS[key] else 0)
+            _AUTH_ATTEMPTS.pop(oldest, None)
+    _AUTH_ATTEMPTS.setdefault(client_key, []).append(now)
 
 
 async def _notify_mikasa_system_event(kind: str, summary: str, *, dedupe_key: str | None = None) -> bool:
@@ -1476,6 +1558,7 @@ async def lifespan(app):
     elif TOKEN:
         _LOGGER.warning('Telegram token is set but allowed chat ID is empty; bot disabled for safety.')
     SYSTEM_RUNTIME['started_at'] = datetime.now().astimezone().isoformat(timespec='seconds')
+    SYSTEM_RUNTIME['ready'] = False
     SYSTEM_RUNTIME['background_tasks'] = {task.get_name(): 'running' for task in background}
     for task in background:
         def _on_task_done(done, task_name=task.get_name()):
@@ -1499,9 +1582,11 @@ async def lifespan(app):
         _record_system_event('info', 'startup', 'Application started.', f'Telegram startup notice sent: {sent}')
     else:
         _record_system_event('info', 'startup', 'Application started.', 'Telegram notifications are not configured.')
+    SYSTEM_RUNTIME['ready'] = True
     try:
         yield
     finally:
+        SYSTEM_RUNTIME['ready'] = False
         for task in background:
             task.cancel()
         if background:
@@ -1517,8 +1602,8 @@ async def add_security_and_cache_headers(request, call_next):
     SYSTEM_RUNTIME['last_request_at'] = datetime.now().astimezone().isoformat(timespec='seconds')
     if AUTH_ENABLED:
         path = request.url.path
-        allowed = path in {'/login', '/api/auth/login', '/api/auth/session', '/api/routines/nfc/iphone/complete'} or path.startswith('/api/routines/nfc/iphone/scan/') or path.startswith('/static/')
-        authenticated = _validate_session_token(request.cookies.get(SESSION_COOKIE_NAME))
+        allowed = path in {'/login', '/healthz', '/readyz', '/api/auth/login', '/api/auth/session', '/api/routines/nfc/iphone/complete'} or path.startswith('/api/routines/nfc/iphone/scan/') or path.startswith('/static/')
+        authenticated = _validate_auth_session(request.cookies.get(SESSION_COOKIE_NAME))
         if not allowed and not authenticated:
             if path == '/' or (not path.startswith('/api/') and request.method == 'GET'):
                 return RedirectResponse('/login', status_code=303)
@@ -1570,7 +1655,7 @@ def login_page():
 
 @app.get('/api/auth/session')
 def auth_session(request: Request):
-    return {'enabled': AUTH_ENABLED, 'authenticated': (not AUTH_ENABLED) or _validate_session_token(request.cookies.get(SESSION_COOKIE_NAME))}
+    return {'enabled': AUTH_ENABLED, 'authenticated': (not AUTH_ENABLED) or _validate_auth_session(request.cookies.get(SESSION_COOKIE_NAME)), 'expires_in_seconds': SESSION_MAX_AGE_SECONDS}
 
 
 @app.post('/api/auth/login')
@@ -1590,7 +1675,7 @@ async def auth_login(payload: Payload, request: Request, response: Response, bac
         raise HTTPException(401, 'The username or password is incorrect.')
     _AUTH_ATTEMPTS.pop(client_key, None)
     device = _register_auth_device(payload.data, request)
-    response.set_cookie(SESSION_COOKIE_NAME, _create_session_token(), max_age=SESSION_MAX_AGE_SECONDS, httponly=True, secure=(request.url.scheme == 'https'), samesite='strict', path='/')
+    response.set_cookie(SESSION_COOKIE_NAME, _issue_auth_session(device['device_id']), max_age=SESSION_MAX_AGE_SECONDS, httponly=True, secure=(request.url.scheme == 'https'), samesite='strict', path='/')
     response.set_cookie(_DEVICE_COOKIE_NAME, device['device_key'], max_age=365*24*60*60, httponly=True, secure=(request.url.scheme == 'https'), samesite='strict', path='/')
     _record_system_event('info', 'authentication', 'Successful login.',
                          f'Client: {client_key}; device_id={device["device_id"]}; MAC={device["mac_address"] or "unavailable"}; browser={device["browser_label"]}')
@@ -1642,7 +1727,8 @@ def rename_auth_device(device_id: int, payload: Payload):
 
 
 @app.post('/api/auth/logout')
-def auth_logout(response: Response):
+def auth_logout(request: Request, response: Response):
+    _revoke_auth_session(request.cookies.get(SESSION_COOKIE_NAME))
     response.delete_cookie(SESSION_COOKIE_NAME, path='/', httponly=True, samesite='strict')
     # Keep the non-authenticating device identifier across logout. It contains
     # no session authority; retaining it lets XROB recognize the same device
@@ -1688,17 +1774,70 @@ def home():
     return FileResponse(WWW/'index.html', headers={'Cache-Control': 'no-store'})
 
 
+def _persona_health_check() -> tuple[bool, str]:
+    missing = [name for name in _MIKASA_REQUIRED_API if not hasattr(mikasa_persona, name)]
+    exports = tuple(getattr(mikasa_persona, 'MIKASA_ENGINE_EXPORTS', ()))
+    if missing or not exports or any(not callable(getattr(mikasa_persona, name, None)) for name in exports):
+        return False, 'Mikasa persona API is incomplete.'
+    return True, str(getattr(mikasa_persona, 'PERSONA_VERSION', 'unknown'))
+
+
+def _readiness_snapshot() -> dict[str, Any]:
+    database_ok = False
+    database_detail = 'unavailable'
+    try:
+        with connect() as c:
+            result = c.execute('PRAGMA quick_check').fetchone()
+            database_detail = str(result[0]) if result else 'unknown'
+            database_ok = database_detail.lower() == 'ok'
+    except Exception as exc:
+        database_detail = f'{type(exc).__name__}: check failed'
+    persona_ok, persona_detail = _persona_health_check()
+    tasks = dict(SYSTEM_RUNTIME.get('background_tasks') or {})
+    not_running = {name: state for name, state in tasks.items() if state != 'running'}
+    workers_ok = bool(tasks) and not not_running
+    ready_flag = bool(SYSTEM_RUNTIME.get('ready'))
+    return {
+        'ready': bool(ready_flag and database_ok and persona_ok and workers_ok),
+        'application_ready': ready_flag,
+        'database_ok': database_ok,
+        'database_integrity': database_detail,
+        'persona_ok': persona_ok,
+        'persona_version': persona_detail,
+        'background_workers_ok': workers_ok,
+        'background_workers': tasks,
+        'workers_not_running': not_running,
+    }
+
+
+@app.get('/healthz')
+def liveness_probe():
+    # Minimal unauthenticated liveness probe for container orchestration.
+    return {'status': 'ok', 'app': 'XROB Assistant', 'version': APP_VERSION}
+
+
+@app.get('/readyz')
+def readiness_probe():
+    # Deliberately expose only readiness, not private diagnostics.
+    snapshot = _readiness_snapshot()
+    if not snapshot['ready']:
+        raise HTTPException(503, 'XROB is starting or one of its core services needs attention.')
+    return {'status': 'ready', 'version': APP_VERSION}
+
+
 @app.get('/api/health')
 def health():
     try:
         with connect() as c:
             c.execute('SELECT 1').fetchone()
+        snapshot = _readiness_snapshot()
         return {
             'status': 'ok', 'app': 'XROB Assistant', 'version': APP_VERSION,
             'release_channel': APP_RELEASE_CHANNEL, 'database': 'connected',
             'sqlite_version': sqlite3.sqlite_version,
             'mikasa_persona_version': getattr(mikasa_persona, 'PERSONA_VERSION', 'unknown'),
             'mikasa_persona_source': MIKASA_PERSONA_SOURCE,
+            'ready': snapshot['ready'], 'background_workers_ok': snapshot['background_workers_ok'],
         }
     except Exception:
         raise HTTPException(503, 'Database check failed. See the add-on log for details.')
@@ -1717,6 +1856,7 @@ def system_diagnostics():
     except Exception:
         integrity = 'failed — inspect add-on logs'
     backup = _latest_database_backup()
+    snapshot = _readiness_snapshot()
     try:
         db_size = DB.stat().st_size if DB.exists() else 0
     except OSError:
@@ -1725,6 +1865,22 @@ def system_diagnostics():
         free_bytes = shutil.disk_usage(DB.parent).free
     except OSError:
         free_bytes = None
+    if free_bytes is None:
+        storage_status = 'unknown'
+    elif free_bytes < 128 * 1024 * 1024:
+        storage_status = 'critical'
+    elif free_bytes < 512 * 1024 * 1024:
+        storage_status = 'low'
+    else:
+        storage_status = 'healthy'
+    active_sessions = 0
+    if AUTH_ENABLED:
+        try:
+            with connect() as c:
+                active_sessions = int(c.execute('SELECT COUNT(*) FROM auth_sessions WHERE expires_at>? AND credential_fingerprint=?', (int(clock.time()), _credential_fingerprint())).fetchone()[0])
+        except sqlite3.Error:
+            active_sessions = -1
+    core_ok = database_ok and snapshot['persona_ok'] and bool(SYSTEM_RUNTIME.get('ready')) and snapshot['background_workers_ok'] and storage_status == 'healthy'
     return {
         'app_version': APP_VERSION,
         'release_channel': APP_RELEASE_CHANNEL,
@@ -1732,6 +1888,13 @@ def system_diagnostics():
         'persona_source': MIKASA_PERSONA_SOURCE,
         'database_status': 'healthy' if database_ok else 'needs_attention',
         'database_integrity': integrity,
+        'overall_status': 'healthy' if core_ok else 'degraded',
+        'overall_status_detail': ('All core services are ready.' if core_ok else 'One or more core services or storage checks need attention.'),
+        'ready': bool(SYSTEM_RUNTIME.get('ready')),
+        'readiness': snapshot,
+        'persona_status': 'healthy' if snapshot['persona_ok'] else 'needs_attention',
+        'storage_status': storage_status,
+        'active_sessions': active_sessions,
         'database_size_bytes': db_size,
         'sqlite_version': sqlite3.sqlite_version,
         'backup_count': len(_database_backup_files()),
