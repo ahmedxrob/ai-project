@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.3.3'
+APP_VERSION = '3.3.4'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -6703,8 +6703,8 @@ def finance_weekly_overview(week_start: str | None = None):
                           'income_mad': round(float(row['income'] or 0), 2),
                           'expense_mad': round(float(row['expense'] or 0), 2)})
         bills = [dict(row) for row in c.execute('''SELECT id,name,amount_mad,due_date,status,recurrence,series_id,show_in_finance
-            FROM bills WHERE status!='paid' AND COALESCE(show_in_finance,1)=1 AND due_date BETWEEN ? AND ?
-            ORDER BY due_date,id LIMIT 100''', (start, end)).fetchall()]
+            FROM bills WHERE lower(COALESCE(status,'unpaid'))!='paid' AND COALESCE(show_in_finance,1)=1 AND due_date<=?
+            ORDER BY due_date,id''', (end,)).fetchall()]
         transactions = [dict(row) for row in c.execute('''SELECT t.*,a.name AS account_name,ta.name AS to_account_name
             FROM finance_transactions t JOIN finance_accounts a ON a.id=t.account_id
             LEFT JOIN finance_accounts ta ON ta.id=t.to_account_id
