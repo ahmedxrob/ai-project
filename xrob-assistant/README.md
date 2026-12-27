@@ -1,6 +1,16 @@
-# XROB Assistant 3.3.1
+# XROB Assistant 3.3.2
 
 XROB Assistant is a self-hosted personal control center with Mikasa, planning, routines, meals, fitness, finance, bills, Home Assistant energy analytics, optional Telegram notifications, and a responsive web dashboard.
+
+## 3.3.2 — responsive design refinement
+
+- Restores the split Overview: agenda on the left, daily snapshots on the right, and the Energy outlook beneath both. Tablet widths preserve the two-column composition; phones use a compact single-column reading order.
+- Rebuilds “Live energy & solar outlook” into separate solar-estimate and measured Home Assistant flow panels, with compact Solar/Grid/Home/Inverter/Battery tiles on phones.
+- Removes oversized blank mobile header space on Planner, Routines, Fitness, Mikasa and the app guide.
+- Moves Meals and Bills actions out of empty decorative header cards; aligns Financials actions more predictably on phones.
+- Makes the six Energy headline metrics align across desktop, tablet and phone breakpoints.
+- Unifies nested card surfaces and the primary accent while retaining semantic state colors and Mikasa’s restrained identity accent.
+- Adds small touch-press feedback and preserves reduced-motion, keyboard focus and safe-area behavior.
 
 ## 3.3.1 — cross-page polish and responsive quality
 
