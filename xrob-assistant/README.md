@@ -1,6 +1,16 @@
-# XROB Assistant 3.3.2
+# XROB Assistant 3.3.3
 
 XROB Assistant is a self-hosted personal control center with Mikasa, planning, routines, meals, fitness, finance, bills, Home Assistant energy analytics, optional Telegram notifications, and a responsive web dashboard.
+
+## 3.3.3 — premium green redesign and unified energy flow
+
+- Restores genuinely full-width desktop workspaces: the 1,680 px content cap is removed while the adaptive desktop/tablet sidebar and full-width phone layout remain intact.
+- Rebuilds the live energy flow as one semantic five-node topology (Solar, Grid, MUST Inverter, House Load and Battery). The same component is used in Overview and the full Energy page; it no longer mixes an SVG renderer with unrelated legacy topology styles.
+- Reflows the diagram by its actual card width. Wide cards use connected directional paths; narrow cards become a balanced two-column layout with readable labels and a full-width battery card. There are no duplicated desktop/mobile node sets or tiny six-pixel mobile labels.
+- Animates connector pulses only for routes supported by sensor readings. Battery discharge reverses the route; signed-only battery values remain direction-unknown; a negative grid sensor is not interpreted as export.
+- Replaces the blue-toned brand treatment with a forest-green and emerald palette. Surfaces, nested cards, form fields, navigation, buttons, focus rings and status elements use the same design tokens.
+- Normalizes card sizing, text wrapping, header/action alignment, button heights, spacing and tap feedback. Adds restrained page/card transitions and respects `prefers-reduced-motion`.
+- Leaves the API, authentication/session model, database schema, Mikasa persona, existing records and Home Assistant sensor mappings unchanged.
 
 ## 3.3.2 — responsive design refinement
 
@@ -62,11 +72,13 @@ XROB Assistant is a self-hosted personal control center with Mikasa, planning, r
 
 ## Validation
 
+Validation for 3.3.3: **372 repository tests passed**. Additional checks passed for Python compilation, Node JavaScript syntax, CSS parsing, YAML parsing, and ZIP integrity. Chromium responsive checks covered 320, 390, 700, 768, 1,024, 1,440, 1,920 and 2,560 px viewports: the page has no horizontal overflow, the Overview and flow nodes remain within their cards, and the battery card keeps its intended full-row placement. Dedicated charging, discharging and signed-only battery-sensor cases were checked separately. Flow previews use representative readings; this environment is not connected to the user's Home Assistant instance.
+
 Validation for 3.3.1 includes the complete repository suite (**367 tests passed, 157 subtests passed**), focused live HTTP login/session-revocation checks, live `/healthz` and `/readyz` checks, Python/JavaScript syntax checks, CSS and YAML parsing, ZIP integrity, and Chromium checks across 10 workspaces at 8 viewport widths. The full Telegram/UI module now completes in one process; its tests also restore fake Telegram credentials and isolate solar-estimator reset state to avoid cross-test contamination.
 
 Browser tests use static/empty API responses. Live Home Assistant sensor access/direction, actual Telegram delivery, Supervisor installation, device MAC availability and behavior across every individual browser still require verification on the target Home Assistant system.
 
 
-## 3.3.1 patch compatibility
+## 3.3.3 patch compatibility
 
-Upgrading from 3.3.0 does not require a new sign-in and does not change the database schema. Existing app data and authentication sessions remain compatible. See `GITHUB_CHANGE_REPORT_3.3.1.md` for the patch details.
+Upgrading from 3.3.2 does not require a new sign-in and does not change the database schema. Existing app data and authentication sessions remain compatible. See `GITHUB_CHANGE_REPORT_3.3.3.md` for the patch details.
