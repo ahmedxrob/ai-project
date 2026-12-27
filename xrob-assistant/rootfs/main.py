@@ -11,12 +11,12 @@ from datetime import datetime, date, timedelta, time
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlencode, urlparse
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.2.12'
+APP_VERSION = '3.2.13'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -237,6 +237,27 @@ CREATE TABLE IF NOT EXISTS routine_logs (id INTEGER PRIMARY KEY, routine_id INTE
 CREATE TABLE IF NOT EXISTS notification_log (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, item_id INTEGER NOT NULL, reminder_date TEXT NOT NULL, UNIQUE(kind,item_id,reminder_date));
 CREATE TABLE IF NOT EXISTS app_migrations (name TEXT PRIMARY KEY, applied_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS telegram_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS auth_devices (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ name TEXT NOT NULL DEFAULT '',
+ mac_address TEXT NOT NULL DEFAULT '',
+ browser_label TEXT NOT NULL DEFAULT 'Unknown browser',
+ user_agent TEXT NOT NULL DEFAULT '',
+ first_ip TEXT NOT NULL DEFAULT '',
+ last_ip TEXT NOT NULL DEFAULT '',
+ first_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ last_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ login_count INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS idx_auth_devices_last_seen ON auth_devices(last_seen_at DESC,id DESC);
+CREATE TABLE IF NOT EXISTS auth_device_identifiers (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ device_id INTEGER NOT NULL,
+ identifier_hash TEXT NOT NULL UNIQUE,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ FOREIGN KEY(device_id) REFERENCES auth_devices(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_auth_device_identifiers_device ON auth_device_identifiers(device_id);
 CREATE TABLE IF NOT EXISTS telegram_inbox (update_id INTEGER PRIMARY KEY, chat_id TEXT NOT NULL, reply TEXT NOT NULL, sent_at TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS mikasa_response_history (intent TEXT PRIMARY KEY, last_variant INTEGER NOT NULL DEFAULT -1, recent_variants_json TEXT NOT NULL DEFAULT '[]', selections INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS mikasa_learning_log (
@@ -777,6 +798,161 @@ def _validate_session_token(token: str | None, now: int | None = None) -> bool:
     current = int(now if now is not None else clock.time())
     return username == LOGIN_USERNAME and issued <= current + 60 and current - issued <= SESSION_MAX_AGE_SECONDS
 
+
+_DEVICE_COOKIE_NAME = 'xrob_device_id'
+
+
+def _browser_device_label(user_agent: str, platform_hint: str = '') -> str:
+    """Return a friendly device/browser label without trying to fingerprint hardware."""
+    ua = str(user_agent or '').casefold()
+    platform = str(platform_hint or '').casefold()
+    if 'edg/' in ua:
+        browser = 'Edge'
+    elif 'opr/' in ua or 'opera' in ua:
+        browser = 'Opera'
+    elif 'firefox/' in ua:
+        browser = 'Firefox'
+    elif 'chrome/' in ua or 'crios/' in ua:
+        browser = 'Chrome'
+    elif 'safari/' in ua:
+        browser = 'Safari'
+    else:
+        browser = 'Web browser'
+    if 'iphone' in ua or 'iphone' in platform:
+        device = 'iPhone'
+    elif 'ipad' in ua or 'ipad' in platform:
+        device = 'iPad'
+    elif 'android' in ua or 'android' in platform:
+        device = 'Android device'
+    elif 'windows' in ua or 'win' in platform:
+        device = 'Windows PC'
+    elif 'mac os' in ua or 'mac' in platform:
+        device = 'Mac'
+    elif 'linux' in ua or 'linux' in platform:
+        device = 'Linux device'
+    else:
+        device = 'Device'
+    return f'{browser} on {device}'
+
+
+def _lookup_lan_mac_address(client_ip: str) -> str:
+    """Best-effort IPv4 neighbor lookup; never trusts client-supplied MAC headers.
+
+    Browsers cannot read their own MAC address. XROB can sometimes observe it in
+    the server's ARP cache when the client connects directly from the same LAN.
+    Reverse proxies, IPv6, private-address randomization and container networking
+    often make it unavailable, so an unavailable MAC is a normal result.
+    """
+    try:
+        address = ipaddress.ip_address(str(client_ip or '').strip())
+        # Restrict to common home-LAN ranges. Do not mistake the HA add-on's
+        # 172.16/12 bridge/ingress network for an end-user device.
+        if address.version != 4 or not (
+            address in ipaddress.ip_network('192.168.0.0/16')
+            or address in ipaddress.ip_network('10.0.0.0/8')
+        ):
+            return ''
+        target = str(address)
+        with open('/proc/net/arp', 'r', encoding='ascii', errors='ignore') as arp_file:
+            next(arp_file, None)
+            for line in arp_file:
+                fields = line.split()
+                if len(fields) < 6 or fields[0] != target:
+                    continue
+                try:
+                    complete = bool(int(fields[2], 16) & 0x2)
+                except ValueError:
+                    complete = False
+                mac = fields[3].upper()
+                if not complete or not re.fullmatch(r'(?:[0-9A-F]{2}:){5}[0-9A-F]{2}', mac):
+                    return ''
+                octets = bytes.fromhex(mac.replace(':', ''))
+                if octets == b'\x00' * 6 or octets[0] & 1:
+                    return ''
+                return mac
+    except (OSError, ValueError, StopIteration):
+        return ''
+    return ''
+
+
+def _register_auth_device(payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    """Record a browser login and return whether this browser/device is new."""
+    raw_key = str(payload.get('device_key') or '').strip()
+    if not re.fullmatch(r'[a-zA-Z0-9_-]{24,80}', raw_key):
+        # If localStorage is unavailable, reuse the prior HttpOnly device cookie.
+        # The browser cannot read this cookie, but the browser sends it securely
+        # with the login request, so private-mode/storage-restricted sessions do
+        # not create a fresh device record on every successful sign-in.
+        cookie_key = str(request.cookies.get(_DEVICE_COOKIE_NAME) or '').strip()
+        raw_key = cookie_key if re.fullmatch(r'[a-zA-Z0-9_-]{24,80}', cookie_key) else secrets.token_urlsafe(24)
+    identifier_hash = hashlib.sha256(raw_key.encode('utf-8')).hexdigest()
+    user_agent = str(request.headers.get('user-agent') or '')[:500]
+    platform_hint = str(payload.get('device_platform') or '')[:80]
+    browser_label = _browser_device_label(user_agent, platform_hint)
+    client_ip = str(request.client.host if request.client else '')[:64]
+    mac_address = _lookup_lan_mac_address(client_ip)
+    is_new = False
+    with connect() as c:
+        device = c.execute(
+            "SELECT d.* FROM auth_devices d JOIN auth_device_identifiers i ON i.device_id=d.id WHERE i.identifier_hash=? LIMIT 1",
+            (identifier_hash,),
+        ).fetchone()
+        # If browser storage was cleared but a stable LAN MAC is visible, reuse
+        # the physical-device record and attach the new browser key.
+        if device is None and mac_address:
+            device = c.execute(
+                'SELECT * FROM auth_devices WHERE mac_address=? ORDER BY last_seen_at DESC,id DESC LIMIT 1',
+                (mac_address,),
+            ).fetchone()
+        if device is None:
+            is_new = True
+            cursor = c.execute(
+                "INSERT INTO auth_devices(name,mac_address,browser_label,user_agent,first_ip,last_ip) VALUES('',?,?,?,?,?)",
+                (mac_address, browser_label, user_agent, client_ip, client_ip),
+            )
+            device_id = int(cursor.lastrowid)
+        else:
+            device_id = int(device['id'])
+            c.execute(
+                "UPDATE auth_devices SET mac_address=CASE WHEN ?<>'' THEN ? ELSE mac_address END,browser_label=?,user_agent=?,last_ip=?,last_seen_at=CURRENT_TIMESTAMP,login_count=login_count+1 WHERE id=?",
+                (mac_address, mac_address, browser_label, user_agent, client_ip, device_id),
+            )
+        c.execute(
+            'INSERT OR IGNORE INTO auth_device_identifiers(device_id,identifier_hash) VALUES(?,?)',
+            (device_id, identifier_hash),
+        )
+        row = c.execute('SELECT * FROM auth_devices WHERE id=?', (device_id,)).fetchone()
+    return {
+        'device_id': device_id, 'device_key': raw_key, 'is_new': is_new,
+        'name': str(row['name'] or ''), 'mac_address': str(row['mac_address'] or ''),
+        'browser_label': str(row['browser_label'] or browser_label), 'ip': client_ip,
+        'login_count': int(row['login_count'] or 1),
+    }
+
+
+def _name_latest_unnamed_auth_device(name: str) -> str:
+    clean = re.sub(r'\s+', ' ', str(name or '')).strip()[:48]
+    if len(clean) < 2:
+        return 'Please give the device a name with at least two characters, love.'
+    with connect() as c:
+        row = c.execute(
+            "SELECT id,browser_label,mac_address FROM auth_devices WHERE trim(name)='' ORDER BY last_seen_at DESC,id DESC LIMIT 1"
+        ).fetchone()
+        if row is None:
+            return 'There are no unnamed devices waiting for a name.'
+        c.execute('UPDATE auth_devices SET name=? WHERE id=?', (clean, int(row['id'])))
+    return f'All named, love 💗 I’ll remember this device as “{clean}” ({row["browser_label"]}). You can find it in Settings → Recognized devices.'
+
+
+def _rename_auth_device(device_id: int, name: str) -> str:
+    clean = re.sub(r'\s+', ' ', str(name or '')).strip()[:48]
+    if len(clean) < 2:
+        raise HTTPException(400, 'Device names must contain at least two characters.')
+    with connect() as c:
+        cursor = c.execute('UPDATE auth_devices SET name=? WHERE id=?', (clean, int(device_id)))
+        if cursor.rowcount != 1:
+            raise HTTPException(404, 'Recognized device not found.')
+    return clean
 
 def _auth_attempt_allowed(client_key: str) -> bool:
     now = clock.monotonic()
@@ -1398,7 +1574,7 @@ def auth_session(request: Request):
 
 
 @app.post('/api/auth/login')
-def auth_login(payload: Payload, request: Request, response: Response):
+async def auth_login(payload: Payload, request: Request, response: Response, background_tasks: BackgroundTasks):
     if not AUTH_ENABLED:
         return {'authenticated': True, 'enabled': False}
     client_key = (request.client.host if request.client else 'unknown')[:80]
@@ -1413,14 +1589,64 @@ def auth_login(payload: Payload, request: Request, response: Response):
         _record_system_event('warning', 'authentication', 'Failed login attempt.', f'Client: {client_key}')
         raise HTTPException(401, 'The username or password is incorrect.')
     _AUTH_ATTEMPTS.pop(client_key, None)
+    device = _register_auth_device(payload.data, request)
     response.set_cookie(SESSION_COOKIE_NAME, _create_session_token(), max_age=SESSION_MAX_AGE_SECONDS, httponly=True, secure=(request.url.scheme == 'https'), samesite='strict', path='/')
-    _record_system_event('info', 'authentication', 'Successful login.', f'Client: {client_key}')
-    return {'authenticated': True, 'expires_in_seconds': SESSION_MAX_AGE_SECONDS}
+    response.set_cookie(_DEVICE_COOKIE_NAME, device['device_key'], max_age=365*24*60*60, httponly=True, secure=(request.url.scheme == 'https'), samesite='strict', path='/')
+    _record_system_event('info', 'authentication', 'Successful login.',
+                         f'Client: {client_key}; device_id={device["device_id"]}; MAC={device["mac_address"] or "unavailable"}; browser={device["browser_label"]}')
+    if device['is_new']:
+        mac_line = f'MAC address: {device["mac_address"]} (best-effort local network lookup).' if device['mac_address'] else 'MAC address: unavailable from this network path. I recorded this browser using its private browser ID instead.'
+        summary = (
+            f'A new device/browser just signed in to XROB.\n'
+            f'Device #{device["device_id"]}: {device["browser_label"]}\n'
+            f'Client IP: {device["ip"] or "unavailable"}\n'
+            f'{mac_line}\n\n'
+            f'Would you like to name it? Reply with /name_device {device["device_id"]} My iPhone. '
+            f'You can also rename any saved device in XROB → Settings → Recognized devices.'
+        )
+        # Never make sign-in wait for Telegram networking; send the alert after
+        # the successful login response has been returned to the browser.
+        background_tasks.add_task(
+            _notify_mikasa_system_event, 'new device login', summary,
+            dedupe_key=f'new-auth-device:{device["device_id"]}'
+        )
+    return {'authenticated': True, 'expires_in_seconds': SESSION_MAX_AGE_SECONDS,
+            'device': {'id': device['device_id'], 'new': device['is_new'], 'label': device['browser_label'],
+                       'mac_available': bool(device['mac_address'])}}
+
+
+@app.get('/api/auth/devices')
+def list_auth_devices(request: Request):
+    current_raw = str(request.cookies.get(_DEVICE_COOKIE_NAME) or '').strip()
+    current_hash = hashlib.sha256(current_raw.encode('utf-8')).hexdigest() if current_raw else ''
+    with connect() as c:
+        records = c.execute(
+            "SELECT d.*,CASE WHEN EXISTS(SELECT 1 FROM auth_device_identifiers i WHERE i.device_id=d.id AND i.identifier_hash=?) THEN 1 ELSE 0 END AS is_current FROM auth_devices d ORDER BY d.last_seen_at DESC,d.id DESC LIMIT 40",
+            (current_hash,),
+        ).fetchall()
+    return {'devices': [
+        {'id': int(row['id']), 'name': str(row['name'] or ''),
+         'browser_label': str(row['browser_label'] or 'Unknown browser'),
+         'mac_address': str(row['mac_address'] or ''),
+         'first_ip': str(row['first_ip'] or ''), 'last_ip': str(row['last_ip'] or ''),
+         'first_seen_at': str(row['first_seen_at'] or ''), 'last_seen_at': str(row['last_seen_at'] or ''),
+         'login_count': int(row['login_count'] or 0), 'is_current': bool(row['is_current'])}
+        for row in records
+    ]}
+
+
+@app.patch('/api/auth/devices/{device_id}')
+def rename_auth_device(device_id: int, payload: Payload):
+    name = _rename_auth_device(device_id, payload.data.get('name') or '')
+    return {'ok': True, 'id': int(device_id), 'name': name}
 
 
 @app.post('/api/auth/logout')
 def auth_logout(response: Response):
     response.delete_cookie(SESSION_COOKIE_NAME, path='/', httponly=True, samesite='strict')
+    # Keep the non-authenticating device identifier across logout. It contains
+    # no session authority; retaining it lets XROB recognize the same device
+    # after sign-out even when browser localStorage is blocked.
     return {'authenticated': False}
 
 
@@ -6006,7 +6232,11 @@ def _finance_percent_change(current: float, previous: float) -> float | None:
 
 
 def _finance_analytics_data(month: str | None = None) -> dict[str, Any]:
-    # Build auditable monthly cash-flow analytics from the saved ledger only.
+    """Build auditable monthly analytics from the saved ledger only.
+
+    Transfers are excluded from income and expense totals; they are reported
+    separately so moving money between owned accounts cannot inflate cash flow.
+    """
     month_key = _finance_month(month)
     month_date = datetime.strptime(month_key, '%Y-%m').date().replace(day=1)
     next_month = (month_date.replace(day=28) + timedelta(days=4)).replace(day=1)
@@ -6150,6 +6380,7 @@ def _finance_analytics_data(month: str | None = None) -> dict[str, Any]:
 
 @app.get('/api/finance/analytics')
 def finance_analytics(month: str | None = None):
+    """Financial analytics endpoint for the Finance insights cards."""
     return _finance_analytics_data(month)
 
 
@@ -9019,6 +9250,8 @@ def _telegram_bot_commands() -> list[dict[str, str]]:
         {'command': 'expense', 'description': 'Quickly add an expense'},
         {'command': 'finance', 'description': 'Show this week’s finances'},
         {'command': 'energy', 'description': 'Live home energy'},
+        {'command': 'devices', 'description': 'List recognized login devices'},
+        {'command': 'name_device', 'description': 'Name the newest unlabelled device'},
         {'command': 'documents', 'description': 'Show document expiry dates'},
         {'command': 'status', 'description': 'Show XROB status'},
         {'command': 'analyse', 'description': 'Analyse your last 7 days of XROB data'},
@@ -9968,8 +10201,30 @@ class _DuckDuckGoResultParser(HTMLParser):
 
 
 async def telegram_command(text: str, source: str = 'telegram') -> str:
-    # Instrument the existing command router while preserving its return/error contract.
+    # Device naming is a deterministic local security command handled before the persona router.
     raw = str(text or '').strip()
+    name_match = re.fullmatch(r'/name_device(?:@[A-Za-z0-9_]+)?\s+(?:(\d{1,8})\s+)?(.+)', raw, flags=re.I)
+    if name_match:
+        if name_match.group(1):
+            device_id = int(name_match.group(1))
+            name = _rename_auth_device(device_id, name_match.group(2))
+            return f'All set 💗 I’ll remember device #{device_id} as “{name}”. You can find it in Settings → Recognized devices.'
+        return _name_latest_unnamed_auth_device(name_match.group(2))
+    if re.fullmatch(r'/devices(?:@[A-Za-z0-9_]+)?', raw, flags=re.I):
+        devices = rows('SELECT id,name,browser_label,mac_address,last_ip,last_seen_at FROM auth_devices ORDER BY last_seen_at DESC,id DESC LIMIT 20')
+        if not devices:
+            return 'No login devices have been recorded yet.'
+        lines = ['Recognized XROB devices:']
+        for device in devices:
+            label = str(device.get('name') or '').strip() or str(device.get('browser_label') or 'Unknown device')
+            mac = f' · {device["mac_address"]}' if device.get('mac_address') else ' · MAC unavailable'
+            lines.append(f'#{device["id"]} · {label}{mac} · last seen {device.get("last_seen_at") or "unknown"}')
+        lines.append('Rename devices in XROB → Settings → Recognized devices.')
+        return '\n'.join(lines)
+    rename_match = re.fullmatch(r'/rename_device(?:@[A-Za-z0-9_]+)?\s+([1-9][0-9]{0,7})\s+(.+)', raw, flags=re.I)
+    if rename_match:
+        name = _rename_auth_device(int(rename_match.group(1)), rename_match.group(2))
+        return f'All set 💗 Device #{int(rename_match.group(1))} is now called “{name}”.'
     try:
         return await _telegram_command_impl(text, source=source)
     except Exception as exc:
