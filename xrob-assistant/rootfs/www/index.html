@@ -5946,7 +5946,7 @@ nav button.active,.sidebar nav button.active{box-shadow:inset 3px 0 var(--xrob-p
 
 
 
-/* XROB Assistant 3.3.8 — balanced color system, accessible motion and consistent live power flow. */
+/* XROB Assistant 3.3.9 — balanced color system, accessible motion and consistent live power flow. */
 :root{
   --xrob-blue:#86b4ff;
   --xrob-cyan:#68d5e5;
@@ -6101,7 +6101,7 @@ nav button.active,.sidebar nav button.active{box-shadow:inset 3px 0 var(--xrob-p
 }
 
 
-/* 3.3.8 responsive flow correction: retain the arrows in compact Overview cards.
+/* 3.3.9 responsive flow correction: retain the arrows in compact Overview cards.
    Older 3.3.1 container rules changed this to two columns and hid all links below 680px. */
 @container energy-flow-map (max-width:680px){
   .energy-flow-map.compact .energy-flow-topology{
@@ -6160,7 +6160,7 @@ nav button.active,.sidebar nav button.active{box-shadow:inset 3px 0 var(--xrob-p
 }
 
 
-/* 3.3.8 workspace surface pass: accents are visible on cards, not only their labels. */
+/* 3.3.9 workspace surface pass: accents are visible on cards, not only their labels. */
 #overview .ovx-hero{
   border-color:rgba(134,180,255,.25)!important;
   background:radial-gradient(ellipse at 88% 12%,rgba(186,162,255,.2),transparent 38%),radial-gradient(ellipse at 8% 95%,rgba(104,213,229,.13),transparent 42%),linear-gradient(120deg,#172943 0%,#15243a 58%,#20223e 100%)!important;
@@ -6230,7 +6230,7 @@ nav button:hover{background:rgba(134,180,255,.08)!important;border-color:rgba(13
 .energy-flow-map.compact .energy-flow-node.inverter{width:min(100%,240px)!important;max-width:240px!important;justify-self:center!important}
 
 
-/* XROB 3.3.8 — unified premium design tokens and balanced content rails */
+/* XROB 3.3.9 — unified premium design tokens and balanced content rails */
 :root{
  --xrob-accent:#72b8a1;--xrob-accent-strong:#8bd0b8;--xrob-accent-soft:rgba(114,184,161,.13);
  --xrob-blue:#83b8ed;--xrob-violet:#b5a0e8;--xrob-amber:#e8bd78;--xrob-cyan:#78cbd1;
@@ -6307,7 +6307,7 @@ nav button:hover{background:rgba(134,180,255,.08)!important;border-color:rgba(13
 @media(prefers-reduced-motion:reduce){.page :is(button,.button,.primary,.secondary,.mini-btn,.text-btn),.energy-flow-link.is-active .energy-flow-link-arrow,.energy-flow-link.is-active .energy-flow-link-track>i{animation:none!important;transition:none!important}}
 
 
-/* XROB 3.3.8 final corrections: balanced finance viewport, draggable meals, unified Overview green. */
+/* XROB 3.3.9 final corrections: balanced finance viewport, draggable meals, unified Overview green. */
 #finance .finance-weekly-grid{align-items:stretch!important}
 #finance .finance-weekly-grid>.finance-bills-panel,
 #finance .finance-weekly-grid>.finance-transactions-panel{height:auto!important;min-height:0!important;align-self:stretch!important;display:flex!important;flex-direction:column!important}
@@ -6359,7 +6359,7 @@ nav button:hover{background:rgba(134,180,255,.08)!important;border-color:rgba(13
 
 
 
-/* XROB Assistant 3.3.8 — deliberate meal controls and redesigned energy flow. */
+/* XROB Assistant 3.3.9 — deliberate meal controls and redesigned energy flow. */
 /* The rail can be dragged from card whitespace; action controls always receive pointer events. */
 #meals #meal-recipe-list{cursor:grab;user-select:none;-webkit-user-select:none;touch-action:pan-x pan-y;scroll-behavior:auto}
 #meals #meal-recipe-list.is-dragging{cursor:grabbing;scroll-snap-type:none}
@@ -6447,21 +6447,104 @@ nav button:hover{background:rgba(134,180,255,.08)!important;border-color:rgba(13
 }
 @media(prefers-reduced-motion:reduce){.energy-flow-map *{animation:none!important;transition:none!important}}
 
+
+/* XROB Assistant 3.3.9 — simplified premium energy dashboard and original green Overview. */
+/* Overview uses one restrained green accent system; neutral text remains readable. */
+#overview .ovx-card,
+#overview .ovx-stats .stat,
+#overview .ovx-energy-hub-card,
+#overview .ovx-agenda-card,
+#overview .ovx-meal-card,
+#overview .ovx-finance-card,
+#overview .ovx-fitness-card{--ovx-accent:#79c98b;--ovx-accent-soft:rgba(121,201,139,.12);border-color:rgba(121,201,139,.2)!important}
+#overview .ovx-card-kicker,#overview .ovx-card-head .ovx-link,
+#overview .ovx-agenda-status,#overview .ovx-meal-actions .primary,
+#overview .ovx-energy-hub-subhead b{color:#a8ddb3!important}
+#overview .ovx-card .tag,#overview .ovx-card [class*="badge"],
+#overview .ovx-card [class*="status"]{--status-accent:#79c98b;border-color:rgba(121,201,139,.2)!important}
+#overview .ovx-energy-hub-card{background:linear-gradient(145deg,#18251c 0%,#121b15 62%,#101812 100%)!important;border-color:rgba(121,201,139,.28)!important}
+#overview .ovx-energy-hub-card .solar-outlook-card-v2,
+#overview .ovx-energy-hub-card .solar-outlook-card,
+#overview .ovx-energy-hub-card .solar-forecast-kpi,
+#overview .ovx-energy-hub-card .solar-forecast-learning,
+#overview .ovx-energy-hub-card .solar-forecast-system{background:rgba(121,201,139,.055)!important;border-color:rgba(121,201,139,.18)!important;box-shadow:none!important}
+#overview .ovx-energy-hub-card .solar-forecast-sun,
+#overview .ovx-energy-hub-card .solar-forecast-kpi.peak,
+#overview .ovx-energy-hub-card .solar-forecast-kpi.cloud,
+#overview .ovx-energy-hub-card .solar-forecast-kpi.daylight{color:#b8e7c1!important;border-color:rgba(121,201,139,.22)!important;background:rgba(121,201,139,.08)!important}
+#overview .ovx-energy-hub-card .solar-forecast-yield strong,
+#overview .ovx-energy-hub-card .solar-forecast-kpi b,
+#overview .ovx-energy-hub-card .solar-forecast-system-copy b{color:#e2f4e5!important}
+#overview .ovx-energy-hub-card .solar-hour-bar.has-output i,
+#overview .ovx-energy-hub-card .solar-forecast-rating-track i{background:#79c98b!important}
+#overview .ovx-energy-hub-card .solar-forecast-chart-legend i{background:#79c98b!important}
+#overview .ovx-energy-hub-card .energy-flow-map{background:#111b15!important;border-color:rgba(121,201,139,.2)!important;box-shadow:none!important}
+#overview .ovx-energy-hub-card .energy-flow-node,
+#overview .ovx-energy-hub-card .energy-flow-node.is-warning,
+#overview .ovx-energy-hub-card .energy-flow-node.battery{background:#19271e!important;border-color:rgba(121,201,139,.2)!important;box-shadow:none!important}
+#overview .ovx-energy-hub-card .energy-flow-node-icon{color:#b8e7c1!important;border-color:rgba(121,201,139,.22)!important;background:rgba(121,201,139,.08)!important}
+#overview .ovx-energy-hub-card .energy-flow-node-copy>small{color:#9ac9a4!important}
+#overview .ovx-energy-hub-card .energy-flow-link-arrow{color:#d9f0de!important;background:#203a28!important;border-color:rgba(121,201,139,.28)!important;box-shadow:none!important}
+#overview .ovx-energy-hub-card .energy-flow-link.is-active .energy-flow-link-track{background:rgba(121,201,139,.65)!important;box-shadow:none!important}
+#overview .ovx-energy-hub-card .energy-flow-explanation,
+#overview .ovx-energy-hub-card .energy-flow-today-metric,
+#overview .ovx-energy-hub-card .energy-flow-forecast-note{background:rgba(121,201,139,.045)!important;border-color:rgba(121,201,139,.16)!important}
+#overview .ovx-energy-hub-card .energy-flow-warning{color:#b7d9bd!important;background:rgba(121,201,139,.06)!important;border-color:rgba(121,201,139,.18)!important}
+#overview .ovx-energy-hub-card .solar-forecast-hero,
+#overview .ovx-energy-hub-card .solar-forecast-chart,
+#overview .ovx-energy-hub-card .solar-forecast-learning,
+#overview .ovx-energy-hub-card .solar-forecast-system,
+#overview .ovx-energy-hub-card .solar-forecast-kpi{background:#19271e!important;border-color:rgba(121,201,139,.18)!important;box-shadow:none!important}
+#overview .ovx-energy-hub-card .solar-forecast-sun{background:rgba(121,201,139,.08)!important;border-color:rgba(121,201,139,.2)!important;box-shadow:none!important;color:#bde7c5!important}
+#overview .ovx-energy-hub-card .solar-forecast-learning-head>span,
+#overview .ovx-energy-hub-card .solar-forecast-chart-legend span:first-child i{background:#79c98b!important;color:#102016!important}
+#overview .ovx-energy-hub-card .solar-forecast-eyebrow,
+#overview .ovx-energy-hub-card .solar-forecast-section-head small,
+#overview .ovx-energy-hub-card .solar-forecast-chart-legend,
+#overview .ovx-energy-hub-card .solar-forecast-learning small{color:#9fbea5!important}
+#overview .ovx-energy-hub-card .solar-forecast-footer button{color:#a8ddb3!important}
+/* Flow diagram: four aligned information cards, quiet connector, battery as a separate status row. */
+.energy-flow-map{padding:14px!important;border:1px solid rgba(121,201,139,.16)!important;border-radius:16px!important;background:#111a14!important;box-shadow:none!important}
+.energy-flow-map-head{padding:0 2px 4px!important}
+.energy-flow-map-head>span{font-size:10px!important;color:#c9e3ce!important;letter-spacing:.08em!important}
+.energy-flow-map-head>span i{box-shadow:none!important;background:#79c98b!important}
+.energy-flow-map-head>small{color:#8fa494!important}
+.energy-flow-topology{display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr))!important;grid-template-rows:auto auto!important;grid-template-areas:"solar grid inverter house" "battery battery battery battery"!important;align-items:stretch!important;gap:10px!important;padding:6px 0!important}
+.energy-flow-topology>.energy-flow-link{display:none!important}
+.energy-flow-node,.energy-flow-node.is-active,.energy-flow-node.is-warning,.energy-flow-node.battery,.energy-flow-node.inverter{width:100%!important;max-width:none!important;min-width:0!important;min-height:104px!important;flex-direction:column!important;justify-content:center!important;align-items:flex-start!important;gap:11px!important;padding:13px!important;border:1px solid rgba(130,173,139,.16)!important;border-radius:13px!important;background:#18221b!important;box-shadow:none!important;text-align:left!important}
+.energy-flow-node.solar{grid-area:solar!important}.energy-flow-node.grid{grid-area:grid!important}.energy-flow-node.inverter{grid-area:inverter!important}.energy-flow-node.house{grid-area:house!important}.energy-flow-node.battery{grid-area:battery!important;min-height:66px!important;flex-direction:row!important;align-items:center!important;gap:12px!important;padding:11px 14px!important}
+.energy-flow-node-icon,.energy-flow-node.inverter .energy-flow-node-icon,.energy-flow-node.battery .energy-flow-node-icon{width:34px!important;height:34px!important;flex:0 0 34px!important;display:grid!important;place-items:center!important;border:1px solid rgba(121,201,139,.2)!important;border-radius:10px!important;background:rgba(121,201,139,.08)!important;color:#bde7c5!important;font-size:19px!important;filter:none!important}
+.energy-flow-node.inverter .energy-inverter-svg{width:27px!important;height:27px!important;filter:none!important}
+.energy-flow-node-copy{display:grid!important;gap:4px!important;min-width:0!important;justify-items:start!important}
+.energy-flow-node-copy>small,.energy-flow-node.inverter .energy-flow-node-copy>small,.energy-flow-node.battery .energy-flow-node-copy>small{font-size:8px!important;letter-spacing:.09em!important;color:#91b99a!important}
+.energy-flow-node-copy>b,.energy-flow-node.inverter .energy-flow-node-copy>b{font-size:clamp(12px,1.25vw,16px)!important;line-height:1.2!important;color:#edf5ef!important;overflow-wrap:anywhere!important}
+.energy-flow-node-copy>em,.energy-flow-node.battery .energy-flow-node-copy>em{display:block!important;font-size:9px!important;line-height:1.3!important;color:#91a296!important;font-style:normal!important}
+.energy-flow-node.is-active{border-color:rgba(121,201,139,.38)!important;background:#1c2b20!important}
+.energy-flow-node.is-warning{border-color:rgba(121,201,139,.2)!important}
+.energy-flow-mobile-routes{display:flex!important;flex-wrap:wrap!important;gap:7px!important;margin-top:3px!important}
+.energy-flow-mobile-route,.energy-flow-mobile-idle{border:1px solid rgba(121,201,139,.18)!important;border-radius:999px!important;background:rgba(121,201,139,.06)!important;color:#b8d9bf!important;padding:6px 9px!important;font-size:9px!important}
+.energy-flow-explanation{margin-top:2px!important;padding:11px 13px!important;border:1px solid rgba(121,201,139,.14)!important;border-radius:12px!important;background:rgba(121,201,139,.045)!important}
+.energy-flow-explanation>b{color:#cce5d1!important;font-size:10px!important}
+.energy-flow-explanation>p{color:#aab9ae!important;font-size:9px!important;line-height:1.5!important}
+.energy-flow-link-track>i{display:none!important;animation:none!important}
+.energy-flow-link.is-active .energy-flow-link-arrow{animation:none!important}
+.energy-flow-today-metric,.energy-flow-today-metric.solar,.energy-flow-today-metric.home{border-color:rgba(121,201,139,.16)!important;background:rgba(121,201,139,.045)!important}
+.energy-flow-today-metric>span{color:#9db8a2!important}
+.energy-flow-today-metric>b{color:#e3f1e6!important}
+.energy-flow-warning,.energy-flow-forecast-note{color:#b7d9bd!important;border-color:rgba(121,201,139,.17)!important;background:rgba(121,201,139,.045)!important}
+.energy-flow-forecast-note>b{color:#cce5d1!important}
+@media(max-width:760px){.energy-flow-topology{grid-template-columns:repeat(2,minmax(0,1fr))!important;grid-template-areas:"solar grid" "inverter house" "battery battery"!important;gap:8px!important}.energy-flow-node,.energy-flow-node.is-active,.energy-flow-node.is-warning,.energy-flow-node.inverter{min-height:92px!important;padding:10px!important}.energy-flow-node.battery{min-height:60px!important}}
+@media(max-width:420px){.energy-flow-map{padding:10px!important}.energy-flow-node,.energy-flow-node.is-active,.energy-flow-node.is-warning,.energy-flow-node.inverter{min-height:86px!important;padding:9px!important;gap:8px!important}.energy-flow-node-copy>b{font-size:12px!important}.energy-flow-node-copy>em{font-size:8px!important}}
+@media(prefers-reduced-motion:reduce){.energy-flow-map *{animation:none!important;transition:none!important}}
+
 </style></head>
 <body data-active-page="overview"><main id="xrob-login-view" aria-labelledby="xrob-login-title"><section class="xrob-login-card"><div class="xrob-login-brand"><img src="/static/xrob-logo.png" alt="XROB Assistant logo"><div><b>XROB</b><small>PERSONAL CONTROL CENTER</small></div></div><div class="eyebrow">SECURE ACCESS</div><h1 id="xrob-login-title">Welcome back.</h1><p>Sign in to continue to your private XROB workspace.</p><form class="xrob-login-form" id="login-form"><label for="login-username">Username<input id="login-username" name="username" autocomplete="username" required maxlength="80" autofocus></label><label for="login-password">Password<input id="login-password" name="password" type="password" autocomplete="current-password" required maxlength="256"></label><button class="xrob-login-submit" id="login-submit" type="submit">Sign in securely</button><p class="xrob-login-error" id="login-error" role="alert" aria-live="polite"></p></form><div class="xrob-login-foot">Your sign-in is stored in a secure HTTP-only browser cookie. Sessions expire after 12 hours, and logout revokes the session immediately.</div></section></main><div id="app-shell"><a class="skip-link" href="#main-content">Skip to content</a><aside class="sidebar"><div class="brand"><img alt="XROB Assistant logo" class="logo-img" src="/static/xrob-logo.png"/><div><b>XROB</b><small>Personal Life Manager</small></div></div><nav aria-label="Main navigation" id="nav"><span class="nav-group-label">WORKSPACE</span><button type="button" aria-current="page" aria-label="Overview" class="active" data-page="overview" title="Overview"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></svg></span><span class="nav-label">Overview</span></button><button type="button" aria-label="Planner" data-page="calendar" title="Planner"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M16 2v4M8 2v4M3 9h18M8 13h3M8 17h3M15 13h2M15 17h2"/></svg></span><span class="nav-label">Planner</span></button><button type="button" aria-label="Routines" data-page="care" title="Routines"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 8.7c0 5.2-8.8 11-8.8 11S3.2 13.9 3.2 8.7A4.7 4.7 0 0 1 12 6.1a4.7 4.7 0 0 1 8.8 2.6Z"/></svg></span><span class="nav-label">Routines</span></button><button type="button" aria-label="Meals" data-page="meals" title="Meals"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16a7 7 0 0 1-7 7h-2a7 7 0 0 1-7-7ZM3 12h18M7 8c-1-1 1-2 0-3M12 8c-1-1 1-2 0-3M17 8c-1-1 1-2 0-3"/></svg></span><span class="nav-label">Meals</span></button><span class="nav-group-label">TRACKING</span><button type="button" aria-label="Fitness" data-page="fitness" title="Fitness"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9v6M3.5 10v4M18 9v6M20.5 10v4M6 12h12M8 8v8M16 8v8"/></svg></span><span class="nav-label">Fitness</span></button><button type="button" aria-label="Bills" data-page="bills" title="Bills"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h11l3 3v15H5zM16 3v4h4M8 11h8M8 15h8M8 18h5"/></svg></span><span class="nav-label">Bills</span></button><button type="button" aria-label="Financials" data-page="finance" title="Financials"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5c-.7-.8-1.8-1.2-3.2-1.2-1.8 0-3 .9-3 2.2 0 1.1 1 1.7 3 2.1 2 .4 3.1 1 3.1 2.2 0 1.4-1.3 2.4-3.3 2.4-1.5 0-2.8-.5-3.7-1.5M12 5.8v12.4"/></svg></span><span class="nav-label">Financials</span></button><span class="nav-group-label">ENERGY</span><button type="button" aria-label="Home Assistant and solar" data-page="energy" title="Home Assistant & Solar"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg></span><span class="nav-label">Energy</span></button><span class="nav-group-label">PERSONAL</span><button type="button" aria-label="Settings" data-page="settings" title="Settings"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg></span><span class="nav-label">Settings</span></button><button type="button" aria-label="Mikasa" data-page="mikasa" title="Chat with Mikasa"><span class="nav-icon mikasa-nav-icon"><img data-mikasa-avatar alt="" aria-hidden="true"/></span><span class="nav-label">Mikasa</span></button></nav><div class="sidefoot">LOCAL · SELF-HOSTED<br/><button class="api-status-button" id="api-status" type="button" title="Click to retry the connection" aria-label="Connection status. Activate to retry">Connecting…</button></div></aside>
 <main id="main-content" tabindex="-1">
 <div id="boot-error" class="boot-error" role="alert" hidden><div><strong>Dashboard connection problem</strong><span id="boot-error-message">The app has not finished starting.</span></div><button id="boot-retry" type="button">Retry connection</button></div>
 <noscript><div class="boot-error">JavaScript is required to use XROB Assistant. Enable JavaScript and reload this page.</div></noscript>
 <header><div><p class="eyebrow">PERSONAL CONTROL CENTER</p><h1 id="page-title">Good day.</h1><p class="muted" id="today-label"></p></div><div class="header-right"><button class="mikasa-header-shortcut" data-go="mikasa" type="button"><img data-mikasa-avatar alt="Mikasa"/> Chat with Mikasa <span>↗</span></button><span class="local-pill">● Local database</span><button class="mini-btn" id="logout-button" type="button" hidden>Log out</button></div></header>
-<section class="page active ovx-page" id="overview" aria-labelledby="overview-greeting" data-overview-version="3.3.8">
- <header class="ovx-hero">
-  <div class="ovx-hero-copy">
-   <p class="ovx-eyebrow"><i aria-hidden="true"></i> YOUR PERSONAL CONTROL CENTER</p>
-   <h2 id="overview-greeting">A clear plan for today.</h2>
-   <p id="overview-subtitle">Your priorities, schedule and progress in one place.</p>
-  </div>
-  <div class="ovx-hero-mark" aria-hidden="true"><span class="ovx-hero-mark-dot"></span><span>XROB</span><small>PERSONAL DASHBOARD</small></div>
- </header>
+<section class="page active ovx-page" id="overview" data-overview-version="3.3.9">
+
  <div class="ovx-stats stats" id="stats" aria-label="Today's key indicators"></div>
  <div class="ovx-content-grid" data-overview-layout="split">
   <section class="ovx-stack ovx-stack-agenda" aria-label="Today’s plan">
@@ -6486,14 +6569,14 @@ nav button:hover{background:rgba(134,180,255,.08)!important;border-color:rgba(13
   </section>
   <section class="ovx-stack ovx-stack-insights" aria-label="Home energy">
    <article class="ovx-card ovx-energy-hub-card" aria-labelledby="ovx-energy-hub-heading">
-    <div class="ovx-card-head"><div><span class="ovx-card-kicker">05 · HOME ENERGY</span><h3 id="ovx-energy-hub-heading">Live energy &amp; solar outlook</h3><p>Tomorrow’s solar estimate alongside measured power from Home Assistant.</p></div><button type="button" class="ovx-link" data-go="energy">Open Energy <span aria-hidden="true">↗</span></button></div>
+    <div class="ovx-card-head"><div><span class="ovx-card-kicker">05 · HOME ENERGY</span><h3 id="ovx-energy-hub-heading">Live energy &amp; solar outlook</h3><p>Live power balance and tomorrow’s estimated solar production.</p></div><button type="button" class="ovx-link" data-go="energy">Open Energy <span aria-hidden="true">↗</span></button></div>
     <div class="ovx-energy-hub-body">
      <section class="ovx-energy-hub-forecast" aria-labelledby="ovx-energy-hub-forecast-title">
-      <div class="ovx-energy-hub-subhead"><b id="ovx-energy-hub-forecast-title">☀ Solar outlook</b><span>Tomorrow · estimated</span></div>
+      <div class="ovx-energy-hub-subhead"><b id="ovx-energy-hub-forecast-title">Solar outlook</b><span>Tomorrow · estimated</span></div>
       <div class="ovx-energy-content" id="overview-energy-summary" aria-live="polite"><div class="ovx-loading">Loading solar outlook…</div></div>
      </section>
      <section class="ovx-energy-hub-flow" aria-labelledby="ovx-energy-hub-flow-title">
-      <div class="ovx-energy-hub-subhead"><b id="ovx-energy-hub-flow-title">⚡ Live power flow</b><span>Measured readings · Home Assistant</span></div>
+      <div class="ovx-energy-hub-subhead"><b id="ovx-energy-hub-flow-title">Live power flow</b><span>Measured by Home Assistant</span></div>
       <div class="ovx-live-energy-content" id="overview-energy-flow-summary" aria-live="polite"><div class="ovx-loading">Connecting to Home Assistant energy sensors…</div></div>
      </section>
     </div>
@@ -6744,8 +6827,8 @@ nav button:hover{background:rgba(134,180,255,.08)!important;border-color:rgba(13
  <div class="settings-category-content"><article class="panel iphone-nfc-settings-panel"><div class="panel-head"><div><h3>📱 iPhone NFC setup</h3><p class="muted">One routine, one sticker, one URL. No token, headers or JSON to configure in Shortcuts.</p></div><span class="tag" id="iphone-nfc-settings-status">Loading…</span></div><div class="iphone-nfc-steps"><b>Set up each sticker once</b><ol><li>In <b>Routines</b>, edit a routine, enter a short NFC label and save.</li><li>On that routine card, tap <b>📱 Copy scan URL</b>.</li><li>On iPhone, open <b>Shortcuts → Automation → NFC</b>, scan the sticker, add <b>Get Contents of URL</b> and paste the copied URL. Leave the method as <b>GET</b>.</li></ol><p class="muted">Save the automation and turn off <b>Ask Before Running</b> when iOS offers it. Repeat for each routine sticker. That's it—scanning the sticker completes the linked routine. Manual Done buttons still work.</p></div><div class="settings-save-row"><span class="muted">Each scan URL is signed for one routine. Rotating the security key invalidates previously copied URLs.</span><button class="mini-btn danger-btn" id="iphone-nfc-rotate" type="button">Rotate NFC links</button></div></article></div>
 </details>
 </section><section class="page app-about-page" id="app-info">
- <div class="section-head about-heading"><div><p class="eyebrow">XROB ASSISTANT · RELEASE 3.3.8</p><h2>App guide &amp; help</h2><p class="muted">What each area does, what it stores and how its automation works. Open only the section you need.</p></div><button class="secondary" data-go="settings" type="button">← Back to Settings</button></div>
- <article class="panel about-hero"><div class="about-logo"><img src="/static/xrob-logo.png" alt="XROB Assistant"/></div><div class="about-hero-copy"><span class="tag good">Version 3.3.8</span><h3>XROB Assistant</h3><p>A local-first personal manager for your schedule, routines, meals, fitness, bills, finances and home energy. Mikasa connects the sections through validated actions.</p><div class="about-feature-pills"><span>Local SQLite data</span><span>Telegram companion</span><span>Home Assistant integration</span><span>iPhone Shortcuts NFC</span></div></div></article>
+ <div class="section-head about-heading"><div><p class="eyebrow">XROB ASSISTANT · RELEASE 3.3.9</p><h2>App guide &amp; help</h2><p class="muted">What each area does, what it stores and how its automation works. Open only the section you need.</p></div><button class="secondary" data-go="settings" type="button">← Back to Settings</button></div>
+ <article class="panel about-hero"><div class="about-logo"><img src="/static/xrob-logo.png" alt="XROB Assistant"/></div><div class="about-hero-copy"><span class="tag good">Version 3.3.9</span><h3>XROB Assistant</h3><p>A local-first personal manager for your schedule, routines, meals, fitness, bills, finances and home energy. Mikasa connects the sections through validated actions.</p><div class="about-feature-pills"><span>Local SQLite data</span><span>Telegram companion</span><span>Home Assistant integration</span><span>iPhone Shortcuts NFC</span></div></div></article>
  <details class="settings-category-accordion about-guide-section"><summary class="settings-category-heading"><span class="settings-category-index">01</span><div><p class="eyebrow">START HERE</p><h3>🏠 Overview</h3><p class="muted">Your daily dashboard and at-a-glance cards.</p></div><span class="settings-chevron">⌄</span></summary><div class="settings-category-content"><p><b>What it does:</b> Combines today's agenda, plate, financial snapshot, fitness, tomorrow's solar forecast and daily progress.</p><p><b>How it works:</b> It refreshes from the XROB API and shows previously loaded values if one optional data source is temporarily unavailable. The agenda is the single place for due planner items and meal-preparation reminders, including the Snooze and Tomorrow actions.</p><p><b>Logic:</b> Financial week runs Thursday through Wednesday. The full transaction history is kept in Financials, where two entries are visible at a time and older entries are available by scrolling.</p></div></details>
  <details class="settings-category-accordion about-guide-section"><summary class="settings-category-heading"><span class="settings-category-index">02</span><div><p class="eyebrow">SCHEDULING</p><h3>📅 Planner</h3><p class="muted">Events, tasks, appointments and productivity reviews.</p></div><span class="settings-chevron">⌄</span></summary><div class="settings-category-content"><p><b>What it does:</b> Shows a calendar, selected-day agenda, tasks and productivity check-ins.</p><p><b>How it works:</b> Events use start/end times; tasks have due dates and completion status. The weekly productivity review and evening recap are previews of locally calculated summaries. Scheduled Telegram delivery is optional in Settings.</p><p><b>Logic:</b> A completed task stays in history; overdue tasks remain visible until completed or rescheduled.</p></div></details>
  <details class="settings-category-accordion about-guide-section"><summary class="settings-category-heading"><span class="settings-category-index">03</span><div><p class="eyebrow">HABITS</p><h3>↻ Routines</h3><p class="muted">Repeatable habits, schedules and optional NFC checks.</p></div><span class="settings-chevron">⌄</span></summary><div class="settings-category-content"><p><b>What it does:</b> Tracks recurring personal routines and routines managed by Mikasa, with completion history and optional reminders.</p><p><b>How it works:</b> Each routine has an interval, next due date and optional late reminder. “Keep scheduled day” preserves the original cycle when completed late. “Tomorrow” changes only the next due date; “Skip this time” advances to the next scheduled occurrence without marking it done.</p><p><b>iPhone NFC:</b> Add a short NFC label, save the routine and tap <b>Copy scan URL</b>. Create an iPhone Shortcuts NFC automation, add <b>Get Contents of URL</b> and paste the single copied URL; leave the method as GET. This does not use Home Assistant tag events.</p></div></details>
@@ -6769,7 +6852,7 @@ nav button:hover{background:rgba(134,180,255,.08)!important;border-color:rgba(13
 </section>
 <button aria-controls="mikasa-widget-panel" aria-expanded="false" aria-label="Open chat with Mikasa" class="mikasa-widget-toggle" id="mikasa-widget-toggle" type="button"><img data-mikasa-avatar alt="Mikasa"/><span class="widget-status-dot"></span><span>Chat with Mikasa</span></button>
 </aside>
-<div aria-labelledby="modal-title" aria-modal="true" class="modal hidden" id="modal" role="dialog"><div class="modal-card"><div class="panel-head"><h3 id="modal-title">Add</h3><button aria-label="Cancel and close" class="icon-btn" id="modal-close" title="Cancel" type="button">✕</button></div><form class="form" id="modal-form"></form></div></div><div aria-atomic="true" aria-live="polite" class="toast" id="toast" role="status"></div></div><script id="xrob-app-bundle" data-version="3.3.8">
+<div aria-labelledby="modal-title" aria-modal="true" class="modal hidden" id="modal" role="dialog"><div class="modal-card"><div class="panel-head"><h3 id="modal-title">Add</h3><button aria-label="Cancel and close" class="icon-btn" id="modal-close" title="Cancel" type="button">✕</button></div><form class="form" id="modal-form"></form></div></div><div aria-atomic="true" aria-live="polite" class="toast" id="toast" role="status"></div></div><script id="xrob-app-bundle" data-version="3.3.9">
 /* XROB Assistant 3.0.6 · premium dashboard, finance analysis and responsive components */
 
 if (location.pathname === '/login') {
@@ -6827,7 +6910,7 @@ if (location.pathname === '/login') {
   };
   window.__xrobBootTimer = window.setTimeout(() => {
     if (!window.__xrobAppReady) {
-      show('The dashboard JavaScript did not finish loading. Refresh the page; if this continues, check the XROB add-on log and confirm that /api/health reports version 3.3.8.');
+      show('The dashboard JavaScript did not finish loading. Refresh the page; if this continues, check the XROB add-on log and confirm that /api/health reports version 3.3.9.');
     } else if (status && status.textContent === 'Connecting…') {
       show('The dashboard loaded, but the API did not respond within 12 seconds. Check the XROB add-on log, then retry.');
     }
@@ -7544,7 +7627,7 @@ async function refreshOnce(){try{
  let financeOverview=null;
  if(financeOverviewResult?.status==='fulfilled')financeOverview=financeOverviewResult.value;
  else{failed.push(endpoints[13]);financeOverview=cache.finance_overview||null;}
- const todayAgenda=sum.today_agenda||{date:today,count:0,open_count:0,scheduled_count:0,completed_count:0,items:[]};const greeting=$('#overview-greeting');if(greeting)greeting.textContent='A clear plan for today.';const overviewSubtitle=$('#overview-subtitle');if(overviewSubtitle){const open=Number(todayAgenda.open_count||0),done=Number(todayAgenda.completed_count||0);overviewSubtitle.textContent=open?`You have ${open} ${open===1?'thing':'things'} to take care of today${done?` — and ${done} already handled`:''}. I’ve brought everything together for you.`:done?`You’ve handled ${done} ${done===1?'item':'items'} today. Everything else is looking clear — enjoy the breathing room.`:'Your schedule, reminders and progress are all in one place. Let’s keep the day feeling manageable.';}cache={events,tasks,weights,treadmill:treadmills,workouts,workout_plan,bills,routines,recipes,daily_meals:dailyMeals,shopping_items:shoppingItems,ingredients,meal_cook_reminders:cookReminders,meal_schedule_skips:mealSkips,today_agenda:todayAgenda,finance_overview:financeOverview,energy_overview:energyOverview,energy_dashboard:energyDashboard,outside_meal_week:sum.outside_meal_week_status||{outside_plates_this_week:0,outside_plates_limit:1}};
+ const todayAgenda=sum.today_agenda||{date:today,count:0,open_count:0,scheduled_count:0,completed_count:0,items:[]};cache={events,tasks,weights,treadmill:treadmills,workouts,workout_plan,bills,routines,recipes,daily_meals:dailyMeals,shopping_items:shoppingItems,ingredients,meal_cook_reminders:cookReminders,meal_schedule_skips:mealSkips,today_agenda:todayAgenda,finance_overview:financeOverview,energy_overview:energyOverview,energy_dashboard:energyDashboard,outside_meal_week:sum.outside_meal_week_status||{outside_plates_this_week:0,outside_plates_limit:1}};
  await loadPlannerCalendarEntries(false);
  const billGroups=groupBillSeries(bills);$('#api-status').textContent=failed.length?`Partial data · ${failed.length} unavailable`:'API connected';$('#api-status').title=failed.length?`The API is responding, but these data sources could not refresh: ${failed.join(', ')}. Previous successful values were retained where available.`:'All dashboard data sources loaded successfully.';if(failed.length)console.warn('Some XROB data sources could not refresh; previous values were retained where available:',failed);
  const nextBill=sum.upcoming_bill;
@@ -7785,18 +7868,18 @@ function energyFlowMarkup(data,compact=false){
  const node=(kind,icon,label,value,detail,active=false,warning=false)=>`<div class="energy-flow-node ${kind}${stateClass(active,warning)}" role="group" aria-label="${esc(label)}: ${esc(value)}. ${esc(detail)}"><span class="energy-flow-node-icon" aria-hidden="true">${icon}</span><span class="energy-flow-node-copy"><small>${esc(label)}</small><b>${esc(value)}</b><em>${esc(detail)}</em></span></div>`;
  const link=(kind,orientation,active,warning=false,reverse=false,arrow='→',label='Power route')=>`<div class="energy-flow-link ${orientation} ${kind}${active?' is-active':''}${warning?' is-warning':''}${reverse?' reverse':''}" role="img" aria-label="${esc(label)}"><span class="energy-flow-link-track" aria-hidden="true"><i></i><i></i><i></i></span><span class="energy-flow-link-arrow" aria-hidden="true">${arrow}</span></div>`;
  const batteryLinkLabel=batteryDirection==='charging'?'Inverter charging the battery':batteryDirection==='discharging'?'Battery supplying the inverter':batteryWarning?'Battery direction needs checking':'No confirmed battery power transfer';
- const topology=`<div class="energy-flow-topology" role="group" aria-label="Solar, grid, inverter, home and battery energy flow">
-  ${node('solar','☀️','SOLAR',energyFormatPower(pv),pv===null?'PV sensor not mapped':pv>5?'Generating now':'No meaningful output',solarActive)}
-  ${link('pv-link','vertical',solarActive,false,false,'↓',solarActive?'Solar power to inverter':'No confirmed solar flow')}
-  ${node('grid','⚡','GRID',gridValue,gridDetail,gridActive,grid!==null&&grid < -1)}
-  ${link('grid-link','horizontal',gridActive,grid!==null&&grid < -1,false,grid!==null&&grid < -1?'?':'→',gridActive?'Grid import to inverter':grid!==null&&grid < -1?'Grid direction unknown':'No confirmed grid import')}
-  ${node('inverter',inverterIcon,'INVERTER',inverterStatus,'Live power conversion and routing',inverterActive)}
-  ${link('house-link','horizontal',houseActive,false,false,'→',houseActive?'Inverter supplying household demand':'No measured household demand')}
-  ${node('house','🏠','HOUSE LOAD',energyFormatPower(load),load===null?'Load sensor not mapped':load>5?'Measured demand':'Low demand',houseActive)}
-  ${link('battery-link','vertical',batteryRouteActive,batteryWarning,batteryDirection==='discharging',batteryDirection==='charging'?'↓':batteryDirection==='discharging'?'↑':batteryWarning?'?':'·',batteryLinkLabel)}
-  ${node('battery','🔋','BATTERY',batteryValue,batteryDetailText,batteryActive,batteryWarning)}
+ const topology=`<div class="energy-flow-topology" role="group" aria-label="Live energy sources, inverter, household demand and battery">
+  ${node('solar','☀','SOLAR',energyFormatPower(pv),pv===null?'Sensor not mapped':pv>5?'Generating':'No output',solarActive)}
+  ${link('pv-link','horizontal',solarActive,false,false,'→',solarActive?'Solar generation is active':'No confirmed solar generation')}
+  ${node('grid','⌁','GRID',gridValue,gridDetail,gridActive,grid!==null&&grid < -1)}
+  ${link('grid-link','horizontal',gridActive,grid!==null&&grid < -1,false,grid!==null&&grid < -1?'?':'→',gridActive?'Grid import is active':grid!==null&&grid < -1?'Grid direction unknown':'No confirmed grid import')}
+  ${node('inverter',inverterIcon,'INVERTER',inverterStatus,'Power conversion',inverterActive)}
+  ${link('house-link','horizontal',houseActive,false,false,'→',houseActive?'Measured household demand':'No measured household demand')}
+  ${node('house','⌂','HOUSE',energyFormatPower(load),load===null?'Sensor not mapped':load>5?'Using power':'Low demand',houseActive)}
+  ${link('battery-link','horizontal',batteryRouteActive,batteryWarning,batteryDirection==='discharging',batteryDirection==='charging'?'↓':batteryDirection==='discharging'?'↑':batteryWarning?'?':'·',batteryLinkLabel)}
+  ${node('battery','▰','BATTERY',batteryValue,batteryDetailText,batteryActive,batteryWarning)}
  </div>`;
- const explanation=flowMissing?'No mapped readings are available yet. Connect PV, house load, grid and battery sensors in Settings → Energy & Solar.':pv===null||load===null?'Some readings are available, but PV and house-load sensors are needed for a complete energy picture.':load>pv+25&&batteryDirection==='discharging'?`The home needs more power than solar is producing. The battery is supporting the inverter with ${energyFormatPower(batteryFlowPower)}.`:load>pv+25&&grid!==null&&grid>5?`Solar is below household demand; the grid is supplying an additional ${energyFormatPower(grid)}.`:pv>load+25&&batteryDirection==='charging'?`Solar is covering measured home demand and the battery is receiving ${energyFormatPower(batteryFlowPower)}.`:pv>load+25&&batteryDirection==='discharging'?`PV exceeds measured house load, but the battery reports discharge at ${energyFormatPower(batteryFlowPower)}. Check inverter-side loads and battery sensor direction.`:pv>load+25?'Solar is above measured home demand. The sensors do not confirm where the remaining power is going.':grid!==null&&grid < -1?'The grid sensor is negative. Verify its sign convention before interpreting import or export.':'Solar production and home demand are currently close. Animated arrows show only routes confirmed by your sensors.';
+ const explanation=flowMissing?'No mapped readings are available yet. Connect PV, house load, grid and battery sensors in Settings → Energy & Solar.':pv===null||load===null?'Some readings are available, but PV and house-load sensors are needed for a complete energy picture.':load>pv+25&&batteryDirection==='discharging'?`The home needs more power than solar is producing. The battery is supporting the inverter with ${energyFormatPower(batteryFlowPower)}.`:load>pv+25&&grid!==null&&grid>5?`Solar is below household demand; the grid is supplying an additional ${energyFormatPower(grid)}.`:pv>load+25&&batteryDirection==='charging'?`Solar is covering measured home demand and the battery is receiving ${energyFormatPower(batteryFlowPower)}.`:pv>load+25&&batteryDirection==='discharging'?`PV exceeds measured house load, but the battery reports discharge at ${energyFormatPower(batteryFlowPower)}. Check inverter-side loads and battery sensor direction.`:pv>load+25?'Solar is above measured home demand. The sensors do not confirm where the remaining power is going.':grid!==null&&grid < -1?'The grid sensor is negative. Verify its sign convention before interpreting import or export.':'Solar production and home demand are currently close. Only sensor-confirmed readings are shown; unknown directions remain unlabelled.';
  const routeHead=compact?'':`<div class="energy-flow-map-head"><span><i></i> LIVE HOME ENERGY</span><small>Measured readings · directional paths</small></div>`;
  const routeStates=[['solar',solarActive,'☀️ Solar → inverter'],['grid',gridActive,'⚡ Grid → inverter'],['home',houseActive,'🏠 Inverter → home'],['battery',batteryRouteActive,batteryDirection==='charging'?'🔋 Inverter → battery':'🔋 Battery → inverter']];
  const activeRoutes=routeStates.filter(([,active])=>active).map(([tone,,label])=>`<span class="energy-flow-mobile-route ${tone}">${label}</span>`).join('');
