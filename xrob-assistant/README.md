@@ -1,6 +1,20 @@
-# XROB Assistant 3.4.0
+# XROB Assistant 3.4.1
 
-## 3.4.0 — premium live energy topology and unified Overview green
+## 3.4.1 — polished live energy circuit and premium visual refinement
+
+### 3.4.1 improvements
+
+- Reworked the live energy circuit into clearly labelled **Inputs → Conversion → Powered outputs** stages.
+- Added distinct solar amber, grid blue, home green and battery cyan cues while retaining the Overview green as the primary accent.
+- Replaced the tiny corner chevrons with larger, color-coded directional arrows, animated sensor-confirmed energy particles and clear active-path chips. Solar uses amber, grid blue, home green and battery cyan.
+- Corrected the desktop connector-lane width and battery-discharge arrow orientation; mobile discharge now animates upward toward the inverter.
+- Tightened the phone circuit, stage legend, inspector and battery-value layout to reduce excess vertical space without hiding any sensor data (details remain available through the node inspector).
+- Added live/idle/unmapped/check status indicators, improved touch sizing and restrained the surrounding Overview surfaces with a premium green-and-amber finish.
+- Ensured the operating-system reduced-motion preference disables every energy-flow particle, arrow pulse and active-status animation, including compact phone-specific motion rules.
+- Preserved Home Assistant sensor mappings, data interpretation, API routes, forecast calculations, history, storage and all existing app functionality.
+
+
+### 3.4.0 improvements
 
 - Rebuilt Live energy & solar outlook around a connected Solar/Grid → inverter → Home/Battery topology. Desktop uses clear left-to-right routing; phones reflow to source, converter and destination stages without clipping.
 - Restored sensor-confirmed route animation with restrained moving flow markers. Idle and unknown paths remain visually inactive; signed-only battery readings and negative grid values are not assigned invented directions.
