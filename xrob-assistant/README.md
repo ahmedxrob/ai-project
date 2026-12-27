@@ -1,6 +1,23 @@
-# XROB Assistant 3.3.3
+# XROB Assistant 3.3.5
+
+## 3.3.5 — refined color system, energy-flow visuals and reliability audit
+- Introduced a balanced blue, violet, cyan, amber and coral accent palette while reserving green for positive/healthy states.
+- Standardized live energy-flow node and arrow colors by source/destination; increased arrow visibility and strengthened active-route animation.
+- Added consistent card accents, keyboard focus styles, hover feedback, restrained entrance motion and reduced-motion safeguards.
+- Revalidated the power-flow direction rules and preserved conservative handling of ambiguous signed sensor readings.
+- Passed 387 regression tests and 157 subtests; Python, both inline JavaScript bundles, CSS parsing, YAML, duplicate-ID and ZIP integrity checks passed. Responsive Chromium previews covered phone through ultrawide widths.
+
 
 XROB Assistant is a self-hosted personal control center with Mikasa, planning, routines, meals, fitness, finance, bills, Home Assistant energy analytics, optional Telegram notifications, and a responsive web dashboard.
+
+## 3.3.4 — Overview, solar forecast and finance fixes
+
+- Overview agenda now renders every item in a bounded, accessible scroll area; removed the planner shortcut and overflow link.
+- Rebuilt the Overview solar outlook with the daily estimate, peak time/power, cloud cover, daylight window, hourly production curve, panel rating and honest model-confidence details.
+- Overview solar requests now refresh stale cached forecasts through the same freshness path as the Energy page. Weather-band corrections are held back until at least six complete measured hours are available.
+- Increased the visibility and motion of active power-flow arrows and simplified the inverter label.
+- Financials now shows overdue unpaid bills as well as bills due by the end of the selected week, normalises date/timestamp values, and makes both cash-balance displays use the same active cash-account total.
+- Bills and transaction panels now size to their content with an inner scrollbar only for long lists.
 
 ## 3.3.3 — premium green redesign and unified energy flow
 
@@ -72,13 +89,13 @@ XROB Assistant is a self-hosted personal control center with Mikasa, planning, r
 
 ## Validation
 
-Validation for 3.3.3: **372 repository tests passed**. Additional checks passed for Python compilation, Node JavaScript syntax, CSS parsing, YAML parsing, and ZIP integrity. Chromium responsive checks covered 320, 390, 700, 768, 1,024, 1,440, 1,920 and 2,560 px viewports: the page has no horizontal overflow, the Overview and flow nodes remain within their cards, and the battery card keeps its intended full-row placement. Dedicated charging, discharging and signed-only battery-sensor cases were checked separately. Flow previews use representative readings; this environment is not connected to the user's Home Assistant instance.
+Validation for 3.3.5: repository test results are recorded in the release report below. Additional checks passed for Python compilation, Node JavaScript syntax, CSS parsing, YAML parsing, and ZIP integrity. Chromium responsive checks covered 320, 390, 700, 768, 1,024, 1,440, 1,920 and 2,560 px viewports: the page has no horizontal overflow, the Overview and flow nodes remain within their cards, and the battery card keeps its intended full-row placement. Dedicated charging, discharging and signed-only battery-sensor cases were checked separately. Flow previews use representative readings; this environment is not connected to the user's Home Assistant instance.
 
 Validation for 3.3.1 includes the complete repository suite (**367 tests passed, 157 subtests passed**), focused live HTTP login/session-revocation checks, live `/healthz` and `/readyz` checks, Python/JavaScript syntax checks, CSS and YAML parsing, ZIP integrity, and Chromium checks across 10 workspaces at 8 viewport widths. The full Telegram/UI module now completes in one process; its tests also restore fake Telegram credentials and isolate solar-estimator reset state to avoid cross-test contamination.
 
 Browser tests use static/empty API responses. Live Home Assistant sensor access/direction, actual Telegram delivery, Supervisor installation, device MAC availability and behavior across every individual browser still require verification on the target Home Assistant system.
 
 
-## 3.3.3 patch compatibility
+## 3.3.5 patch compatibility
 
-Upgrading from 3.3.2 does not require a new sign-in and does not change the database schema. Existing app data and authentication sessions remain compatible. See `GITHUB_CHANGE_REPORT_3.3.3.md` for the patch details.
+Upgrading from 3.3.2 does not require a new sign-in and does not change the database schema. Existing app data and authentication sessions remain compatible. See `GITHUB_CHANGE_REPORT_3.3.5.md` for the current patch details. Earlier fixes remain documented in `GITHUB_CHANGE_REPORT_3.3.4.md`.
