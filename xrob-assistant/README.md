@@ -1,6 +1,14 @@
-# XROB Assistant 3.3.0
+# XROB Assistant 3.3.1
 
 XROB Assistant is a self-hosted personal control center with Mikasa, planning, routines, meals, fitness, finance, bills, Home Assistant energy analytics, optional Telegram notifications, and a responsive web dashboard.
+
+## 3.3.1 — cross-page polish and responsive quality
+
+- Normalizes card sizing, spacing, typography, long-text wrapping, form controls, button heights, keyboard focus and subtle page transitions across all workspaces.
+- Fixes the desktop Overview agenda card growing to the height of the adjacent card stack.
+- Removes repeated page titles where the shared header already supplies the page title.
+- Fixes the Home Energy expandable analysis heading extending outside its parent.
+- Preserves the compact mobile energy-flow tiles, horizontal touch navigation, safe-area spacing and reduced-motion support.
 
 ## 3.3.0 — Aurora redesign, mobile flow, health and login
 
@@ -44,6 +52,11 @@ XROB Assistant is a self-hosted personal control center with Mikasa, planning, r
 
 ## Validation
 
-The release is checked with the offline Python regression suite, focused authentication/device/login tests, Python compilation, inline JavaScript syntax validation, CSS parsing, YAML/JSON parsing, ZIP integrity and browser layout checks at phone, tablet and desktop widths. The mobile preview also checks document overflow and the compact flow visibility rules.
+Validation for 3.3.1 includes the complete repository suite (**367 tests passed, 157 subtests passed**), focused live HTTP login/session-revocation checks, live `/healthz` and `/readyz` checks, Python/JavaScript syntax checks, CSS and YAML parsing, ZIP integrity, and Chromium checks across 10 workspaces at 8 viewport widths. The full Telegram/UI module now completes in one process; its tests also restore fake Telegram credentials and isolate solar-estimator reset state to avoid cross-test contamination.
 
-Live Home Assistant sensor access/direction, actual Telegram delivery, Supervisor installation, device MAC availability and behavior across every individual browser still require verification on the target Home Assistant system.
+Browser tests use static/empty API responses. Live Home Assistant sensor access/direction, actual Telegram delivery, Supervisor installation, device MAC availability and behavior across every individual browser still require verification on the target Home Assistant system.
+
+
+## 3.3.1 patch compatibility
+
+Upgrading from 3.3.0 does not require a new sign-in and does not change the database schema. Existing app data and authentication sessions remain compatible. See `GITHUB_CHANGE_REPORT_3.3.1.md` for the patch details.
