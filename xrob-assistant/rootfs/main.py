@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.3.4'
+APP_VERSION = '3.3.5'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -6702,9 +6702,23 @@ def finance_weekly_overview(week_start: str | None = None):
             trend.append({'week_start': point_start.isoformat(), 'week_end': point_end.isoformat(),
                           'income_mad': round(float(row['income'] or 0), 2),
                           'expense_mad': round(float(row['expense'] or 0), 2)})
+        # Include overdue unpaid bills as well as bills due within the selected
+        # week. Normalise due_date through SQLite's date() so legacy timestamp
+        # values (YYYY-MM-DDTHH:MM:SS) are not lost by a lexical BETWEEN check.
         bills = [dict(row) for row in c.execute('''SELECT id,name,amount_mad,due_date,status,recurrence,series_id,show_in_finance
-            FROM bills WHERE lower(COALESCE(status,'unpaid'))!='paid' AND COALESCE(show_in_finance,1)=1 AND due_date<=?
-            ORDER BY due_date,id''', (end,)).fetchall()]
+            FROM bills
+            WHERE LOWER(TRIM(COALESCE(status,'unpaid')))!='paid'
+              AND COALESCE(show_in_finance,1)=1
+              AND date(due_date) IS NOT NULL
+              AND date(due_date)<=date(?)
+            ORDER BY date(due_date),id LIMIT 200''', (end,)).fetchall()]
+        today_local = date.today()
+        for bill in bills:
+            try:
+                due_day = date.fromisoformat(str(bill.get('due_date') or '')[:10])
+                bill['is_overdue'] = due_day < today_local
+            except (TypeError, ValueError):
+                bill['is_overdue'] = False
         transactions = [dict(row) for row in c.execute('''SELECT t.*,a.name AS account_name,ta.name AS to_account_name
             FROM finance_transactions t JOIN finance_accounts a ON a.id=t.account_id
             LEFT JOIN finance_accounts ta ON ta.id=t.to_account_id
@@ -7647,11 +7661,18 @@ def _solar_cloud_band(cloud_cover: float | None) -> str:
     return 'cloudy'
 
 
+# Do not let a handful of measured hours overfit a weather band. Six
+# completed, sufficiently sampled hours are the minimum before a correction
+# is trusted and reported as calibrated.
+SOLAR_MIN_SAMPLES_PER_CLOUD_BAND = 6
+
+
 def _solar_learning_factor(cloud_band: str) -> tuple[float, int, float | None]:
     row = one('SELECT correction_factor,sample_count,mae_percent FROM ha_solar_learning WHERE cloud_band=?', (cloud_band,))
-    if not row or int(row['sample_count'] or 0) < 3:
-        return 1.0, int(row['sample_count'] or 0) if row else 0, float(row['mae_percent']) if row and row['mae_percent'] is not None else None
-    return max(0.65, min(1.35, float(row['correction_factor']))), int(row['sample_count']), float(row['mae_percent']) if row['mae_percent'] is not None else None
+    sample_count = int(row['sample_count'] or 0) if row else 0
+    if not row or sample_count < SOLAR_MIN_SAMPLES_PER_CLOUD_BAND:
+        return 1.0, sample_count, float(row['mae_percent']) if row and row['mae_percent'] is not None else None
+    return max(0.65, min(1.35, float(row['correction_factor']))), sample_count, float(row['mae_percent']) if row['mae_percent'] is not None else None
 
 
 def _solar_estimator_reset_at() -> datetime | None:
@@ -7835,7 +7856,7 @@ def _solar_forecast_payload(error: str = '') -> dict[str, Any]:
                            FROM ha_solar_forecasts WHERE substr(target_hour,1,10)=? ORDER BY target_hour''', (tomorrow,))
     learning_rows = rows('SELECT cloud_band,sample_count,mae_percent,correction_factor FROM ha_solar_learning ORDER BY cloud_band')
     samples = sum(int(item['sample_count'] or 0) for item in learning_rows)
-    calibrated_bands = sum(1 for item in learning_rows if int(item['sample_count'] or 0) >= 3)
+    calibrated_bands = sum(1 for item in learning_rows if int(item['sample_count'] or 0) >= SOLAR_MIN_SAMPLES_PER_CLOUD_BAND)
     weighted_errors = [(float(item['mae_percent']), int(item['sample_count'])) for item in learning_rows if item['mae_percent'] is not None and int(item['sample_count'] or 0)>0]
     reset_row = one('SELECT reset_at FROM ha_solar_estimator_state WHERE id=1')
     reset_at_text = str(reset_row.get('reset_at') or '') if reset_row else ''
@@ -8108,25 +8129,32 @@ async def rebuild_solar_estimator():
 
 
 @app.get('/api/energy/overview')
-def home_assistant_energy_overview():
-    tomorrow = (datetime.now().astimezone().date()+timedelta(days=1)).isoformat()
-    # Forecast rows store hourly energy as predicted_kwh. For a one-hour
-    # interval its numeric value is also the interval-average kW; expose that
-    # as an SQL alias rather than querying a non-existent database column.
-    forecast = rows('''SELECT target_hour,predicted_kwh AS predicted_kw,predicted_kwh,
-                              cloud_cover_pct,irradiance_wm2
-                       FROM ha_solar_forecasts WHERE substr(target_hour,1,10)=? ORDER BY target_hour''', (tomorrow,))
+async def home_assistant_energy_overview():
+    # Use the same freshness check as the Energy page. Previously this compact
+    # endpoint read cached rows only, so the Overview could show yesterday's
+    # forecast until the full Energy page happened to refresh it.
+    forecast_payload = await home_assistant_solar_forecast()
+    forecast = forecast_payload.get('hours') or []
     daylight = [item for item in forecast if float(item.get('irradiance_wm2') or 0) >= 25]
-    peak = max(forecast, key=lambda item: float(item.get('predicted_kw') or 0), default=None)
     clouds = [float(item['cloud_cover_pct']) for item in daylight if item.get('cloud_cover_pct') is not None]
     config = _energy_config()
-    return {'tomorrow_kwh': round(sum(float(x['predicted_kwh'] or 0) for x in forecast), 2) if forecast else None,
+    return {'tomorrow_kwh': forecast_payload.get('expected_kwh') if forecast_payload.get('available') else None,
             'forecast_hours': len(forecast), 'forecast_daylight_hours': len(daylight),
-            'forecast_date': tomorrow,
-            'forecast_peak_kw': round(float(peak['predicted_kw'] or 0), 2) if peak else None,
-            'forecast_peak_time': str(peak.get('target_hour') or '')[11:16] if peak else None,
+            'forecast_date': forecast_payload.get('date'),
+            'forecast_peak_kw': forecast_payload.get('peak_kw'),
+            'forecast_peak_time': forecast_payload.get('peak_time'),
             'forecast_cloud_pct': round(sum(clouds) / len(clouds)) if clouds else None,
-            'pv_capacity_kw': round(float(config['pv_capacity_kw']), 2)}
+            'pv_capacity_kw': round(float(config['pv_capacity_kw']), 2),
+            'forecast_hourly': forecast,
+            'forecast_learning_status': forecast_payload.get('learning_status'),
+            'forecast_learning_samples': forecast_payload.get('learning_samples', 0),
+            'forecast_calibrated_bands': forecast_payload.get('calibrated_bands', 0),
+            'forecast_mae_pct': forecast_payload.get('mean_absolute_error_pct'),
+            'forecast_verified_hours': forecast_payload.get('verified_hours', 0),
+            'forecast_recent_verification': forecast_payload.get('recent_verification') or [],
+            'forecast_updated_at': forecast_payload.get('updated_at'),
+            'forecast_source': forecast_payload.get('source'),
+            'forecast_error': forecast_payload.get('error') or ''}
 
 
 @app.get('/api/energy/dashboard')
