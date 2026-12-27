@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.3.6'
+APP_VERSION = '3.3.7'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -5463,7 +5463,7 @@ async def complete_routine(routine_id: int):
 @app.post('/api/routines/{routine_id}/tomorrow')
 def move_routine_to_tomorrow(routine_id: int):
     """Move the next due date to tomorrow without creating or changing a completion log."""
-    tomorrow = (datetime.now().astimezone().date() + timedelta(days=1)).isoformat()
+    tomorrow = (date.today() + timedelta(days=1)).isoformat()
     with connect() as c:
         c.execute('BEGIN IMMEDIATE')
         routine = c.execute('SELECT id,name,next_due FROM routines WHERE id=?', (routine_id,)).fetchone()
@@ -9292,7 +9292,7 @@ def _apply_meal_cook_reminder_action(reminder_id: int, action: str) -> str:
             c.execute("UPDATE meal_cook_reminders SET status='snoozed' WHERE id=? AND status='open'", (int(reminder_id),))
             return f"I’ve snoozed {reminder['name']}. I’ll stay quiet until you replenish it; a new reminder can appear after that stock runs out again."
 
-        tomorrow = (datetime.now().astimezone().date() + timedelta(days=1)).isoformat()
+        tomorrow = (date.today() + timedelta(days=1)).isoformat()
         existing = c.execute('''SELECT id,status FROM meal_cook_reminders
             WHERE recipe_id=? AND due_date=? AND id!=?''',
             (int(reminder['recipe_id']), tomorrow, int(reminder_id))).fetchone()
