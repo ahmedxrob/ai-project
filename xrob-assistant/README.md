@@ -1,4 +1,13 @@
-# XROB Assistant 3.3.5
+# XROB Assistant 3.4.0
+
+## 3.4.0 — premium live energy topology and unified Overview green
+
+- Rebuilt Live energy & solar outlook around a connected Solar/Grid → inverter → Home/Battery topology. Desktop uses clear left-to-right routing; phones reflow to source, converter and destination stages without clipping.
+- Restored sensor-confirmed route animation with restrained moving flow markers. Idle and unknown paths remain visually inactive; signed-only battery readings and negative grid values are not assigned invented directions.
+- Made each energy node a keyboard-accessible control. Selecting Solar, Grid, Inverter, Home or Battery updates a live inspector with the existing measured value and sensor status.
+- Refined the solar outlook and flow surfaces as one green-accented energy dashboard, with consistent component styling, responsive sizing, focus states and reduced-motion support.
+- Standardized the Overview accent tokens to one green. Semantic warning/error text and neutral information contrast are retained.
+- Preserved all Home Assistant sensor mappings, data calculations, forecast model, energy history, API routes, database tables, stored records, authentication and Telegram integrations. No database migration is required.
 
 ## 3.3.5 — refined color system, energy-flow visuals and reliability audit
 - Introduced a balanced blue, violet, cyan, amber and coral accent palette while reserving green for positive/healthy states.
@@ -99,3 +108,34 @@ Browser tests use static/empty API responses. Live Home Assistant sensor access/
 ## 3.3.5 patch compatibility
 
 Upgrading from 3.3.2 does not require a new sign-in and does not change the database schema. Existing app data and authentication sessions remain compatible. See `GITHUB_CHANGE_REPORT_3.3.5.md` for the current patch details. Earlier fixes remain documented in `GITHUB_CHANGE_REPORT_3.3.4.md`.
+
+## 3.3.6 release notes
+- Unified the page-level accent palette and motion behavior.
+- Finance weekly Bills and Transactions lists now share a larger, consistent scroll viewport and show complete transaction text.
+- Meal options now use a single horizontal scrolling rail.
+- Energy-flow arrow lanes and arrowheads are larger, with semantic route/node colors.
+- Solar outlook accents now match the wider design system.
+- Validation: 392 automated tests passed; Python compilation, inline JavaScript syntax, HTML parsing and CSS parsing passed.
+
+
+## 3.3.7 release notes
+
+- Finance weekly Bills and Transactions panels now share a compact, equal-height two-row viewport with independent scrolling for longer lists.
+- Meal options support mouse grab-and-drag as well as native touch swiping.
+- Overview energy styling returns to the unified green palette; semantic multi-color energy accents remain on the full Energy page.
+- Live flow arrows and lanes are larger, longer, and use consistent motion cues.
+- The Overview routine action now says “Tomorrow” instead of the ambiguous “Later”; the existing endpoint still schedules the routine for the next local calendar day.
+
+
+## 3.3.8 — meal action reliability and premium energy-flow redesign
+- Fixed mouse drag handling on Meal options: dragging starts only from card whitespace, while Edit/Delete and other interactive controls remain clickable. Touch swipe remains native.
+- Rebuilt the live energy-flow diagram with compact, balanced node and connector geometry across desktop, tablet and mobile widths. Removed pulsing arrows and animated particle trails in favor of calm, sensor-confirmed static route emphasis.
+- Applied a consistent green visual system to all Overview energy elements, including forecast KPIs, daily metrics, warnings and flow nodes.
+
+
+## 3.3.9 — Overview simplification and energy dashboard rebuild
+- Removed the oversized “Your personal control center / A clear plan for today” hero from Overview; the live stats and useful dashboard cards now begin immediately.
+- Rebuilt Live energy & solar outlook into a compact forecast plus a four-node live power layout, with the battery shown as a separate status row.
+- Replaced competing energy accents, oversized arrows, pulsing and particle motion with a restrained green system and static sensor-confirmed state.
+- Unified the Overview accent language to the original single-green style, including the solar forecast and live energy details.
+- No database schema or stored user data changes.
