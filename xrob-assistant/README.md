@@ -1,3 +1,38 @@
+# XROB Assistant 3.4.5
+
+## 3.4.5 — corrected energy direction layout, premium interaction and unified theme
+
+- Reworked the live energy circuit so desktop paths run horizontally from Solar/Grid into the inverter and from the inverter to Home/Battery. On narrow screens the same routes reflow to vertical arrows that match the stacked source/converter/destination layout.
+- Corrected the mobile arrow/particle direction mismatch. Solar and grid paths flow down into the inverter; the home path flows down to household load; the battery flows down while charging and up while discharging on phones. Desktop battery discharge travels left back toward the inverter.
+- Balanced the desktop circuit into equal-sized source and destination tiles with a compact, vertically centred inverter, larger type, concise component-plus-wattage route labels, clearer status chips and a stronger semantic colour key. The battery badge says CHARGING / DISCHARGING without a fixed arrow so it never contradicts the current layout direction.
+- Added mouse hover, keyboard focus, click-to-pin and Escape-to-clear component inspection. Hover previews are quiet for assistive technology; explicit selection is announced.
+- Unified the global application accent and focus treatment around emerald green with neutral deep-green surfaces. Solar amber, grid blue, battery cyan and warning red/amber remain reserved for meaningful data categories and states.
+- Added restrained hover feedback for desktop cards and controls while retaining touch-friendly mobile behavior and the operating-system reduced-motion preference.
+- Kept all energy interpretation conservative: only fresh sensor-confirmed routes animate; battery direction is never guessed from SOC, voltage, current or a signed-only power value; uncertain grid sign remains unassigned.
+- Preserved Home Assistant mappings, numeric readings, API endpoints, forecast and history logic, database schema, port 8090, and amd64/aarch64 support. No database migration is introduced.
+
+## Validation
+
+Validation is recorded in `GITHUB_CHANGE_REPORT_3.4.5.md`. It includes the complete regression suite, package checks, syntax/markup/style checks, and Chromium coverage for desktop/mobile arrows, battery reverse direction, hover/focus/click inspection, responsive widths and reduced motion. Physical Home Assistant and MUST inverter readings still require on-device confirmation.
+
+---
+
+## 3.4.3 — sensor-led energy flow and live-reading safety
+
+- Rebuilt the live power diagram around the hybrid-inverter topology: PV and utility import feed the inverter, the inverter supplies measured household load, and the battery is a separate bidirectional branch.
+- Replaced aggregate animated bridges with four independent paths. Solar, grid, home and battery routes animate only when their own mapped sensor confirms movement; battery discharge runs from the battery back to the inverter.
+- Added Home Assistant reading-freshness metadata to the existing dashboard payload. Stale values remain visible for context, but stale paths pause instead of displaying misleading live movement. `last_reported` is preferred and `last_updated` is the fallback; `last_changed` alone is not considered proof of freshness.
+- Suppressed battery direction when dedicated charge/discharge sensors conflict, are unavailable, are stale, or report invalid negative values. A generic signed battery-power sensor remains direction-unknown. A single mapped direction channel cannot prove standby when it reads zero; map both charge and discharge channels for reliable idle detection.
+- Kept grid-negative values direction-unknown and added warnings for negative PV/load sensor values. No source-to-load allocation or energy balance is invented.
+- Added a premium compact desktop/mobile circuit, a colour key, per-component interactive inspection, keyboard focus styling and reduced-motion support.
+- Preserved Home Assistant sensor mappings, numeric readings, API routes, forecasts, energy history, database schema, add-on port 8090 and amd64/aarch64 targets. The dashboard response only gains additive `readings.sensor_meta` metadata.
+
+## Validation
+
+Validation: **437 tests passed with zero failures**; Python compilation, both inline JavaScript syntax checks, HTML/CSS/YAML validation and duplicate-ID checks passed. Chromium tests covered charging at 1440/1024/768/430/390/320 px, discharging at 1440/430/320 px, the inspector and reduced-motion behavior. The packaged ZIP is separately integrity-checked and tested after extraction. Browser fixtures use representative values; they do not replace verification against the actual Home Assistant instance or MUST inverter.
+
+---
+
 # XROB Assistant 3.4.2
 
 ## 3.4.2 — compact Live Energy & Solar Outlook rebuild
