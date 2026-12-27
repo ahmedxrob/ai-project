@@ -5946,7 +5946,7 @@ nav button.active,.sidebar nav button.active{box-shadow:inset 3px 0 var(--xrob-p
 
 
 
-/* XROB Assistant 3.3.7 — balanced color system, accessible motion and consistent live power flow. */
+/* XROB Assistant 3.3.8 — balanced color system, accessible motion and consistent live power flow. */
 :root{
   --xrob-blue:#86b4ff;
   --xrob-cyan:#68d5e5;
@@ -6101,7 +6101,7 @@ nav button.active,.sidebar nav button.active{box-shadow:inset 3px 0 var(--xrob-p
 }
 
 
-/* 3.3.7 responsive flow correction: retain the arrows in compact Overview cards.
+/* 3.3.8 responsive flow correction: retain the arrows in compact Overview cards.
    Older 3.3.1 container rules changed this to two columns and hid all links below 680px. */
 @container energy-flow-map (max-width:680px){
   .energy-flow-map.compact .energy-flow-topology{
@@ -6160,7 +6160,7 @@ nav button.active,.sidebar nav button.active{box-shadow:inset 3px 0 var(--xrob-p
 }
 
 
-/* 3.3.7 workspace surface pass: accents are visible on cards, not only their labels. */
+/* 3.3.8 workspace surface pass: accents are visible on cards, not only their labels. */
 #overview .ovx-hero{
   border-color:rgba(134,180,255,.25)!important;
   background:radial-gradient(ellipse at 88% 12%,rgba(186,162,255,.2),transparent 38%),radial-gradient(ellipse at 8% 95%,rgba(104,213,229,.13),transparent 42%),linear-gradient(120deg,#172943 0%,#15243a 58%,#20223e 100%)!important;
@@ -6230,7 +6230,7 @@ nav button:hover{background:rgba(134,180,255,.08)!important;border-color:rgba(13
 .energy-flow-map.compact .energy-flow-node.inverter{width:min(100%,240px)!important;max-width:240px!important;justify-self:center!important}
 
 
-/* XROB 3.3.7 — unified premium design tokens and balanced content rails */
+/* XROB 3.3.8 — unified premium design tokens and balanced content rails */
 :root{
  --xrob-accent:#72b8a1;--xrob-accent-strong:#8bd0b8;--xrob-accent-soft:rgba(114,184,161,.13);
  --xrob-blue:#83b8ed;--xrob-violet:#b5a0e8;--xrob-amber:#e8bd78;--xrob-cyan:#78cbd1;
@@ -6307,7 +6307,7 @@ nav button:hover{background:rgba(134,180,255,.08)!important;border-color:rgba(13
 @media(prefers-reduced-motion:reduce){.page :is(button,.button,.primary,.secondary,.mini-btn,.text-btn),.energy-flow-link.is-active .energy-flow-link-arrow,.energy-flow-link.is-active .energy-flow-link-track>i{animation:none!important;transition:none!important}}
 
 
-/* XROB 3.3.7 final corrections: balanced finance viewport, draggable meals, unified Overview green. */
+/* XROB 3.3.8 final corrections: balanced finance viewport, draggable meals, unified Overview green. */
 #finance .finance-weekly-grid{align-items:stretch!important}
 #finance .finance-weekly-grid>.finance-bills-panel,
 #finance .finance-weekly-grid>.finance-transactions-panel{height:auto!important;min-height:0!important;align-self:stretch!important;display:flex!important;flex-direction:column!important}
@@ -6327,7 +6327,6 @@ nav button:hover{background:rgba(134,180,255,.08)!important;border-color:rgba(13
 /* Meal options support touch scrolling and mouse grab-drag. */
 #meals #meal-recipe-list{cursor:grab;user-select:none;-webkit-user-select:none;touch-action:pan-x pan-y;scroll-behavior:smooth}
 #meals #meal-recipe-list.is-dragging{cursor:grabbing;scroll-behavior:auto;scroll-snap-type:none}
-#meals #meal-recipe-list.is-dragging>*{pointer-events:none}
 /* Overview returns to the original single-green visual language; other pages retain their semantic accents. */
 #overview .ovx-energy-hub-card{border-color:rgba(139,184,148,.24)!important;background:radial-gradient(ellipse at 88% 0,rgba(116,178,128,.13),transparent 32%),linear-gradient(145deg,#18261d 0%,#111b15 58%,#0e1712 100%)!important}
 #overview .ovx-energy-hub-card .energy-flow-node.solar,
@@ -6358,13 +6357,103 @@ nav button:hover{background:rgba(134,180,255,.08)!important;border-color:rgba(13
 @media(max-width:700px){.energy-flow-map{--flow-arrow-lane:48px!important}.energy-flow-topology{grid-template-rows:minmax(66px,auto) 44px minmax(66px,auto) 44px minmax(62px,auto)!important}.energy-flow-link-arrow{width:40px!important;height:40px!important;font-size:27px!important}}
 @media(prefers-reduced-motion:reduce){.energy-flow-link.is-active .energy-flow-link-track>i{animation:none!important}}
 
+
+
+/* XROB Assistant 3.3.8 — deliberate meal controls and redesigned energy flow. */
+/* The rail can be dragged from card whitespace; action controls always receive pointer events. */
+#meals #meal-recipe-list{cursor:grab;user-select:none;-webkit-user-select:none;touch-action:pan-x pan-y;scroll-behavior:auto}
+#meals #meal-recipe-list.is-dragging{cursor:grabbing;scroll-snap-type:none}
+#meals #meal-recipe-list .recipe-card-actions{position:sticky;bottom:0;z-index:2;display:flex;gap:8px;padding:10px 0 2px;background:linear-gradient(180deg,transparent 0%,var(--panel) 28%)}
+#meals #meal-recipe-list .recipe-card-actions button{position:relative;z-index:3;pointer-events:auto;cursor:pointer;min-height:34px}
+#meals #meal-recipe-list .recipe-card{user-select:text;-webkit-user-select:text}
+/* Overview: every energy surface, KPI, border and icon uses the same green family. */
+#overview .ovx-energy-hub-card,
+#overview .ovx-energy-hub-forecast,
+#overview .ovx-energy-hub-flow{--overview-energy-green:#83d69a;--overview-energy-soft:rgba(123,217,155,.12);--overview-energy-border:rgba(123,217,155,.23)}
+#overview .ovx-energy-hub-forecast .ovx-energy-total,
+#overview .ovx-energy-hub-forecast .ovx-energy-metrics>div,
+#overview .ovx-energy-hub-flow .energy-flow-today-metric,
+#overview .ovx-energy-hub-flow .energy-flow-explanation,
+#overview .ovx-energy-hub-flow .energy-flow-forecast-note{border-color:var(--overview-energy-border)!important;background:linear-gradient(145deg,rgba(39,77,49,.24),rgba(9,18,12,.38))!important}
+#overview .ovx-energy-hub-forecast .ovx-energy-total>span,
+#overview .ovx-energy-hub-forecast .ovx-energy-metrics span,
+#overview .ovx-energy-hub-flow .energy-flow-today-metric>span,
+#overview .ovx-energy-hub-flow .energy-flow-explanation>b,
+#overview .ovx-energy-hub-flow .energy-flow-forecast-note>b{color:#a8ddb4!important}
+#overview .ovx-energy-hub-forecast .ovx-energy-total strong,
+#overview .ovx-energy-hub-forecast .ovx-energy-metrics b,
+#overview .ovx-energy-hub-flow .energy-flow-today-metric>b{color:#e8f5eb!important}
+#overview .ovx-energy-hub-flow .energy-flow-today-metric.solar,
+#overview .ovx-energy-hub-flow .energy-flow-today-metric.home{border-color:var(--overview-energy-border)!important}
+#overview .ovx-energy-hub-flow .energy-flow-warning{border-color:var(--overview-energy-border)!important;background:rgba(123,217,155,.07)!important;color:#b8d9bf!important}
+#overview .ovx-energy-hub-flow .energy-flow-forecast-note>small{color:#a5b9aa!important}
+/* Energy diagram: clear 3-part topology, compact connectors, no pulsing or racing particles. */
+.energy-flow-map{padding:14px!important;gap:12px!important;border:1px solid rgba(130,183,143,.18)!important;border-radius:16px!important;background:linear-gradient(155deg,#17231b 0%,#101813 100%)!important;box-shadow:0 10px 26px rgba(0,0,0,.18),inset 0 1px rgba(255,255,255,.025)!important}
+.energy-flow-topology{grid-template-columns:minmax(0,1fr) 38px minmax(0,1.08fr) 38px minmax(0,1fr)!important;grid-template-rows:minmax(72px,auto) 30px minmax(76px,auto) 30px minmax(66px,auto)!important;gap:0!important;padding:4px 0!important}
+.energy-flow-node{width:100%!important;max-width:none!important;min-height:68px!important;padding:9px 10px!important;gap:9px!important;border-radius:13px!important;border-color:rgba(139,184,148,.2)!important;background:linear-gradient(145deg,rgba(34,53,40,.88),rgba(16,25,19,.98))!important;box-shadow:0 5px 13px rgba(0,0,0,.14)!important}
+.energy-flow-node.is-active{border-color:rgba(133,214,151,.46)!important;background:linear-gradient(145deg,rgba(42,77,50,.9),rgba(18,31,22,.98))!important;box-shadow:0 0 0 1px rgba(123,217,155,.07),0 7px 17px rgba(0,0,0,.18)!important}
+.energy-flow-node.is-warning{border-color:rgba(173,185,151,.35)!important;background:linear-gradient(145deg,rgba(58,65,43,.38),rgba(22,28,20,.98))!important}
+.energy-flow-node-icon{width:35px!important;height:35px!important;flex-basis:35px!important;border-radius:10px!important;font-size:20px!important;color:#bfe8c8!important;border-color:rgba(123,217,155,.2)!important;background:rgba(123,217,155,.08)!important}
+.energy-flow-node-copy>small{font-size:8px!important;color:#9db6a3!important;letter-spacing:.08em!important}
+.energy-flow-node-copy>b{font-size:clamp(10px,1vw,13px)!important;line-height:1.2!important}
+.energy-flow-node-copy>em{font-size:8px!important;color:#9aab9e!important}
+.energy-flow-node.inverter{min-height:74px!important;border-color:rgba(123,217,155,.3)!important;background:linear-gradient(145deg,#25432e,#142219)!important}
+.energy-flow-node.inverter .energy-flow-node-icon{width:38px!important;height:38px!important;flex-basis:38px!important;color:#c9f0d1!important;background:rgba(123,217,155,.1)!important;border-color:rgba(123,217,155,.25)!important}
+.energy-flow-node.inverter .energy-flow-node-copy>small{color:#b4d9bc!important}
+.energy-flow-node.battery{max-width:300px!important;min-height:62px!important;justify-self:center!important}
+.energy-flow-link{color:#a9b9ad!important}
+.energy-flow-link-track{height:2px!important;width:100%!important;background:rgba(132,171,141,.28)!important;box-shadow:none!important}
+.energy-flow-link.vertical .energy-flow-link-track{width:2px!important;height:100%!important}
+.energy-flow-link-track>i{display:none!important;animation:none!important}
+.energy-flow-link-arrow{width:30px!important;height:30px!important;border-radius:9px!important;border:1px solid rgba(135,191,147,.28)!important;background:#1c2d21!important;color:#c8e4ce!important;font-size:20px!important;font-weight:700!important;text-shadow:none!important;box-shadow:0 3px 8px rgba(0,0,0,.2)!important;animation:none!important;transition:none!important}
+.energy-flow-link.is-active .energy-flow-link-track,
+.energy-flow-link.pv-link.is-active .energy-flow-link-track,
+.energy-flow-link.grid-link.is-active .energy-flow-link-track,
+.energy-flow-link.battery-link.is-active .energy-flow-link-track{background:rgba(123,217,155,.72)!important;box-shadow:0 0 7px rgba(123,217,155,.12)!important}
+.energy-flow-link.is-active .energy-flow-link-arrow,
+.energy-flow-link.pv-link.is-active .energy-flow-link-arrow,
+.energy-flow-link.grid-link.is-active .energy-flow-link-arrow,
+.energy-flow-link.battery-link.is-active .energy-flow-link-arrow{border-color:rgba(123,217,155,.48)!important;background:#294b32!important;color:#e5f7e9!important;box-shadow:0 0 0 2px rgba(123,217,155,.07)!important;animation:none!important}
+.energy-flow-link.is-warning .energy-flow-link-track{background:repeating-linear-gradient(90deg,rgba(174,187,151,.5) 0 3px,transparent 3px 7px)!important}
+.energy-flow-link.is-warning .energy-flow-link-arrow{border-color:rgba(174,187,151,.35)!important;color:#d2ddc2!important;background:#303a2c!important}
+.energy-flow-explanation{border-color:rgba(132,181,143,.15)!important;background:rgba(123,217,155,.045)!important;padding:10px 12px!important}
+.energy-flow-explanation>b{color:#cde5d2!important;font-size:10px!important}
+.energy-flow-explanation>p{font-size:9px!important;line-height:1.5!important;color:#aab9ae!important}
+.energy-flow-mobile-routes{gap:6px!important}
+.energy-flow-mobile-route{border-color:rgba(123,217,155,.2)!important;background:rgba(123,217,155,.06)!important;color:#c4dfca!important}
+#overview .ovx-energy-hub-flow .energy-flow-topology{grid-template-columns:minmax(0,1fr) 30px minmax(0,1.08fr) 30px minmax(0,1fr)!important;grid-template-rows:minmax(64px,auto) 26px minmax(68px,auto) 26px minmax(58px,auto)!important}
+#overview .ovx-energy-hub-flow .energy-flow-node{min-height:60px!important;padding:7px!important}
+#overview .ovx-energy-hub-flow .energy-flow-link-arrow{width:25px!important;height:25px!important;font-size:17px!important}
+.energy-flow-map.compact .energy-flow-topology{grid-template-columns:minmax(0,1fr) 28px minmax(0,1.08fr) 28px minmax(0,1fr)!important;grid-template-rows:minmax(60px,auto) 24px minmax(64px,auto) 24px minmax(56px,auto)!important}
+.energy-flow-map.compact .energy-flow-node{min-height:56px!important;padding:6px!important}
+.energy-flow-map.compact .energy-flow-link-arrow{width:23px!important;height:23px!important;font-size:16px!important}
+@media(max-width:760px){
+ .energy-flow-map{padding:10px!important}
+ .energy-flow-topology,#overview .ovx-energy-hub-flow .energy-flow-topology,.energy-flow-map.compact .energy-flow-topology{grid-template-columns:minmax(0,1fr) 25px minmax(0,1fr) 25px minmax(0,1fr)!important;grid-template-rows:minmax(62px,auto) 24px minmax(66px,auto) 24px minmax(58px,auto)!important}
+ .energy-flow-node{min-height:60px!important;padding:5px 4px!important;gap:5px!important}
+ .energy-flow-node-icon{width:28px!important;height:28px!important;flex-basis:28px!important;font-size:17px!important}
+ .energy-flow-node-copy>small{font-size:7px!important}
+ .energy-flow-node-copy>b{font-size:9px!important}
+ .energy-flow-node-copy>em{font-size:7px!important;line-height:1.2!important}
+ .energy-flow-link-arrow,#overview .ovx-energy-hub-flow .energy-flow-link-arrow,.energy-flow-map.compact .energy-flow-link-arrow{width:21px!important;height:21px!important;font-size:15px!important;border-radius:7px!important}
+}
+@media(max-width:420px){
+ .energy-flow-topology,#overview .ovx-energy-hub-flow .energy-flow-topology,.energy-flow-map.compact .energy-flow-topology{grid-template-columns:minmax(0,1fr) 19px minmax(0,1.08fr) 19px minmax(0,1fr)!important}
+ .energy-flow-node{flex-direction:column!important;justify-content:center!important;text-align:center!important;gap:3px!important}
+ .energy-flow-node-copy{justify-items:center!important}
+ .energy-flow-node-copy>em{display:none!important}
+ .energy-flow-node.inverter{flex-direction:row!important;text-align:left!important}
+ .energy-flow-node.inverter .energy-flow-node-copy{justify-items:start!important}
+}
+@media(prefers-reduced-motion:reduce){.energy-flow-map *{animation:none!important;transition:none!important}}
+
 </style></head>
 <body data-active-page="overview"><main id="xrob-login-view" aria-labelledby="xrob-login-title"><section class="xrob-login-card"><div class="xrob-login-brand"><img src="/static/xrob-logo.png" alt="XROB Assistant logo"><div><b>XROB</b><small>PERSONAL CONTROL CENTER</small></div></div><div class="eyebrow">SECURE ACCESS</div><h1 id="xrob-login-title">Welcome back.</h1><p>Sign in to continue to your private XROB workspace.</p><form class="xrob-login-form" id="login-form"><label for="login-username">Username<input id="login-username" name="username" autocomplete="username" required maxlength="80" autofocus></label><label for="login-password">Password<input id="login-password" name="password" type="password" autocomplete="current-password" required maxlength="256"></label><button class="xrob-login-submit" id="login-submit" type="submit">Sign in securely</button><p class="xrob-login-error" id="login-error" role="alert" aria-live="polite"></p></form><div class="xrob-login-foot">Your sign-in is stored in a secure HTTP-only browser cookie. Sessions expire after 12 hours, and logout revokes the session immediately.</div></section></main><div id="app-shell"><a class="skip-link" href="#main-content">Skip to content</a><aside class="sidebar"><div class="brand"><img alt="XROB Assistant logo" class="logo-img" src="/static/xrob-logo.png"/><div><b>XROB</b><small>Personal Life Manager</small></div></div><nav aria-label="Main navigation" id="nav"><span class="nav-group-label">WORKSPACE</span><button type="button" aria-current="page" aria-label="Overview" class="active" data-page="overview" title="Overview"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></svg></span><span class="nav-label">Overview</span></button><button type="button" aria-label="Planner" data-page="calendar" title="Planner"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M16 2v4M8 2v4M3 9h18M8 13h3M8 17h3M15 13h2M15 17h2"/></svg></span><span class="nav-label">Planner</span></button><button type="button" aria-label="Routines" data-page="care" title="Routines"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 8.7c0 5.2-8.8 11-8.8 11S3.2 13.9 3.2 8.7A4.7 4.7 0 0 1 12 6.1a4.7 4.7 0 0 1 8.8 2.6Z"/></svg></span><span class="nav-label">Routines</span></button><button type="button" aria-label="Meals" data-page="meals" title="Meals"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16a7 7 0 0 1-7 7h-2a7 7 0 0 1-7-7ZM3 12h18M7 8c-1-1 1-2 0-3M12 8c-1-1 1-2 0-3M17 8c-1-1 1-2 0-3"/></svg></span><span class="nav-label">Meals</span></button><span class="nav-group-label">TRACKING</span><button type="button" aria-label="Fitness" data-page="fitness" title="Fitness"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9v6M3.5 10v4M18 9v6M20.5 10v4M6 12h12M8 8v8M16 8v8"/></svg></span><span class="nav-label">Fitness</span></button><button type="button" aria-label="Bills" data-page="bills" title="Bills"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h11l3 3v15H5zM16 3v4h4M8 11h8M8 15h8M8 18h5"/></svg></span><span class="nav-label">Bills</span></button><button type="button" aria-label="Financials" data-page="finance" title="Financials"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5c-.7-.8-1.8-1.2-3.2-1.2-1.8 0-3 .9-3 2.2 0 1.1 1 1.7 3 2.1 2 .4 3.1 1 3.1 2.2 0 1.4-1.3 2.4-3.3 2.4-1.5 0-2.8-.5-3.7-1.5M12 5.8v12.4"/></svg></span><span class="nav-label">Financials</span></button><span class="nav-group-label">ENERGY</span><button type="button" aria-label="Home Assistant and solar" data-page="energy" title="Home Assistant & Solar"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg></span><span class="nav-label">Energy</span></button><span class="nav-group-label">PERSONAL</span><button type="button" aria-label="Settings" data-page="settings" title="Settings"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg></span><span class="nav-label">Settings</span></button><button type="button" aria-label="Mikasa" data-page="mikasa" title="Chat with Mikasa"><span class="nav-icon mikasa-nav-icon"><img data-mikasa-avatar alt="" aria-hidden="true"/></span><span class="nav-label">Mikasa</span></button></nav><div class="sidefoot">LOCAL · SELF-HOSTED<br/><button class="api-status-button" id="api-status" type="button" title="Click to retry the connection" aria-label="Connection status. Activate to retry">Connecting…</button></div></aside>
 <main id="main-content" tabindex="-1">
 <div id="boot-error" class="boot-error" role="alert" hidden><div><strong>Dashboard connection problem</strong><span id="boot-error-message">The app has not finished starting.</span></div><button id="boot-retry" type="button">Retry connection</button></div>
 <noscript><div class="boot-error">JavaScript is required to use XROB Assistant. Enable JavaScript and reload this page.</div></noscript>
 <header><div><p class="eyebrow">PERSONAL CONTROL CENTER</p><h1 id="page-title">Good day.</h1><p class="muted" id="today-label"></p></div><div class="header-right"><button class="mikasa-header-shortcut" data-go="mikasa" type="button"><img data-mikasa-avatar alt="Mikasa"/> Chat with Mikasa <span>↗</span></button><span class="local-pill">● Local database</span><button class="mini-btn" id="logout-button" type="button" hidden>Log out</button></div></header>
-<section class="page active ovx-page" id="overview" aria-labelledby="overview-greeting" data-overview-version="3.3.7">
+<section class="page active ovx-page" id="overview" aria-labelledby="overview-greeting" data-overview-version="3.3.8">
  <header class="ovx-hero">
   <div class="ovx-hero-copy">
    <p class="ovx-eyebrow"><i aria-hidden="true"></i> YOUR PERSONAL CONTROL CENTER</p>
@@ -6655,8 +6744,8 @@ nav button:hover{background:rgba(134,180,255,.08)!important;border-color:rgba(13
  <div class="settings-category-content"><article class="panel iphone-nfc-settings-panel"><div class="panel-head"><div><h3>📱 iPhone NFC setup</h3><p class="muted">One routine, one sticker, one URL. No token, headers or JSON to configure in Shortcuts.</p></div><span class="tag" id="iphone-nfc-settings-status">Loading…</span></div><div class="iphone-nfc-steps"><b>Set up each sticker once</b><ol><li>In <b>Routines</b>, edit a routine, enter a short NFC label and save.</li><li>On that routine card, tap <b>📱 Copy scan URL</b>.</li><li>On iPhone, open <b>Shortcuts → Automation → NFC</b>, scan the sticker, add <b>Get Contents of URL</b> and paste the copied URL. Leave the method as <b>GET</b>.</li></ol><p class="muted">Save the automation and turn off <b>Ask Before Running</b> when iOS offers it. Repeat for each routine sticker. That's it—scanning the sticker completes the linked routine. Manual Done buttons still work.</p></div><div class="settings-save-row"><span class="muted">Each scan URL is signed for one routine. Rotating the security key invalidates previously copied URLs.</span><button class="mini-btn danger-btn" id="iphone-nfc-rotate" type="button">Rotate NFC links</button></div></article></div>
 </details>
 </section><section class="page app-about-page" id="app-info">
- <div class="section-head about-heading"><div><p class="eyebrow">XROB ASSISTANT · RELEASE 3.3.7</p><h2>App guide &amp; help</h2><p class="muted">What each area does, what it stores and how its automation works. Open only the section you need.</p></div><button class="secondary" data-go="settings" type="button">← Back to Settings</button></div>
- <article class="panel about-hero"><div class="about-logo"><img src="/static/xrob-logo.png" alt="XROB Assistant"/></div><div class="about-hero-copy"><span class="tag good">Version 3.3.7</span><h3>XROB Assistant</h3><p>A local-first personal manager for your schedule, routines, meals, fitness, bills, finances and home energy. Mikasa connects the sections through validated actions.</p><div class="about-feature-pills"><span>Local SQLite data</span><span>Telegram companion</span><span>Home Assistant integration</span><span>iPhone Shortcuts NFC</span></div></div></article>
+ <div class="section-head about-heading"><div><p class="eyebrow">XROB ASSISTANT · RELEASE 3.3.8</p><h2>App guide &amp; help</h2><p class="muted">What each area does, what it stores and how its automation works. Open only the section you need.</p></div><button class="secondary" data-go="settings" type="button">← Back to Settings</button></div>
+ <article class="panel about-hero"><div class="about-logo"><img src="/static/xrob-logo.png" alt="XROB Assistant"/></div><div class="about-hero-copy"><span class="tag good">Version 3.3.8</span><h3>XROB Assistant</h3><p>A local-first personal manager for your schedule, routines, meals, fitness, bills, finances and home energy. Mikasa connects the sections through validated actions.</p><div class="about-feature-pills"><span>Local SQLite data</span><span>Telegram companion</span><span>Home Assistant integration</span><span>iPhone Shortcuts NFC</span></div></div></article>
  <details class="settings-category-accordion about-guide-section"><summary class="settings-category-heading"><span class="settings-category-index">01</span><div><p class="eyebrow">START HERE</p><h3>🏠 Overview</h3><p class="muted">Your daily dashboard and at-a-glance cards.</p></div><span class="settings-chevron">⌄</span></summary><div class="settings-category-content"><p><b>What it does:</b> Combines today's agenda, plate, financial snapshot, fitness, tomorrow's solar forecast and daily progress.</p><p><b>How it works:</b> It refreshes from the XROB API and shows previously loaded values if one optional data source is temporarily unavailable. The agenda is the single place for due planner items and meal-preparation reminders, including the Snooze and Tomorrow actions.</p><p><b>Logic:</b> Financial week runs Thursday through Wednesday. The full transaction history is kept in Financials, where two entries are visible at a time and older entries are available by scrolling.</p></div></details>
  <details class="settings-category-accordion about-guide-section"><summary class="settings-category-heading"><span class="settings-category-index">02</span><div><p class="eyebrow">SCHEDULING</p><h3>📅 Planner</h3><p class="muted">Events, tasks, appointments and productivity reviews.</p></div><span class="settings-chevron">⌄</span></summary><div class="settings-category-content"><p><b>What it does:</b> Shows a calendar, selected-day agenda, tasks and productivity check-ins.</p><p><b>How it works:</b> Events use start/end times; tasks have due dates and completion status. The weekly productivity review and evening recap are previews of locally calculated summaries. Scheduled Telegram delivery is optional in Settings.</p><p><b>Logic:</b> A completed task stays in history; overdue tasks remain visible until completed or rescheduled.</p></div></details>
  <details class="settings-category-accordion about-guide-section"><summary class="settings-category-heading"><span class="settings-category-index">03</span><div><p class="eyebrow">HABITS</p><h3>↻ Routines</h3><p class="muted">Repeatable habits, schedules and optional NFC checks.</p></div><span class="settings-chevron">⌄</span></summary><div class="settings-category-content"><p><b>What it does:</b> Tracks recurring personal routines and routines managed by Mikasa, with completion history and optional reminders.</p><p><b>How it works:</b> Each routine has an interval, next due date and optional late reminder. “Keep scheduled day” preserves the original cycle when completed late. “Tomorrow” changes only the next due date; “Skip this time” advances to the next scheduled occurrence without marking it done.</p><p><b>iPhone NFC:</b> Add a short NFC label, save the routine and tap <b>Copy scan URL</b>. Create an iPhone Shortcuts NFC automation, add <b>Get Contents of URL</b> and paste the single copied URL; leave the method as GET. This does not use Home Assistant tag events.</p></div></details>
@@ -6680,7 +6769,7 @@ nav button:hover{background:rgba(134,180,255,.08)!important;border-color:rgba(13
 </section>
 <button aria-controls="mikasa-widget-panel" aria-expanded="false" aria-label="Open chat with Mikasa" class="mikasa-widget-toggle" id="mikasa-widget-toggle" type="button"><img data-mikasa-avatar alt="Mikasa"/><span class="widget-status-dot"></span><span>Chat with Mikasa</span></button>
 </aside>
-<div aria-labelledby="modal-title" aria-modal="true" class="modal hidden" id="modal" role="dialog"><div class="modal-card"><div class="panel-head"><h3 id="modal-title">Add</h3><button aria-label="Cancel and close" class="icon-btn" id="modal-close" title="Cancel" type="button">✕</button></div><form class="form" id="modal-form"></form></div></div><div aria-atomic="true" aria-live="polite" class="toast" id="toast" role="status"></div></div><script id="xrob-app-bundle" data-version="3.3.7">
+<div aria-labelledby="modal-title" aria-modal="true" class="modal hidden" id="modal" role="dialog"><div class="modal-card"><div class="panel-head"><h3 id="modal-title">Add</h3><button aria-label="Cancel and close" class="icon-btn" id="modal-close" title="Cancel" type="button">✕</button></div><form class="form" id="modal-form"></form></div></div><div aria-atomic="true" aria-live="polite" class="toast" id="toast" role="status"></div></div><script id="xrob-app-bundle" data-version="3.3.8">
 /* XROB Assistant 3.0.6 · premium dashboard, finance analysis and responsive components */
 
 if (location.pathname === '/login') {
@@ -6738,7 +6827,7 @@ if (location.pathname === '/login') {
   };
   window.__xrobBootTimer = window.setTimeout(() => {
     if (!window.__xrobAppReady) {
-      show('The dashboard JavaScript did not finish loading. Refresh the page; if this continues, check the XROB add-on log and confirm that /api/health reports version 3.3.7.');
+      show('The dashboard JavaScript did not finish loading. Refresh the page; if this continues, check the XROB add-on log and confirm that /api/health reports version 3.3.8.');
     } else if (status && status.textContent === 'Connecting…') {
       show('The dashboard loaded, but the API did not respond within 12 seconds. Check the XROB add-on log, then retry.');
     }
@@ -7975,15 +8064,21 @@ function renderMeals(){
  renderTodayMeal();
  renderWeeklyMealPlan();
 }
-/* Mouse drag-to-scroll for the meal option rail. Native touch swipe remains enabled. */
+/* Meal rail: drag only from card surfaces; buttons and form controls remain clickable. */
 (()=>{
  const rail=document.getElementById('meal-recipe-list');if(!rail||rail.dataset.dragBound==='1')return;rail.dataset.dragBound='1';
  let down=false,startX=0,startScroll=0,moved=false,pointerId=null;
- rail.addEventListener('pointerdown',e=>{if(e.pointerType!=='mouse'||e.button!==0)return;down=true;moved=false;startX=e.clientX;startScroll=rail.scrollLeft;pointerId=e.pointerId;rail.classList.add('is-dragging');});
- rail.addEventListener('pointermove',e=>{if(!down||e.pointerId!==pointerId)return;const dx=e.clientX-startX;if(Math.abs(dx)>4)moved=true;if(moved){rail.scrollLeft=startScroll-dx;e.preventDefault();}});
- const finish=e=>{if(!down)return;down=false;rail.classList.remove('is-dragging');if(moved){rail.dataset.suppressClick='1';setTimeout(()=>{delete rail.dataset.suppressClick},0)}pointerId=null;};
- rail.addEventListener('pointerup',finish);rail.addEventListener('pointercancel',finish);rail.addEventListener('lostpointercapture',finish);
- rail.addEventListener('click',e=>{if(rail.dataset.suppressClick==='1'){e.preventDefault();e.stopPropagation()}},true);
+ const interactive='button,a,input,select,textarea,label,[role="button"],[contenteditable="true"]';
+ rail.addEventListener('pointerdown',e=>{
+  if(e.pointerType!=='mouse'||e.button!==0||e.target.closest(interactive))return;
+  down=true;moved=false;startX=e.clientX;startScroll=rail.scrollLeft;pointerId=e.pointerId;
+  rail.classList.add('is-dragging');
+  try{rail.setPointerCapture(e.pointerId)}catch(_){/* capture is optional */}
+ });
+ rail.addEventListener('pointermove',e=>{if(!down||e.pointerId!==pointerId)return;const dx=e.clientX-startX;if(Math.abs(dx)>6)moved=true;if(moved){rail.scrollLeft=startScroll-dx;e.preventDefault();}});
+ const finish=e=>{if(!down||e.pointerId!==pointerId)return;down=false;rail.classList.remove('is-dragging');if(moved){rail.dataset.suppressClick='1';setTimeout(()=>{delete rail.dataset.suppressClick},350)}pointerId=null;moved=false;};
+ rail.addEventListener('pointerup',finish);rail.addEventListener('pointercancel',finish);rail.addEventListener('lostpointercapture',e=>{if(down)finish(e)});
+ rail.addEventListener('click',e=>{if(rail.dataset.suppressClick==='1'){e.preventDefault();e.stopPropagation();e.stopImmediatePropagation()}},true);
 })();
 function renderWeeklyMealPlan(){
  const host=$('#weekly-meal-plan');if(!host)return;
