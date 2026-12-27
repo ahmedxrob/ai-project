@@ -1,6 +1,6 @@
-# XROB Assistant 3.2.12
+# XROB Assistant 3.2.13
 
-## 3.2.12 Mikasa single-file architecture
+## 3.2.13 Mikasa single-file architecture
 
 - Removes the separate `mikasa_runtime.py` module and its Settings updater. Mikasa's personality, command routing, Telegram/web replies, live-energy response, learned-reply handling, phrase normalization, activity classification, response variation and capability catalog are consolidated into the existing `rootfs/mikasa_persona.py`.
 - Keeps Mikasa independently upgradeable: Settings → Mikasa → Check for updates fetches, validates, backs up and atomically replaces only `/config/mikasa_persona.py`. Main XROB, its database and settings are not upgraded by a persona-only update.
@@ -16,21 +16,26 @@
 
 ## Validation
 
-The release report lists the exact changed/added/deleted paths and test results. Live HAOS and Telegram delivery still require verification on the user's installation.
+The release report lists the exact changed/added/deleted paths and test results. The 136-test offline suite and 213 Telegram/UI cases (run by test class) pass. Live HAOS and Telegram delivery still require verification on the user's installation.
 
-## 3.2.12 energy-flow and card consistency
+## 3.2.13 — energy, login and navigation reliability
 
-- Rebuilt the energy topology styling as one canonical responsive layout rather than a chain of conflicting release overrides.
-- Increased vertical connector lanes to keep directional arrow tiles centered between the Solar, MUST inverter and Battery nodes without touching card borders.
-- Preserved horizontal route alignment, staggered active-flow particles, reverse battery discharge direction and `prefers-reduced-motion` support.
-- Applied shared radius, shadow and transition tokens to the dashboard panels, Overview stats, Solar Outlook, history and energy insight cards.
-- Updated stale Overview and API diagnostic release markers to 3.2.12.
-- Removed all historical `GITHUB_CHANGE_REPORT_*.md` files and the old feature roadmap from the package. The archive contains only `GITHUB_CHANGE_REPORT_3.2.12.md`.
+- Rebuilt the combined Live Energy & Solar Outlook card using one responsive, container-aware layout. Forecast and flow panels sit side-by-side only when the card itself has enough width; tablet/narrow layouts stack the panels rather than squeezing the flow diagram.
+- Added clear subheading spacing, compact metadata pills, improved SVG label/value sizing, balanced forecast metrics and cleaner route/node hierarchy. The SVG scene keeps nodes and directional paths in one coordinate system, with unique desktop/mobile marker IDs.
+- Confirmed route animation is sensor-driven: Solar → inverter, Grid → inverter, inverter → House and inverter ↔ Battery only animate when the associated sensor confirms direction. A negative grid value and signed-only battery reading are not guessed as import/export or charge/discharge.
+- Fixed the Mikasa navigation status-loader compatibility error with a safe loader that checks both the current status function and the legacy global alias. Missing update-status support now resolves safely rather than throwing a `ReferenceError`.
+- Added recognized browser/device login records. A first login from a new browser is recorded and a Telegram notice is queued after successful login. The notice includes the device record ID and asks whether it should be named; `/name_device <id> My iPhone`, `/name_device My iPhone`, `/rename_device <id> name` and `/devices` are supported. Settings also lists and renames known devices.
+- MAC address capture is best-effort through the server's local IPv4 ARP neighbor table only. Browsers cannot read their own MAC addresses; Home Assistant ingress/proxies, IPv6, randomized/private MACs and network isolation can prevent MAC visibility. A hashed browser-generated identifier is the fallback and represents a browser profile, not guaranteed physical hardware identity. If browser localStorage is unavailable, XROB reuses the existing HttpOnly device cookie on repeat logins and retains that non-authenticating identifier across logout, instead of assigning a new record each time.
+- The previous `GITHUB_CHANGE_REPORT_3.2.12.md` was removed from the release. The package contains only the current `GITHUB_CHANGE_REPORT_3.2.13.md`.
 
-## 3.2.12 verification
+### Validation
 
-- 120 offline tests passed across the non-network-dependent modules.
-- Chromium geometry checks passed at 1440, 1024, 390 and 320 CSS pixels for both compact Overview and full Energy flow cards. All 16 connector gaps were verified; no nodes overlap arrows, no document horizontal overflow was detected, and no JavaScript runtime errors were reported.
-- Reduced-motion mode disables active flow animations without hiding directional indicators.
-- 23 Python files compile; both inline JavaScript blocks pass Node syntax checks; CSS parsing reports zero errors; YAML files parse; 257 HTML IDs are unique.
-- The complete test run exceeded the 90-second limit in the network-dependent Telegram UX module. Live HAOS sensor behavior, Telegram delivery and installed-addon upgrade behavior remain to be checked on the Home Assistant host.
+- The focused offline suite includes regression checks for SVG marker references, active route directions, reduced motion, safe Mikasa navigation fallback, device registration/repeat-login detection, optional MAC handling, Telegram naming and authenticated device rename/list endpoints.
+- Browser rendering is checked at 1440, 1024, 390 and 320 CSS pixels. The tablet layout responds to the energy card's actual width; no horizontal document overflow or browser JavaScript errors were observed in the preview harness.
+- Static checks cover Python compilation, inline JavaScript syntax, CSS parsing, YAML parsing, unique HTML IDs, and ZIP integrity.
+- Live HAOS sensor direction, real ARP/MAC availability, Telegram delivery and actual Home Assistant add-on installation still require validation on the user's host. MAC availability is not guaranteed by design.
+
+### Compatibility
+
+- Port remains `8090`; existing database, Mikasa single-file `mikasa_persona.py`, learning data, solar estimator, HA mappings, and battery settings are preserved.
+- No manual database migration is required. New device-tracking tables are created automatically by the normal schema initialization.
