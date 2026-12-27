@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.4.2'
+APP_VERSION = '3.4.3'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -7505,6 +7505,51 @@ def _energy_read_value(states_by_id: dict[str, dict[str, Any]], entity_id: str, 
     return None
 
 
+ENERGY_SENSOR_FRESHNESS_SECONDS = {
+    'pv_power': 600, 'load_power': 600, 'grid_power': 600,
+    'battery_charging_power': 600, 'battery_discharging_power': 600, 'battery_power': 600,
+    'battery_soc': 1800, 'battery_voltage': 1800, 'battery_current': 1800,
+    'pv_energy_today': 86400, 'load_energy_today': 86400,
+    'pv_forecast_today': 86400, 'total_energy': 86400,
+}
+
+def _energy_sensor_freshness(item: dict[str, Any] | None, entity_id: str, kind: str,
+                             now: datetime | None = None) -> dict[str, Any]:
+    """Describe HA sample availability and age without changing its numeric reading.
+
+    Prefer last_reported because it records that an integration reported a value
+    even when the value itself did not change; fall back to last_updated for older
+    Home Assistant responses. last_changed alone is not a freshness signal.
+    An unknown timestamp is not falsely called stale.
+    """
+    if not entity_id:
+        return {'status': 'unmapped', 'entity_id': '', 'updated_at': None,
+                'age_seconds': None, 'max_age_seconds': ENERGY_SENSOR_FRESHNESS_SECONDS.get(kind, 600)}
+    if not isinstance(item, dict):
+        return {'status': 'unavailable', 'entity_id': entity_id, 'updated_at': None,
+                'age_seconds': None, 'max_age_seconds': ENERGY_SENSOR_FRESHNESS_SECONDS.get(kind, 600)}
+    value, _unit, _attributes = _ha_numeric_state(item)
+    if value is None:
+        return {'status': 'unavailable', 'entity_id': entity_id, 'updated_at': None,
+                'age_seconds': None, 'max_age_seconds': ENERGY_SENSOR_FRESHNESS_SECONDS.get(kind, 600)}
+    updated_at = item.get('last_reported') or item.get('last_updated')
+    limit = ENERGY_SENSOR_FRESHNESS_SECONDS.get(kind, 600)
+    if not updated_at:
+        return {'status': 'unknown', 'entity_id': entity_id, 'updated_at': None,
+                'age_seconds': None, 'max_age_seconds': limit}
+    try:
+        observed = datetime.fromisoformat(str(updated_at).replace('Z', '+00:00'))
+        reference = now or datetime.now().astimezone()
+        if observed.tzinfo is None:
+            observed = observed.replace(tzinfo=reference.tzinfo)
+        age = max(0, int((reference - observed.astimezone(reference.tzinfo)).total_seconds()))
+    except (TypeError, ValueError, OverflowError):
+        return {'status': 'unknown', 'entity_id': entity_id, 'updated_at': str(updated_at),
+                'age_seconds': None, 'max_age_seconds': limit}
+    return {'status': 'stale' if age > limit else 'fresh', 'entity_id': entity_id,
+            'updated_at': str(updated_at), 'age_seconds': age, 'max_age_seconds': limit}
+
+
 async def _ha_read_all_states() -> list[dict[str, Any]]:
     value = await _ha_core_request('GET', 'states')
     return value if isinstance(value, list) else []
@@ -8171,6 +8216,14 @@ async def home_assistant_energy_dashboard():
         config = _energy_effective_sensor_config(saved, detected, by_id)
         readings = {field: _energy_read_value(by_id, str(config.get(field) or ''), field) for field in ENERGY_SENSOR_FIELDS}
         readings['entities'] = config.copy()
+        # Add freshness metadata for honest flow rendering. Numeric values and existing
+        # response fields remain unchanged; stale samples can be shown but not animated.
+        freshness_now = datetime.now().astimezone()
+        readings['sensor_meta'] = {
+            field: _energy_sensor_freshness(by_id.get(str(config.get(field) or '')),
+                                            str(config.get(field) or ''), field, freshness_now)
+            for field in ENERGY_SENSOR_FIELDS
+        }
         await _capture_energy_sample(states=states, force=False)
         days = _energy_daily_history(14)
         today_iso = datetime.now().astimezone().date().isoformat()
