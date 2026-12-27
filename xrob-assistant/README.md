@@ -1,4 +1,15 @@
-# XROB Assistant 3.4.1
+# XROB Assistant 3.4.2
+
+## 3.4.2 — compact Live Energy & Solar Outlook rebuild
+
+- Rebuilt the Overview energy workspace into a balanced solar forecast and live-energy composition.
+- Replaced the oversized five-lane flow scene with two grouped sources, one inverter, and two grouped destinations.
+- Added compact sensor nodes, clear status and direction indicators, restrained semantic colors, and reduced-motion-safe energy particles.
+- Reorganized the solar outlook into a forecast summary, three compact KPIs, hourly production curve, array-rating meter, and calibration footer.
+- Fixed desktop panel stretching and reduced unnecessary mobile vertical space.
+- Preserved Home Assistant entity mappings, sensor interpretation, all forecast fields, API endpoints, history, and runtime calculations.
+
+## Previous release 3.4.1
 
 ## 3.4.1 — polished live energy circuit and premium visual refinement
 
@@ -153,3 +164,10 @@ Upgrading from 3.3.2 does not require a new sign-in and does not change the data
 - Replaced competing energy accents, oversized arrows, pulsing and particle motion with a restrained green system and static sensor-confirmed state.
 - Unified the Overview accent language to the original single-green style, including the solar forecast and live energy details.
 - No database schema or stored user data changes.
+
+
+## 3.4.2 — compact energy workspace rebuild
+- Rebuilt the Overview Live Energy & Solar Outlook into a compact, consistent layout: grouped Solar/Grid inputs, a central inverter and Home/Battery outputs; compact route indicators; and a separate, structured solar forecast.
+- Rebalanced component sizes, connector spacing, labels, responsive behavior and selected-sensor inspection for desktop and small phones.
+- Kept sensor-confirmed direction rules, including unknown signed-only battery direction and cautious negative-grid handling.
+- Preserved all Home Assistant sensors, calculations, API endpoints, forecast fields, history and configuration behavior. No database migration or stored-data changes.
