@@ -1,6 +1,8 @@
 ARG BUILD_FROM=ghcr.io/home-assistant/base-python:3.14-alpine3.24
 FROM ${BUILD_FROM}
 WORKDIR /app
+EXPOSE 8090
+HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/readyz', timeout=4)" || exit 1
 
 # Keep executable Python and browser JavaScript in unambiguous destinations.
 COPY rootfs/main.py /app/main.py
