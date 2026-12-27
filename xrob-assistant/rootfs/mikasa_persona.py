@@ -4358,32 +4358,98 @@ def daily_review_reply(agenda: dict[str, Any] | None = None,
     return "\n".join(lines)
 
 def morning_report(agenda: dict[str, Any], day: date | None = None) -> str:
-    """Build an affectionate morning greeting from the schedule XROB supplies."""
+    """Build a useful, concise daily briefing from XROB's verified agenda."""
     day = day or date.today()
     agenda = agenda if isinstance(agenda, dict) else {}
-    items = agenda.get("items") or []
-    items = [item for item in items if isinstance(item, dict)] if isinstance(items, (list, tuple)) else []
+    raw_items = agenda.get("items") or []
+    items = [item for item in raw_items if isinstance(item, dict)] if isinstance(raw_items, (list, tuple)) else []
     intro = _say("morning_affection") or morning_opening()
-    lines = [intro, "", _say("morning_schedule_intro") or "Here is the schedule currently saved in XROB:", "", f"☀️ TODAY · {day.strftime('%a %d/%m')}"]
-    if items:
-        lines.extend(_schedule_lines(agenda, limit=14))
-        completed = _safe_int(agenda.get("completed_count"), 0)
-        open_count = _safe_int(agenda.get("open_count"), 0)
-        scheduled = _safe_int(agenda.get("scheduled_count"), 0)
-        summary = []
-        if scheduled:
-            summary.append(f"{scheduled} scheduled")
-        if open_count:
-            summary.append(f"{open_count} to handle")
-        if completed:
-            summary.append(f"{completed} completed")
-        if summary:
-            lines.extend(["", " · ".join(summary) + "."])
-        lines.extend(["", _say("morning_schedule_closing") or morning_closing()])
-    else:
+    scheduled = _safe_int(agenda.get("scheduled_count"), 0)
+    open_count = _safe_int(agenda.get("open_count"), 0)
+    completed = _safe_int(agenda.get("completed_count"), 0)
+    overdue = [item for item in items if str(item.get("status") or "") == "overdue"]
+    events = sorted(
+        (item for item in items if str(item.get("type") or "") == "event"),
+        key=lambda item: str(item.get("time") or "99:99"),
+    )
+    priorities = [
+        item for item in items
+        if str(item.get("status") or "") in {"overdue", "due"}
+        and str(item.get("type") or "") in {"task", "routine", "bill", "document", "cook"}
+    ]
+    high_priority_tasks = [
+        item for item in items
+        if str(item.get("type") or "") == "task"
+        and "high priority" in str(item.get("detail") or "").casefold()
+    ]
+    focus_items: list[dict[str, Any]] = []
+    seen_focus: set[tuple[str, str]] = set()
+    for item in priorities + high_priority_tasks:
+        identity = (str(item.get("type") or ""), str(item.get("id") or item.get("title") or ""))
+        if identity not in seen_focus:
+            focus_items.append(item)
+            seen_focus.add(identity)
+        if len(focus_items) >= 3:
+            break
+
+    def line(item: dict[str, Any], *, show_detail: bool = False) -> str:
+        title = _safe_name(item.get("title"), "Untitled")
+        detail = _safe_name(item.get("detail"), "")
+        when = str(item.get("time") or "").strip()
+        prefix = f"{when} · " if when else ""
+        suffix = f" — {detail}" if show_detail and detail else ""
+        return f"• {prefix}{title}{suffix}"
+
+    lines = [intro, "", f"☀️ TODAY · {day.strftime('%A, %d %B %Y')}"]
+    summary = []
+    if scheduled:
+        summary.append(f"🗓️ {scheduled} scheduled")
+    if open_count:
+        summary.append(f"🎯 {open_count} need attention")
+    if completed:
+        summary.append(f"✅ {completed} completed")
+    if summary:
+        lines.extend(["", " · ".join(summary)])
+    if overdue:
+        lines.extend(["", f"⚠️ **OVERDUE · {len(overdue)}**"])
+        lines.extend(line(item, show_detail=True) for item in overdue[:3])
+        if len(overdue) > 3:
+            lines.append(f"• Plus {len(overdue) - 3} more overdue item(s).")
+    elif focus_items:
+        lines.extend(["", "🎯 **FIRST THINGS FIRST**"])
+        lines.extend(line(item, show_detail=True) for item in focus_items)
+    if events:
+        lines.extend(["", "🗓️ **APPOINTMENTS**"])
+        lines.extend(line(item) for item in events[:4])
+        if len(events) > 4:
+            lines.append(f"• Plus {len(events) - 4} more appointment(s) in Planner.")
+    meal_items = [item for item in items if str(item.get("type") or "") == "meal"]
+    workout_items = [item for item in items if str(item.get("type") or "") == "workout-plan"]
+    if meal_items or workout_items:
+        lines.extend(["", "🌿 **FOOD & MOVEMENT**"])
+        if meal_items:
+            lines.append(line(meal_items[0], show_detail=True))
+        if workout_items:
+            lines.extend(line(item, show_detail=True) for item in workout_items[:2])
+    if not items:
         lines.extend(["", "Your schedule is clear so far — or no items have been shared with me yet."])
-        lines.extend(["", "Would you like to add a task, plan a workout, or keep the morning slow? 💗"])
-        lines.extend(["", _say("morning_schedule_closing") or morning_closing()])
+        lines.append("Would you like to add a task, plan a workout, or keep the morning slow? 💗")
+    else:
+        # Keep the briefing useful without repeating the highlights above.
+        highlighted = {
+            (str(item.get("type") or ""), str(item.get("id") or item.get("title") or ""))
+            for item in overdue[:3] + (focus_items if not overdue else []) + events[:4] + meal_items[:1] + workout_items[:2]
+        }
+        remaining = [
+            item for item in items
+            if (str(item.get("type") or ""), str(item.get("id") or item.get("title") or "")) not in highlighted
+        ]
+        if remaining:
+            lines.extend(["", "📌 **OTHER PLANS**"])
+            lines.extend(line(item, show_detail=True) for item in remaining[:5])
+            if len(remaining) > 5:
+                lines.append(f"• And {len(remaining) - 5} more saved item(s). Open Planner for the full list.")
+    lines.extend(["", _say("morning_schedule_closing") or morning_closing()])
     return "\n".join(lines)
 
 
