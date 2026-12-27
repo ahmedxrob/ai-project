@@ -5282,40 +5282,293 @@ body{overflow-x:clip}
  #main-content .page button{transition:none}
 }
 
-/* 3.3.1 final Overview composition: cards flow in balanced rows instead of
-   reserving a tall row for a single vertical stack. The agenda leads, three
-   daily snapshots sit side by side on wide screens, and Energy spans below. */
-@media(min-width:761px){
- #overview .ovx-content-grid{display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr))!important;grid-auto-flow:row;align-items:stretch!important;gap:clamp(12px,1.15vw,18px)!important;min-width:0}
- #overview .ovx-stack-agenda,#overview .ovx-stack-day,#overview .ovx-stack-insights{display:flex!important;flex-direction:column;gap:0!important;min-width:0;align-self:stretch}
- #overview .ovx-stack-agenda,#overview .ovx-stack-insights{grid-column:1/-1;min-width:0}
- #overview .ovx-stack-meal{grid-column:1;grid-row:auto;min-width:0}
- #overview .ovx-stack-finance{grid-column:2;grid-row:auto;min-width:0}
- #overview .ovx-stack-fitness{grid-column:3;grid-row:auto;min-width:0}
- #overview .ovx-stack-agenda,#overview .ovx-stack-day,#overview .ovx-stack-insights{align-self:stretch;min-width:0}
- #overview .ovx-agenda-card{align-self:stretch!important;width:100%;height:auto!important;min-height:0!important}
- #overview .ovx-meal-card,#overview .ovx-finance-card,#overview .ovx-fitness-card,#overview .ovx-energy-hub-card{height:100%;min-width:0;box-sizing:border-box}
+/* XROB Assistant 3.3.2 — unified layout and cross-platform design layer. */
+:root{
+ --xrob-bg:#0c121b;--xrob-surface:#131e2b;--xrob-surface-raised:#182637;
+ --xrob-surface-soft:#1c2b3d;--xrob-border:rgba(159,181,207,.17);
+ --xrob-border-strong:rgba(159,181,207,.25);--xrob-ink:#edf3fb;
+ --xrob-muted:#9aabc0;--xrob-primary:#72d6a0;--xrob-primary-strong:#8be3b1;
+ --xrob-blue:#9abcf0;--xrob-warning:#e9bd78;--xrob-danger:#ef9296;
+ --xrob-radius:16px;--xrob-card-shadow:0 9px 24px rgba(0,0,0,.16),inset 0 1px rgba(255,255,255,.025);
+ --xrob-content-gap:clamp(10px,1.1vw,16px);--xrob-control-height:42px;
+ color-scheme:dark;
 }
-@media(min-width:761px) and (max-width:1100px){
- #overview .ovx-content-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:14px!important}
- #overview .ovx-stack-agenda,#overview .ovx-stack-fitness,#overview .ovx-stack-insights{grid-column:1/-1}
- #overview .ovx-stack-meal{grid-column:1}
- #overview .ovx-stack-finance{grid-column:2}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%;scroll-behavior:smooth}
+body{min-width:320px;min-height:100vh;min-height:100dvh;width:100%;max-width:100%;overflow-x:hidden;background:radial-gradient(ellipse at 78% -15%,rgba(69,130,100,.105),transparent 38%),var(--xrob-bg);color:var(--xrob-ink);-webkit-tap-highlight-color:transparent}
+#app-shell{min-height:100vh;min-height:100dvh}
+#main-content{min-width:0;max-width:100%;padding-bottom:max(34px,env(safe-area-inset-bottom))}
+#main-content .page{min-width:0;max-width:100%;width:100%;overflow-wrap:anywhere}
+#main-content .page :is(h1,h2,h3,h4,p,small,strong,label,span,button,a){overflow-wrap:anywhere}
+#main-content .page :is(.panel,.stat,.ovx-card,.solar-outlook-card,.energy-history-card,.energy-total-meter,.energy-insight,.recipe-card,.ingredient-card,.history-card,.calendar-day-panel,.mikasa-preference-card,.about-feature-card){
+ min-width:0;max-width:100%;border:1px solid var(--xrob-border)!important;border-radius:var(--xrob-radius)!important;
+ background:linear-gradient(155deg,rgba(255,255,255,.025),rgba(255,255,255,.006) 48%),var(--xrob-surface)!important;
+ box-shadow:var(--xrob-card-shadow)!important;color:var(--xrob-ink);
 }
+#main-content .page :is(.panel,.stat,.ovx-card){transition:transform .18s ease,border-color .18s ease,box-shadow .18s ease}
+#main-content .page :is(.panel-head,.section-head,.ovx-card-head,.fitness-section-heading){min-width:0;flex-wrap:wrap;align-items:flex-start;gap:9px 12px}
+#main-content .page :is(.panel-head,.section-head,.ovx-card-head)>:first-child{flex:1 1 190px;min-width:0}
+#main-content .page :is(.panel-head,.section-head,.ovx-card-head) :is(button,.tag){flex:0 1 auto;max-width:100%;white-space:normal}
+#main-content .page :is(.muted,.panel-head p,.section-head p){line-height:1.5;overflow-wrap:anywhere}
+#main-content .page button{max-width:100%;min-width:0;font:inherit;line-height:1.25;overflow-wrap:anywhere;touch-action:manipulation}
+#main-content .page button.primary,#main-content .page button.secondary{min-height:var(--xrob-control-height);padding:9px 13px;border-radius:10px;font-size:12px;font-weight:750}
+#main-content .page button.primary{background:linear-gradient(135deg,#8ce2b2,#60c88f)!important;color:#082015!important;border:1px solid rgba(156,241,190,.34)!important;box-shadow:0 5px 14px rgba(65,175,119,.12)}
+#main-content .page button.secondary{background:var(--xrob-surface-raised)!important;color:#dbe7f5!important;border:1px solid var(--xrob-border-strong)!important}
+#main-content .page button.mini-btn{min-height:32px;padding:6px 8px;border-radius:8px;font-size:10px}
+#main-content .page :is(.action-group,.button-row,.form-actions,.finance-transaction-actions,.finance-recurring-actions){display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
+#main-content .page :is(input,select,textarea){max-width:100%;min-width:0;border-color:var(--xrob-border-strong);border-radius:10px;font-family:inherit}
+#main-content .page :is(input,select,textarea):focus-visible,#main-content .page button:focus-visible,#main-content .page a:focus-visible{outline:2px solid var(--xrob-primary-strong);outline-offset:2px}
+#main-content .page :is(.tag,.pill,.badge){max-width:100%;white-space:normal;line-height:1.35}
+#overview .ovx-content-grid{display:grid!important;grid-template-columns:minmax(0,1.08fr) minmax(0,.92fr)!important;grid-template-areas:"agenda snapshots" "energy energy"!important;grid-auto-flow:row;align-items:start!important;gap:var(--xrob-content-gap)!important;min-width:0}
+#overview .ovx-stack-agenda{grid-area:agenda;display:block!important;min-width:0;align-self:start!important}
+#overview .ovx-stack-snapshots{grid-area:snapshots;display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:min-content;align-content:start;gap:var(--xrob-content-gap)!important;min-width:0;align-self:start!important}
+#overview .ovx-stack-snapshots>.ovx-card{width:100%;height:auto!important;min-height:0!important;min-width:0;align-self:start}
+#overview .ovx-stack-snapshots>.ovx-fitness-card{grid-column:1/-1}
+#overview .ovx-stack-insights{grid-area:energy;display:block!important;min-width:0;align-self:start!important}
+#overview .ovx-agenda-card{width:100%;height:auto!important;min-height:0!important;align-self:start!important}
+#overview .ovx-agenda{display:grid;gap:10px;min-width:0}
+#overview .ovx-agenda-section{display:grid;gap:7px;min-width:0;padding:10px;border:1px solid var(--xrob-border);border-radius:12px;background:rgba(255,255,255,.018)}
+#overview .ovx-agenda-section-head{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 8px;align-items:center;min-width:0}
+#overview .ovx-agenda-section-head>b{font-size:11px;line-height:1.35;color:#e5edf8}
+#overview .ovx-agenda-section-head>span{display:grid;place-items:center;min-width:21px;height:21px;padding:0 5px;border-radius:7px;background:var(--xrob-surface-soft);color:var(--xrob-blue);font-size:10px;font-weight:800}
+#overview .ovx-agenda-section-head>small{grid-column:1/-1;color:var(--xrob-muted);font-size:9px;line-height:1.35}
+#overview .ovx-agenda-list{display:grid;gap:6px;min-width:0}
+#overview .ovx-agenda-entry{display:grid;grid-template-columns:6px minmax(0,1fr) auto;align-items:center;gap:6px 8px;min-width:0;padding:8px;border:1px solid rgba(159,181,207,.12);border-radius:10px;background:rgba(255,255,255,.018)}
+#overview .ovx-agenda-entry-copy{display:grid;gap:2px;min-width:0}
+#overview .ovx-agenda-entry-copy>b{font-size:10px;line-height:1.35;color:#e8eef6;white-space:normal;overflow-wrap:anywhere}
+#overview .ovx-agenda-entry-copy>small{font-size:9px;line-height:1.35;color:var(--xrob-muted);white-space:normal;overflow-wrap:anywhere}
+#overview .ovx-agenda-status{font-size:8px;line-height:1.25;white-space:normal;text-align:right;max-width:76px}
+#overview .ovx-agenda-entry .action-group,#overview .ovx-agenda-entry>.mini-btn{grid-column:2/-1;justify-self:start;max-width:100%}
+#overview .ovx-agenda-entry .action-group{gap:4px}
+#overview .ovx-agenda-entry .mini-btn{min-height:28px;padding:5px 7px;font-size:9px}
+#overview .ovx-more-link{justify-self:start;min-height:34px;padding:7px 9px;border:1px solid var(--xrob-border);border-radius:8px;background:var(--xrob-surface-raised);color:var(--xrob-blue);font-size:10px;font-weight:750}
+#overview .ovx-meal-card,#overview .ovx-finance-card,#overview .ovx-fitness-card{background:linear-gradient(155deg,rgba(255,255,255,.025),rgba(255,255,255,.006) 48%),var(--xrob-surface)!important}
+#overview .ovx-card-kicker{color:var(--xrob-primary)!important;font-size:8px;letter-spacing:.085em;font-weight:850}
+#overview .ovx-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;min-width:0}
+#overview .ovx-card-head>div{min-width:0;flex:1 1 auto}
+#overview .ovx-card-head h3{font-size:14px;line-height:1.25;letter-spacing:-.015em}
+#overview .ovx-card-head p{font-size:9px;line-height:1.4;color:var(--xrob-muted);margin:3px 0 0}
+#overview .ovx-link{display:inline-flex;align-items:center;justify-content:center;gap:4px;flex:0 0 auto;max-width:100%;min-height:31px;padding:6px 8px;border:1px solid var(--xrob-border);border-radius:8px;background:rgba(255,255,255,.025);color:var(--xrob-blue);font-size:9px;font-weight:750;white-space:normal}
+#overview .ovx-energy-hub-card{overflow:hidden;background:linear-gradient(155deg,rgba(255,255,255,.028),rgba(255,255,255,.006) 52%),var(--xrob-surface)!important;border-color:rgba(114,214,160,.22)!important}
+#overview .ovx-energy-hub-body{display:grid;grid-template-columns:minmax(280px,.82fr) minmax(0,1.18fr);gap:12px;align-items:start;min-width:0}
+#overview .ovx-energy-hub-forecast,#overview .ovx-energy-hub-flow{display:grid;align-content:start;gap:8px;min-width:0;padding:12px;border:1px solid var(--xrob-border);border-radius:13px;background:rgba(4,10,17,.20)}
+#overview .ovx-energy-hub-subhead{display:flex;align-items:center;justify-content:space-between;gap:7px;min-width:0;margin:0}
+#overview .ovx-energy-hub-subhead>b{color:#e5edf7;font-size:10px;line-height:1.35;font-weight:800}
+#overview .ovx-energy-hub-subhead>span{color:var(--xrob-muted);font-size:8px;line-height:1.35;text-align:right;white-space:normal}
+#overview .ovx-energy-content,#overview .ovx-live-energy-content{min-width:0;max-width:100%}
+#overview .solar-outlook-card{display:grid;gap:11px;padding:0!important;border:0!important;border-radius:0!important;background:transparent!important;box-shadow:none!important;overflow:visible}
+#overview .solar-outlook-card:before,#overview .solar-outlook-card:after{display:none!important}
+#overview .solar-outlook-main{display:block;min-width:0}
+#overview .solar-outlook-primary{display:grid;gap:8px;min-width:0}
+#overview .solar-outlook-kicker{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:5px}
+#overview .solar-outlook-kicker>span{font-size:8px;letter-spacing:.07em;color:var(--xrob-primary);font-weight:850}
+#overview .solar-outlook-kicker>time{color:var(--xrob-muted);font-size:8px}
+#overview .solar-outlook-energy{display:flex;align-items:baseline;gap:8px;line-height:1}
+#overview .solar-outlook-energy>strong{font-size:clamp(32px,3.2vw,43px);letter-spacing:-.06em;color:#f0f5fc;text-shadow:none}
+#overview .solar-outlook-energy>span{font-size:12px;color:var(--xrob-muted);font-weight:700}
+#overview .solar-outlook-primary>p{margin:0;max-width:46ch;color:var(--xrob-muted);font-size:9px;line-height:1.45}
+#overview .solar-outlook-capacity{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:0;color:#c2d0e0;font-size:8px}
+#overview .solar-outlook-capacity>span{max-width:100%;overflow-wrap:anywhere}
+#overview .solar-outlook-peak-rating{display:grid;gap:5px;margin-top:2px;max-width:none}
+#overview .solar-outlook-peak-rating>div{display:flex;justify-content:space-between;gap:8px;color:var(--xrob-muted);font-size:8px;line-height:1.3}
+#overview .solar-outlook-peak-rating>div>b{color:#dce8f5;font-size:8px}
+#overview .solar-outlook-rating-track,#overview .solar-outlook-cloud-track{height:5px;background:rgba(255,255,255,.08);box-shadow:none}
+#overview .solar-outlook-rating-track>i{background:linear-gradient(90deg,#4eae7d,#84dfad);box-shadow:none;animation:none}
+#overview .solar-outlook-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+#overview .solar-outlook-metric{display:flex;align-items:flex-start;gap:7px;min-width:0;padding:8px 7px;border:1px solid var(--xrob-border);border-radius:10px;background:rgba(255,255,255,.018);box-shadow:none;transition:transform .16s ease,border-color .16s ease}
+#overview .solar-outlook-metric-icon{width:23px;height:23px;flex:0 0 23px;border-radius:7px;background:var(--xrob-surface-soft);font-size:12px;box-shadow:none}
+#overview .solar-outlook-metric>div{display:grid;gap:3px;min-width:0}
+#overview .solar-outlook-metric small{font-size:8px;color:var(--xrob-muted);line-height:1.3}
+#overview .solar-outlook-metric b{font-size:12px;color:#edf3fb;line-height:1.25;overflow-wrap:anywhere}
+#overview .solar-outlook-metric em{font-size:8px;color:var(--xrob-muted);line-height:1.25}
+#overview .solar-outlook-cloud-track{margin-top:3px;background:rgba(154,188,240,.12)}
+#overview .solar-outlook-cloud-track>i{background:var(--xrob-blue);box-shadow:none}
+#overview .solar-outlook-footer{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding-top:8px;border-top:1px solid var(--xrob-border)}
+#overview .solar-outlook-footer>span{font-size:8px;line-height:1.35;color:var(--xrob-muted)}
+#overview .solar-outlook-footer>span>i{background:var(--xrob-primary);box-shadow:none}
+#overview .solar-outlook-open{display:inline-flex;align-items:center;gap:5px;min-height:32px;padding:6px 9px;border:1px solid var(--xrob-border);border-radius:8px;background:var(--xrob-surface-raised);color:var(--xrob-blue);font-size:9px;font-weight:750}
+#overview .energy-flow-overview{display:grid;gap:8px;min-width:0}
+#overview .energy-flow-overview .energy-flow-today-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+#overview .energy-flow-overview .energy-flow-today-metric{min-width:0;min-height:0;padding:9px;border:1px solid var(--xrob-border);border-radius:10px;background:rgba(255,255,255,.018)}
+#overview .energy-flow-overview .energy-flow-today-metric>span{color:var(--xrob-muted);font-size:8px}
+#overview .energy-flow-overview .energy-flow-today-metric>b{font-size:15px;color:#eef4fc}
+#overview .energy-flow-overview .energy-flow-today-metric>small{font-size:7.5px;color:var(--xrob-muted)}
+#overview .energy-flow-map.compact{display:grid;gap:8px;min-width:0;padding:0;border:0;background:transparent;box-shadow:none}
+#overview .energy-flow-map.compact .energy-scene{display:block;width:100%;min-width:0;overflow:hidden;border:1px solid var(--xrob-border);border-radius:11px;background:rgba(255,255,255,.012)}
+#overview .energy-flow-map.compact .energy-scene-svg.desktop{display:block;width:100%;height:auto}
+#overview .energy-flow-map.compact .energy-scene-svg.mobile{display:none}
+#overview .energy-flow-map.compact .energy-flow-mobile{display:none!important}
+#overview .energy-flow-map.compact .energy-flow-explanation{padding:8px 9px;border:1px solid var(--xrob-border);border-radius:10px;background:rgba(255,255,255,.018)}
+#overview .energy-flow-map.compact .energy-flow-explanation>b{color:#dfe9f6;font-size:9px}
+#overview .energy-flow-map.compact .energy-flow-explanation>p{color:var(--xrob-muted);font-size:8px;line-height:1.45}
+#overview .energy-flow-warning{margin:0;font-size:8px}
+#energy .energy-flow-map{border-color:var(--xrob-border);background:linear-gradient(150deg,rgba(255,255,255,.022),rgba(255,255,255,.005)),var(--xrob-surface)!important}
+#energy .energy-scene{background:rgba(255,255,255,.012);border-color:var(--xrob-border)}
+#energy .energy-flow-explanation{background:rgba(255,255,255,.018);border-color:var(--xrob-border)}
+#energy .energy-flow-map .energy-flow-mobile-tile{background:var(--xrob-surface-raised);border-color:var(--xrob-border)}
+#energy .energy-flow-map .energy-flow-mobile-tile.solar,#energy .energy-flow-map .energy-flow-mobile-tile.home,#energy .energy-flow-map .energy-flow-mobile-tile.inverter,#energy .energy-flow-map .energy-flow-mobile-tile.battery{background:var(--xrob-surface-raised);border-color:var(--xrob-border)}
+#energy .energy-flow-mobile-label>small,#energy .energy-flow-mobile-tile>b{color:#e7eff8}
+#energy .energy-flow-mobile-tile>em{color:var(--xrob-muted)}
+/* Meals and Fitness remain readable and compact on touch devices. */
+#meals .weekly-meal-grid{min-width:0}
+#meals .weekly-day-card{min-width:0;overflow:hidden}
+#fitness .fitness-log-form{min-width:0}
+#calendar .calendar-grid{min-width:0}
+#calendar .calendar-day{min-width:0}
+/* iOS/Safari: avoid input zoom, respect safe areas and retain native keyboard focus. */
+@media(hover:hover) and (pointer:fine){#main-content .page :is(.panel,.stat,.ovx-card):hover{transform:translateY(-1px);border-color:var(--xrob-border-strong)!important;box-shadow:0 13px 28px rgba(0,0,0,.2),inset 0 1px rgba(255,255,255,.03)!important}}
+@media(hover:none) and (pointer:coarse){#main-content .page button.primary,#main-content .page button.secondary{min-height:44px}#main-content .page button.mini-btn{min-height:36px}#main-content .page :is(input,select,textarea){font-size:16px!important;min-height:42px}#main-content .page textarea{min-height:90px}}
+@media(min-width:1101px){#overview .ovx-content-grid{grid-template-columns:minmax(0,1.04fr) minmax(0,.96fr)!important}#overview .ovx-stack-snapshots{grid-template-columns:minmax(0,1fr)!important}#overview .ovx-stack-snapshots>.ovx-fitness-card{grid-column:auto}}
+@media(min-width:761px) and (max-width:1100px){#overview .ovx-content-grid{grid-template-columns:minmax(0,1.02fr) minmax(0,.98fr)!important;grid-template-areas:"agenda snapshots" "energy energy"!important}#overview .ovx-stack-snapshots{grid-template-columns:minmax(0,1fr)}#overview .ovx-stack-snapshots>.ovx-card{grid-column:auto}#overview .ovx-energy-hub-body{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
 @media(max-width:760px){
- #overview .ovx-content-grid{display:grid!important;grid-template-columns:minmax(0,1fr)!important;gap:11px!important;align-items:stretch!important}
- #overview .ovx-stack-agenda,#overview .ovx-stack-day,#overview .ovx-stack-insights{display:flex!important;grid-column:1!important;grid-row:auto!important;flex-direction:column;gap:0!important;min-width:0}
- #overview .ovx-agenda-card,#overview .ovx-meal-card,#overview .ovx-finance-card,#overview .ovx-fitness-card,#overview .ovx-energy-hub-card{grid-column:1!important;grid-row:auto!important;width:100%;height:auto!important;min-width:0}
+ body{min-height:100svh}
+ #main-content{padding-left:clamp(11px,3.4vw,16px);padding-right:clamp(11px,3.4vw,16px);padding-bottom:calc(96px + env(safe-area-inset-bottom))}
+ #main-content .page{padding-bottom:8px}
+ #main-content .page :is(.panel,.stat,.ovx-card){border-radius:14px!important}
+ #main-content .page :is(.panel,.ovx-card){padding:13px!important}
+ #overview .ovx-content-grid{grid-template-columns:minmax(0,1fr)!important;grid-template-areas:"agenda" "snapshots" "energy"!important;gap:10px!important}
+ #overview .ovx-stack-snapshots{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px!important}
+ #overview .ovx-stack-snapshots>.ovx-card{padding:11px!important}
+ #overview .ovx-stack-snapshots>.ovx-fitness-card{grid-column:1/-1}
+ #overview .ovx-card-head{gap:7px;align-items:flex-start}
+ #overview .ovx-card-head h3{font-size:13px}
+ #overview .ovx-card-head p{font-size:8.5px;line-height:1.4}
+ #overview .ovx-link{font-size:8px;min-height:30px;padding:5px 6px}
+ #overview .ovx-agenda{gap:8px}
+ #overview .ovx-agenda-section{padding:8px;gap:6px}
+ #overview .ovx-agenda-entry{grid-template-columns:6px minmax(0,1fr);gap:5px 7px;padding:7px}
+ #overview .ovx-agenda-entry-copy{grid-column:2}
+ #overview .ovx-agenda-status{grid-column:2;justify-self:start;text-align:left;max-width:none}
+ #overview .ovx-agenda-entry .action-group,#overview .ovx-agenda-entry>.mini-btn{grid-column:2;justify-self:start}
+ #overview .ovx-agenda-entry .mini-btn{min-height:30px;padding:5px 7px;font-size:9px}
+ #overview .ovx-energy-hub-body{grid-template-columns:minmax(0,1fr)!important;gap:9px}
+ #overview .ovx-energy-hub-forecast,#overview .ovx-energy-hub-flow{padding:10px;gap:8px}
+ #overview .ovx-energy-hub-subhead{align-items:center}
+ #overview .solar-outlook-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}
+ #overview .solar-outlook-metric{padding:7px 6px;gap:5px}
+ #overview .solar-outlook-metric-icon{display:grid;width:21px;height:21px;flex-basis:21px;font-size:11px}
+ #overview .solar-outlook-metric b{font-size:11px}
+ #overview .energy-flow-map.compact .energy-scene{display:none!important}
+ #overview .energy-flow-map.compact .energy-flow-mobile{display:grid!important;gap:8px;min-width:0}
+ #overview .energy-flow-map.compact .energy-flow-mobile-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+ #overview .energy-flow-map.compact .energy-flow-mobile-tile{min-height:62px;padding:8px}
+ #overview .energy-flow-map.compact .energy-flow-mobile-tile:last-child{grid-column:1/-1}
+ #overview .energy-flow-map.compact .energy-flow-mobile-routes{gap:5px;flex-wrap:wrap}
+ #overview .energy-flow-map.compact .energy-flow-explanation{padding:8px}
+ #overview .energy-flow-map.compact .energy-flow-explanation>p{font-size:8px}
+ #sidebar #nav,.sidebar #nav{-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain;scrollbar-width:none;touch-action:pan-x}
+ #sidebar #nav::-webkit-scrollbar,.sidebar #nav::-webkit-scrollbar{display:none}
 }
-/* Keep the four Energy headline metrics compact on normal phones. Extra-narrow
-   screens retain a single column so long sensor names never become cramped. */
-@media(min-width:381px) and (max-width:700px){
+@media(min-width:381px) and (max-width:760px){
  #energy .energy-kpis{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:9px!important}
  #energy .energy-kpis .stat{min-height:82px;padding:10px 11px;min-width:0}
  #energy .energy-kpis .stat .label{white-space:normal;overflow-wrap:anywhere;line-height:1.3}
  #energy .energy-kpis .stat .value{font-size:clamp(17px,4.4vw,21px);overflow-wrap:anywhere}
+ #meals .weekly-meal-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:8px!important}
+ #fitness .fitness-log-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:10px!important}
+ #fitness .fitness-log-form{padding:11px!important;border:1px solid var(--xrob-border)!important;border-radius:12px}
+ #fitness .fitness-log-form:last-child{grid-column:1/-1;border-top:1px solid var(--xrob-border)!important;padding:11px!important}
 }
-@media(max-width:380px){#energy .energy-kpis{grid-template-columns:minmax(0,1fr)!important}}
+@media(max-width:380px){
+ #overview .ovx-stack-snapshots{grid-template-columns:minmax(0,1fr)}
+ #overview .ovx-stack-snapshots>.ovx-fitness-card{grid-column:auto}
+ #overview .solar-outlook-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #overview .solar-outlook-metric.daylight{grid-column:1/-1}
+ #energy .energy-kpis{grid-template-columns:minmax(0,1fr)!important}
+ #meals .weekly-meal-grid{grid-template-columns:minmax(0,1fr)!important}
+ #fitness .fitness-log-grid{grid-template-columns:minmax(0,1fr)!important}
+ #fitness .fitness-log-form:last-child{grid-column:auto}
+ #main-content .page :is(.panel-head,.section-head,.ovx-card-head){gap:7px}
+}
+@media(max-width:520px){.energy-flow-mobile-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.energy-flow-mobile-tile:last-child{grid-column:1/-1}.energy-flow-mobile-tile{min-height:62px;padding:8px}.energy-flow-mobile-tile>b{font-size:13px}.energy-flow-mobile-tile>em{font-size:8px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
+
+/* 3.3.2 refinement: balanced right-hand snapshots and calmer brand color. */
+#overview #stats>.stat{background:linear-gradient(155deg,rgba(255,255,255,.025),rgba(255,255,255,.006) 48%),var(--xrob-surface)!important;border-color:var(--xrob-border)!important;box-shadow:var(--xrob-card-shadow)!important}
+#overview #stats>.stat .label{color:var(--xrob-muted)!important}
+#overview #stats>.stat .value{color:var(--xrob-ink)!important}
+#overview #stats>.stat .hint{color:var(--xrob-muted)!important}
+#overview .ovx-card-kicker,#overview .ovx-meal-card .ovx-card-kicker,#overview .ovx-finance-card .ovx-card-kicker,#overview .ovx-fitness-card .ovx-card-kicker{color:var(--xrob-primary)!important}
+#overview .ovx-hero{border-color:var(--xrob-border-strong)!important;background:radial-gradient(ellipse at 90% 0,rgba(114,214,160,.09),transparent 45%),linear-gradient(135deg,#192a3b,#142231 66%,#111d2a)!important}
+#overview .ovx-hero-mark{color:#e7f0f8!important}
+@media(min-width:1101px){#overview .ovx-stack-snapshots{gap:10px!important}#overview .ovx-stack-snapshots>.ovx-card{padding:13px!important}}
+@media(max-width:420px){#overview .ovx-hero-mark{display:none!important}#overview .ovx-hero{padding:16px 15px!important}#overview .ovx-hero h2{font-size:22px!important;line-height:1.15!important}#overview .ovx-hero p{max-width:36ch;line-height:1.45}}
+
+/* Agenda density: keep the timeline scannable without turning each status group
+   into a large card inside another card. */
+#overview .ovx-agenda{gap:5px!important}
+#overview .ovx-agenda-section{padding:7px 0!important;border:0!important;border-bottom:1px solid var(--xrob-border)!important;border-radius:0!important;background:transparent!important;gap:5px!important}
+#overview .ovx-agenda-section:last-child{border-bottom:0!important;padding-bottom:0!important}
+#overview .ovx-agenda-section-head{display:flex!important;align-items:center;gap:8px!important;min-height:20px}
+#overview .ovx-agenda-section-head>b{font-size:10px!important}
+#overview .ovx-agenda-section-head>span{min-width:18px!important;width:18px;height:18px!important;border-radius:6px!important;font-size:9px!important}
+#overview .ovx-agenda-section-head>small{display:none!important}
+#overview .ovx-agenda-list{gap:5px!important}
+#overview .ovx-agenda-entry{padding:7px 8px!important;gap:4px 7px!important;background:rgba(255,255,255,.014)!important}
+#overview .ovx-agenda-entry-copy>b{font-size:10px!important}
+#overview .ovx-agenda-entry-copy>small{font-size:8px!important}
+#overview .ovx-agenda-status{font-size:7.5px!important}
+#overview .ovx-agenda-entry .mini-btn{min-height:26px!important;padding:4px 7px!important;font-size:8px!important}
+#overview .ovx-agenda-card>.ovx-card-head p{display:none}
+@media(max-width:760px){#overview .ovx-stack-snapshots{grid-template-columns:minmax(0,1fr)!important}#overview .ovx-stack-snapshots>.ovx-fitness-card{grid-column:auto}#overview .ovx-agenda-section{padding:6px 0!important}#overview .ovx-agenda-entry{padding:7px!important}}
+
+
+/* 3.3.2 cross-page polish: remove empty mobile header space and unify nested surfaces. */
+#main-content .page :is(.settings-category-accordion,.routine-policy-callout,.meal-overview-stat,.mikasa-brain-banner,.mikasa-chat-panel,.mikasa-shortcuts-panel,.mikasa-analysis-panel,.finance-week-toolbar,.meal-week-block,.weekly-day-card){
+ background:linear-gradient(155deg,rgba(255,255,255,.022),rgba(255,255,255,.006) 52%),var(--xrob-surface)!important;
+ border-color:var(--xrob-border)!important;box-shadow:var(--xrob-card-shadow)!important;color:var(--xrob-ink)
+}
+#meals .meals-daily-plate-panel{background:linear-gradient(155deg,rgba(255,255,255,.025),rgba(255,255,255,.006) 48%),var(--xrob-surface)!important;border-color:var(--xrob-border)!important}
+#meals .meal-overview-strip>div{background:var(--xrob-surface-raised)!important;border-color:var(--xrob-border)!important}
+#meals .meal-week-block{border-radius:12px}
+#meals .weekly-day-card{background:var(--xrob-surface-raised)!important}
+#mikasa>.mikasa-workspace-header{background:radial-gradient(ellipse at 90% 0,rgba(114,214,160,.07),transparent 45%),var(--xrob-surface)!important;border:1px solid var(--xrob-border-strong)!important;box-shadow:var(--xrob-card-shadow)!important}
+#mikasa .mikasa-brain-banner{background:var(--xrob-surface)!important;border-color:var(--xrob-border)!important}
+#care .routine-policy-callout{background:var(--xrob-surface)!important;border-color:var(--xrob-border)!important}
+#finance .finance-week-toolbar{background:var(--xrob-surface)!important;border-color:var(--xrob-border)!important}
+#bills .bills-actions{display:flex;justify-content:flex-end;align-items:center;margin:0 0 var(--xrob-content-gap);min-width:0}
+#bills .bills-actions .primary{min-width:140px}
+#meals .meals-main-actions{display:flex;align-items:center;justify-content:flex-end;gap:7px;flex-wrap:wrap;min-width:0}
+#meals .meals-main-actions .primary{min-height:36px;padding:7px 10px}
+@media(max-width:700px){
+ /* The 190px flex basis was becoming a 190px-tall blank block after the title was hidden. */
+ #main-content .page>.section-head:not(.finance-hero):not(.mikasa-workspace-header):not(.energy-page-head)>div:first-child{flex:0 1 auto!important;flex-basis:auto!important;min-height:0!important;height:auto!important}
+ #main-content .page>.section-head:not(.finance-hero):not(.mikasa-workspace-header):not(.energy-page-head){gap:8px!important;margin-bottom:12px!important}
+ #calendar>.section-head,#care>.section-head{align-items:flex-start!important}
+ #fitness>.section-head>div:first-child{flex:0 1 auto!important;min-height:0!important;height:auto!important}
+ #mikasa>.mikasa-workspace-header{align-items:flex-start!important;gap:9px!important}
+ #mikasa>.mikasa-workspace-header>div:first-child{flex:0 1 auto!important;flex-basis:auto!important;min-height:0!important;height:auto!important}
+ #mikasa>.mikasa-workspace-header>.mikasa-workspace-header-actions{flex:0 1 auto!important;width:100%;min-height:0;align-items:center;justify-content:flex-start;flex-direction:row;gap:8px}
+ #bills .bills-actions{justify-content:flex-start;margin-bottom:10px}
+ #bills .bills-actions .primary{width:auto;min-width:138px}
+ #meals .meals-main-actions{justify-content:flex-start}
+ #meals .meals-daily-plate-panel .panel-head{align-items:flex-start}
+}
+@media(max-width:380px){
+ #meals .meals-main-actions{width:100%;justify-content:flex-start}
+ #meals .meals-main-actions .primary{flex:0 1 auto}
+ #meals .meals-main-actions .tag{margin-left:auto}
+}
+
+
+/* Final responsive details for the all-pages review. */
+#main-content .page .eyebrow{color:var(--xrob-primary)!important}
+@media(min-width:1101px){#energy .energy-kpis{grid-template-columns:repeat(6,minmax(0,1fr))!important}}
+@media(min-width:761px) and (max-width:1100px){#energy .energy-kpis{grid-template-columns:repeat(3,minmax(0,1fr))!important}}
+
+
+/* 3.3.2 final touch-layout pass. */
+#mikasa .mikasa-chat-panel>.panel-head{background:var(--xrob-surface-raised)!important;border-bottom-color:var(--xrob-border)!important}
+#mikasa .mikasa-chat-panel{background:var(--xrob-surface)!important;border-color:var(--xrob-border)!important}
+@media(min-width:381px) and (max-width:520px){
+ #bills>#bill-summary{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:9px!important}
+ #bills>#bill-summary>.stat{min-height:94px!important;padding:12px!important}
+ #finance>.finance-hero .action-group{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));width:100%;gap:7px}
+ #finance>.finance-hero .action-group>button{width:100%;min-width:0}
+ #finance>.finance-hero .action-group>[data-finance-action="transaction"]{grid-column:1/-1}
+}
+@media(hover:none) and (pointer:coarse){
+ #main-content .page button:not(:disabled):active{transform:scale(.985);filter:brightness(1.04)}
+}
 
 </style></head>
 <body data-active-page="overview"><main id="xrob-login-view" aria-labelledby="xrob-login-title"><section class="xrob-login-card"><div class="xrob-login-brand"><img src="/static/xrob-logo.png" alt="XROB Assistant logo"><div><b>XROB</b><small>PERSONAL CONTROL CENTER</small></div></div><div class="eyebrow">SECURE ACCESS</div><h1 id="xrob-login-title">Welcome back.</h1><p>Sign in to continue to your private XROB workspace.</p><form class="xrob-login-form" id="login-form"><label for="login-username">Username<input id="login-username" name="username" autocomplete="username" required maxlength="80" autofocus></label><label for="login-password">Password<input id="login-password" name="password" type="password" autocomplete="current-password" required maxlength="256"></label><button class="xrob-login-submit" id="login-submit" type="submit">Sign in securely</button><p class="xrob-login-error" id="login-error" role="alert" aria-live="polite"></p></form><div class="xrob-login-foot">Your sign-in is stored in a secure HTTP-only browser cookie. Sessions expire after 12 hours, and logout revokes the session immediately.</div></section></main><div id="app-shell"><a class="skip-link" href="#main-content">Skip to content</a><aside class="sidebar"><div class="brand"><img alt="XROB Assistant logo" class="logo-img" src="/static/xrob-logo.png"/><div><b>XROB</b><small>Personal Life Manager</small></div></div><nav aria-label="Main navigation" id="nav"><span class="nav-group-label">WORKSPACE</span><button type="button" aria-current="page" aria-label="Overview" class="active" data-page="overview" title="Overview"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></svg></span><span class="nav-label">Overview</span></button><button type="button" aria-label="Planner" data-page="calendar" title="Planner"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M16 2v4M8 2v4M3 9h18M8 13h3M8 17h3M15 13h2M15 17h2"/></svg></span><span class="nav-label">Planner</span></button><button type="button" aria-label="Routines" data-page="care" title="Routines"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 8.7c0 5.2-8.8 11-8.8 11S3.2 13.9 3.2 8.7A4.7 4.7 0 0 1 12 6.1a4.7 4.7 0 0 1 8.8 2.6Z"/></svg></span><span class="nav-label">Routines</span></button><button type="button" aria-label="Meals" data-page="meals" title="Meals"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16a7 7 0 0 1-7 7h-2a7 7 0 0 1-7-7ZM3 12h18M7 8c-1-1 1-2 0-3M12 8c-1-1 1-2 0-3M17 8c-1-1 1-2 0-3"/></svg></span><span class="nav-label">Meals</span></button><span class="nav-group-label">TRACKING</span><button type="button" aria-label="Fitness" data-page="fitness" title="Fitness"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9v6M3.5 10v4M18 9v6M20.5 10v4M6 12h12M8 8v8M16 8v8"/></svg></span><span class="nav-label">Fitness</span></button><button type="button" aria-label="Bills" data-page="bills" title="Bills"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h11l3 3v15H5zM16 3v4h4M8 11h8M8 15h8M8 18h5"/></svg></span><span class="nav-label">Bills</span></button><button type="button" aria-label="Financials" data-page="finance" title="Financials"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5c-.7-.8-1.8-1.2-3.2-1.2-1.8 0-3 .9-3 2.2 0 1.1 1 1.7 3 2.1 2 .4 3.1 1 3.1 2.2 0 1.4-1.3 2.4-3.3 2.4-1.5 0-2.8-.5-3.7-1.5M12 5.8v12.4"/></svg></span><span class="nav-label">Financials</span></button><span class="nav-group-label">ENERGY</span><button type="button" aria-label="Home Assistant and solar" data-page="energy" title="Home Assistant & Solar"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg></span><span class="nav-label">Energy</span></button><span class="nav-group-label">PERSONAL</span><button type="button" aria-label="Settings" data-page="settings" title="Settings"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg></span><span class="nav-label">Settings</span></button><button type="button" aria-label="Mikasa" data-page="mikasa" title="Chat with Mikasa"><span class="nav-icon mikasa-nav-icon"><img data-mikasa-avatar alt="" aria-hidden="true"/></span><span class="nav-label">Mikasa</span></button></nav><div class="sidefoot">LOCAL · SELF-HOSTED<br/><button class="api-status-button" id="api-status" type="button" title="Click to retry the connection" aria-label="Connection status. Activate to retry">Connecting…</button></div></aside>
@@ -5323,7 +5576,7 @@ body{overflow-x:clip}
 <div id="boot-error" class="boot-error" role="alert" hidden><div><strong>Dashboard connection problem</strong><span id="boot-error-message">The app has not finished starting.</span></div><button id="boot-retry" type="button">Retry connection</button></div>
 <noscript><div class="boot-error">JavaScript is required to use XROB Assistant. Enable JavaScript and reload this page.</div></noscript>
 <header><div><p class="eyebrow">PERSONAL CONTROL CENTER</p><h1 id="page-title">Good day.</h1><p class="muted" id="today-label"></p></div><div class="header-right"><button class="mikasa-header-shortcut" data-go="mikasa" type="button"><img data-mikasa-avatar alt="Mikasa"/> Chat with Mikasa <span>↗</span></button><span class="local-pill">● Local database</span><button class="mini-btn" id="logout-button" type="button" hidden>Log out</button></div></header>
-<section class="page active ovx-page" id="overview" aria-labelledby="overview-greeting" data-overview-version="3.3.1">
+<section class="page active ovx-page" id="overview" aria-labelledby="overview-greeting" data-overview-version="3.3.2">
  <header class="ovx-hero">
   <div class="ovx-hero-copy">
    <p class="ovx-eyebrow"><i aria-hidden="true"></i> YOUR PERSONAL CONTROL CENTER</p>
@@ -5333,26 +5586,22 @@ body{overflow-x:clip}
   <div class="ovx-hero-mark" aria-hidden="true"><span class="ovx-hero-mark-dot"></span><span>XROB</span><small>PERSONAL DASHBOARD</small></div>
  </header>
  <div class="ovx-stats stats" id="stats" aria-label="Today's key indicators"></div>
- <div class="ovx-content-grid" data-overview-layout="balanced">
-  <section class="ovx-stack ovx-stack-agenda" aria-label="Today's plan">
+ <div class="ovx-content-grid" data-overview-layout="split">
+  <section class="ovx-stack ovx-stack-agenda" aria-label="Today’s plan">
    <article class="ovx-card ovx-agenda-card" aria-labelledby="ovx-agenda-heading">
-    <div class="ovx-card-head"><div><span class="ovx-card-kicker">01 · PLAN</span><h3 id="ovx-agenda-heading">Today's agenda</h3><p>What needs attention, what is next and what you have completed.</p></div><button type="button" class="ovx-link" data-go="calendar">Open planner <span aria-hidden="true">↗</span></button></div>
+    <div class="ovx-card-head"><div><span class="ovx-card-kicker">01 · PLAN</span><h3 id="ovx-agenda-heading">Today’s agenda</h3><p>What needs attention, what is next and what you have completed.</p></div><button type="button" class="ovx-link" data-go="calendar">Open planner <span aria-hidden="true">↗</span></button></div>
     <div class="ovx-agenda" id="today-agenda" aria-live="polite"></div>
    </article>
   </section>
-  <section class="ovx-stack ovx-stack-day ovx-stack-meal" aria-label="Meal snapshot">
+  <section class="ovx-stack ovx-stack-snapshots" aria-label="Daily snapshots">
    <article class="ovx-card ovx-meal-card" aria-labelledby="ovx-meal-heading">
-    <div class="ovx-card-head"><div><span class="ovx-card-kicker">02 · NUTRITION</span><h3 id="ovx-meal-heading">Today's plate</h3></div><button type="button" class="ovx-link" data-go="meals">Meals <span aria-hidden="true">↗</span></button></div>
+    <div class="ovx-card-head"><div><span class="ovx-card-kicker">02 · NUTRITION</span><h3 id="ovx-meal-heading">Today’s plate</h3></div><button type="button" class="ovx-link" data-go="meals">Meals <span aria-hidden="true">↗</span></button></div>
     <div class="ovx-meal-content" id="today-meal-card"></div>
    </article>
-  </section>
-  <section class="ovx-stack ovx-stack-day ovx-stack-finance" aria-label="Financial snapshot">
    <article class="ovx-card ovx-finance-card" aria-labelledby="ovx-finance-heading">
-    <div class="ovx-card-head"><div><span class="ovx-card-kicker">03 · MONEY</span><h3 id="ovx-finance-heading">Financial snapshot</h3><p id="overview-finance-period">This week's overview</p></div><button type="button" class="ovx-link" data-go="finance">Financials <span aria-hidden="true">↗</span></button></div>
+    <div class="ovx-card-head"><div><span class="ovx-card-kicker">03 · MONEY</span><h3 id="ovx-finance-heading">Financial snapshot</h3><p id="overview-finance-period">This week’s overview</p></div><button type="button" class="ovx-link" data-go="finance">Financials <span aria-hidden="true">↗</span></button></div>
     <div class="ovx-finance-content" id="overview-finance-summary" aria-live="polite"><div class="ovx-loading">Loading financial summary…</div></div>
    </article>
-  </section>
-  <section class="ovx-stack ovx-stack-day ovx-stack-fitness" aria-label="Fitness snapshot">
    <article class="ovx-card ovx-fitness-card" aria-labelledby="ovx-fitness-heading">
     <div class="ovx-card-head"><div><span class="ovx-card-kicker">04 · WELLBEING</span><h3 id="ovx-fitness-heading">Your fitness</h3><p>Recent weight and training.</p></div><button type="button" class="ovx-link" data-go="fitness">Fitness <span aria-hidden="true">↗</span></button></div>
     <div class="ovx-fitness-content" id="fitness-snapshot"></div>
@@ -5360,14 +5609,14 @@ body{overflow-x:clip}
   </section>
   <section class="ovx-stack ovx-stack-insights" aria-label="Home energy">
    <article class="ovx-card ovx-energy-hub-card" aria-labelledby="ovx-energy-hub-heading">
-    <div class="ovx-card-head"><div><span class="ovx-card-kicker">05 · SOLAR OUTLOOK</span><h3 id="ovx-energy-hub-heading">Live energy &amp; solar outlook</h3><p>See what your panels may produce tomorrow and where measured power is flowing right now.</p></div><button type="button" class="ovx-link" data-go="energy">Open Energy <span aria-hidden="true">↗</span></button></div>
+    <div class="ovx-card-head"><div><span class="ovx-card-kicker">05 · HOME ENERGY</span><h3 id="ovx-energy-hub-heading">Live energy &amp; solar outlook</h3><p>Tomorrow’s solar estimate alongside measured power from Home Assistant.</p></div><button type="button" class="ovx-link" data-go="energy">Open Energy <span aria-hidden="true">↗</span></button></div>
     <div class="ovx-energy-hub-body">
      <section class="ovx-energy-hub-forecast" aria-labelledby="ovx-energy-hub-forecast-title">
       <div class="ovx-energy-hub-subhead"><b id="ovx-energy-hub-forecast-title">☀ Solar outlook</b><span>Tomorrow · estimated</span></div>
       <div class="ovx-energy-content" id="overview-energy-summary" aria-live="polite"><div class="ovx-loading">Loading solar outlook…</div></div>
      </section>
      <section class="ovx-energy-hub-flow" aria-labelledby="ovx-energy-hub-flow-title">
-      <div class="ovx-energy-hub-subhead"><b id="ovx-energy-hub-flow-title">⚡ Where your power is flowing</b><span>Live Home Assistant readings</span></div>
+      <div class="ovx-energy-hub-subhead"><b id="ovx-energy-hub-flow-title">⚡ Live power flow</b><span>Measured readings · Home Assistant</span></div>
       <div class="ovx-live-energy-content" id="overview-energy-flow-summary" aria-live="polite"><div class="ovx-loading">Connecting to Home Assistant energy sensors…</div></div>
      </section>
     </div>
@@ -5389,7 +5638,7 @@ body{overflow-x:clip}
 <div class="fitness-activity-section"><div class="fitness-section-heading"><div><h3>Training consistency</h3><p class="muted">Your activity across the last 12 months.</p></div></div><div class="activity-section"><article class="panel activity-panel"><div class="panel-head"><div><h3>Treadmill activity</h3><p class="muted">Last 12 months · by minutes trained</p></div><span class="activity-symbol">◷</span></div><div id="treadmill-activity"></div></article><article class="panel activity-panel"><div class="panel-head"><div><h3>Gym workout activity</h3><p class="muted">Last 12 months · by sessions logged</p></div><span class="activity-symbol">✣</span></div><div id="gym-activity"></div></article></div>
 </div><div class="fitness-history-section"><div class="fitness-section-heading"><div><h3>Your records</h3><p class="muted">Review and compare your saved entries.</p></div></div><div class="history-grid"><article class="panel history-card"><div class="panel-head"><h3>Weight history · newest to oldest</h3><span class="muted" id="weight-history-count"></span></div><div class="history-list weight-history-scroll" id="weight-history"></div></article><article class="panel history-card"><div class="panel-head"><h3>Treadmill history</h3><span class="muted" id="treadmill-history-count"></span></div><div class="history-list history-scroll" id="treadmill-history"></div></article><article class="panel history-card"><div class="panel-head"><h3>Gym workout history</h3><span class="muted" id="workout-history-count"></span></div><div class="history-list history-scroll" id="workout-history"></div></article></div>
 <article class="panel weekly-plan"><div class="panel-head"><div><h3>Weekly workout plan</h3><p class="muted">Your plan, kept at the bottom for occasional reference.</p></div></div><form class="form plan-inline" id="plan-form"><label>Day<select name="weekday"><option>Monday</option><option>Tuesday</option><option>Wednesday</option><option>Thursday</option><option>Friday</option><option>Saturday</option><option>Sunday</option></select></label><label>Workout name<input name="name" placeholder="Push day" required=""/></label><label>Notes<input name="notes" placeholder="Optional"/></label><button type="submit" class="primary">Add workout day</button></form><div class="rows" id="workout-plan-list"></div></article></div></section>
-<section class="page" id="bills"><div class="section-head"><div><h2>Bills &amp; payments</h2><p class="muted">Track due dates and payment status. Amounts are optional. Telegram sends one reminder 3 days before; from 1 day before, it repeats every 4 hours until you mark the bill paid. No payments are made by the app.</p></div><button type="button" class="primary" data-modal="bill">＋ Add bill</button></div><div class="stats" id="bill-summary"></div><article class="panel"><div class="rows" id="bills-list"></div></article></section>
+<section class="page" id="bills"><div class="page-actions bills-actions"><button type="button" class="primary" data-modal="bill">＋ Add bill</button></div><div class="stats" id="bill-summary"></div><article class="panel"><div class="rows" id="bills-list"></div></article></section>
 <section class="page" id="finance">
  <div class="section-head finance-hero">
   <div>
@@ -5499,8 +5748,7 @@ body{overflow-x:clip}
 </article>
 </section>
 <section class="page" id="meals">
-<div class="section-head"><div><h2>Meals</h2><p class="muted">Your daily plate, home meal stock, outside options and shopping list.</p></div><button type="button" class="primary" id="add-recipe-btn">＋ Add meal</button></div>
-<article class="panel meals-daily-plate-panel"><div class="panel-head"><div><h3>🍽️ Today's plate</h3><p class="muted">Your suggested meal and confirmation status.</p></div><span class="tag">Daily</span></div><div class="today-meal-card" id="meals-today-meal-card"></div></article>
+<article class="panel meals-daily-plate-panel"><div class="panel-head"><div><h3>🍽️ Today's plate</h3><p class="muted">Your suggested meal and confirmation status.</p></div><div class="action-group meals-main-actions"><button type="button" class="primary" id="add-recipe-btn">＋ Add meal</button><span class="tag">Daily</span></div></div><div class="today-meal-card" id="meals-today-meal-card"></div></article>
 <div class="meal-overview-strip" id="meal-overview-strip"></div>
 
 <article class="panel meal-collection-panel"><div class="panel-head"><div><h3>🍽️ Meal options</h3><p class="muted">All saved meal choices stay visible here, including home meals with no plates ready.</p></div><span class="tag" id="meal-option-count">0 options</span></div><div aria-label="Filter meal options" class="meal-tabs" id="meal-source-tabs" role="tablist"><button aria-selected="true" class="meal-tab active" data-meal-filter="all" role="tab" type="button">All options</button><button aria-selected="false" class="meal-tab" data-meal-filter="home" role="tab" type="button">🏠 Home</button><button aria-selected="false" class="meal-tab" data-meal-filter="outside" role="tab" type="button">🍴 Outside</button></div><div class="recipe-grid" id="meal-recipe-list"></div></article>
@@ -5619,8 +5867,8 @@ body{overflow-x:clip}
  <div class="settings-category-content"><article class="panel iphone-nfc-settings-panel"><div class="panel-head"><div><h3>📱 iPhone NFC setup</h3><p class="muted">One routine, one sticker, one URL. No token, headers or JSON to configure in Shortcuts.</p></div><span class="tag" id="iphone-nfc-settings-status">Loading…</span></div><div class="iphone-nfc-steps"><b>Set up each sticker once</b><ol><li>In <b>Routines</b>, edit a routine, enter a short NFC label and save.</li><li>On that routine card, tap <b>📱 Copy scan URL</b>.</li><li>On iPhone, open <b>Shortcuts → Automation → NFC</b>, scan the sticker, add <b>Get Contents of URL</b> and paste the copied URL. Leave the method as <b>GET</b>.</li></ol><p class="muted">Save the automation and turn off <b>Ask Before Running</b> when iOS offers it. Repeat for each routine sticker. That's it—scanning the sticker completes the linked routine. Manual Done buttons still work.</p></div><div class="settings-save-row"><span class="muted">Each scan URL is signed for one routine. Rotating the security key invalidates previously copied URLs.</span><button class="mini-btn danger-btn" id="iphone-nfc-rotate" type="button">Rotate NFC links</button></div></article></div>
 </details>
 </section><section class="page app-about-page" id="app-info">
- <div class="section-head about-heading"><div><p class="eyebrow">XROB ASSISTANT · RELEASE 3.3.1</p><h2>App guide &amp; help</h2><p class="muted">What each area does, what it stores and how its automation works. Open only the section you need.</p></div><button class="secondary" data-go="settings" type="button">← Back to Settings</button></div>
- <article class="panel about-hero"><div class="about-logo"><img src="/static/xrob-logo.png" alt="XROB Assistant"/></div><div class="about-hero-copy"><span class="tag good">Version 3.3.1</span><h3>XROB Assistant</h3><p>A local-first personal manager for your schedule, routines, meals, fitness, bills, finances and home energy. Mikasa connects the sections through validated actions.</p><div class="about-feature-pills"><span>Local SQLite data</span><span>Telegram companion</span><span>Home Assistant integration</span><span>iPhone Shortcuts NFC</span></div></div></article>
+ <div class="section-head about-heading"><div><p class="eyebrow">XROB ASSISTANT · RELEASE 3.3.2</p><h2>App guide &amp; help</h2><p class="muted">What each area does, what it stores and how its automation works. Open only the section you need.</p></div><button class="secondary" data-go="settings" type="button">← Back to Settings</button></div>
+ <article class="panel about-hero"><div class="about-logo"><img src="/static/xrob-logo.png" alt="XROB Assistant"/></div><div class="about-hero-copy"><span class="tag good">Version 3.3.2</span><h3>XROB Assistant</h3><p>A local-first personal manager for your schedule, routines, meals, fitness, bills, finances and home energy. Mikasa connects the sections through validated actions.</p><div class="about-feature-pills"><span>Local SQLite data</span><span>Telegram companion</span><span>Home Assistant integration</span><span>iPhone Shortcuts NFC</span></div></div></article>
  <details class="settings-category-accordion about-guide-section"><summary class="settings-category-heading"><span class="settings-category-index">01</span><div><p class="eyebrow">START HERE</p><h3>🏠 Overview</h3><p class="muted">Your daily dashboard and at-a-glance cards.</p></div><span class="settings-chevron">⌄</span></summary><div class="settings-category-content"><p><b>What it does:</b> Combines today's agenda, plate, financial snapshot, fitness, tomorrow's solar forecast and daily progress.</p><p><b>How it works:</b> It refreshes from the XROB API and shows previously loaded values if one optional data source is temporarily unavailable. The agenda is the single place for due planner items and meal-preparation reminders, including the Snooze and Tomorrow actions.</p><p><b>Logic:</b> Financial week runs Thursday through Wednesday. The full transaction history is kept in Financials, where two entries are visible at a time and older entries are available by scrolling.</p></div></details>
  <details class="settings-category-accordion about-guide-section"><summary class="settings-category-heading"><span class="settings-category-index">02</span><div><p class="eyebrow">SCHEDULING</p><h3>📅 Planner</h3><p class="muted">Events, tasks, appointments and productivity reviews.</p></div><span class="settings-chevron">⌄</span></summary><div class="settings-category-content"><p><b>What it does:</b> Shows a calendar, selected-day agenda, tasks and productivity check-ins.</p><p><b>How it works:</b> Events use start/end times; tasks have due dates and completion status. The weekly productivity review and evening recap are previews of locally calculated summaries. Scheduled Telegram delivery is optional in Settings.</p><p><b>Logic:</b> A completed task stays in history; overdue tasks remain visible until completed or rescheduled.</p></div></details>
  <details class="settings-category-accordion about-guide-section"><summary class="settings-category-heading"><span class="settings-category-index">03</span><div><p class="eyebrow">HABITS</p><h3>↻ Routines</h3><p class="muted">Repeatable habits, schedules and optional NFC checks.</p></div><span class="settings-chevron">⌄</span></summary><div class="settings-category-content"><p><b>What it does:</b> Tracks recurring personal routines and routines managed by Mikasa, with completion history and optional reminders.</p><p><b>How it works:</b> Each routine has an interval, next due date and optional late reminder. “Keep scheduled day” preserves the original cycle when completed late. “Tomorrow” changes only the next due date; “Skip this time” advances to the next scheduled occurrence without marking it done.</p><p><b>iPhone NFC:</b> Add a short NFC label, save the routine and tap <b>Copy scan URL</b>. Create an iPhone Shortcuts NFC automation, add <b>Get Contents of URL</b> and paste the single copied URL; leave the method as GET. This does not use Home Assistant tag events.</p></div></details>
@@ -5644,7 +5892,7 @@ body{overflow-x:clip}
 </section>
 <button aria-controls="mikasa-widget-panel" aria-expanded="false" aria-label="Open chat with Mikasa" class="mikasa-widget-toggle" id="mikasa-widget-toggle" type="button"><img data-mikasa-avatar alt="Mikasa"/><span class="widget-status-dot"></span><span>Chat with Mikasa</span></button>
 </aside>
-<div aria-labelledby="modal-title" aria-modal="true" class="modal hidden" id="modal" role="dialog"><div class="modal-card"><div class="panel-head"><h3 id="modal-title">Add</h3><button aria-label="Cancel and close" class="icon-btn" id="modal-close" title="Cancel" type="button">✕</button></div><form class="form" id="modal-form"></form></div></div><div aria-atomic="true" aria-live="polite" class="toast" id="toast" role="status"></div></div><script id="xrob-app-bundle" data-version="3.3.1">
+<div aria-labelledby="modal-title" aria-modal="true" class="modal hidden" id="modal" role="dialog"><div class="modal-card"><div class="panel-head"><h3 id="modal-title">Add</h3><button aria-label="Cancel and close" class="icon-btn" id="modal-close" title="Cancel" type="button">✕</button></div><form class="form" id="modal-form"></form></div></div><div aria-atomic="true" aria-live="polite" class="toast" id="toast" role="status"></div></div><script id="xrob-app-bundle" data-version="3.3.2">
 /* XROB Assistant 3.0.6 · premium dashboard, finance analysis and responsive components */
 
 if (location.pathname === '/login') {
@@ -5702,7 +5950,7 @@ if (location.pathname === '/login') {
   };
   window.__xrobBootTimer = window.setTimeout(() => {
     if (!window.__xrobAppReady) {
-      show('The dashboard JavaScript did not finish loading. Refresh the page; if this continues, check the XROB add-on log and confirm that /api/health reports version 3.3.1.');
+      show('The dashboard JavaScript did not finish loading. Refresh the page; if this continues, check the XROB add-on log and confirm that /api/health reports version 3.3.2.');
     } else if (status && status.textContent === 'Connecting…') {
       show('The dashboard loaded, but the API did not respond within 12 seconds. Check the XROB add-on log, then retry.');
     }
@@ -6290,48 +6538,46 @@ function renderOverviewEnergy(data){
  const peakTime=data.forecast_peak_time?`Around ${esc(data.forecast_peak_time)}`:'Peak hour unavailable';
  const cloud=finite(data.forecast_cloud_pct)?`${Math.max(0,Math.min(100,Number(data.forecast_cloud_pct))).toFixed(0)}%`:'—';
  const daylight=finite(data.forecast_daylight_hours)?Math.max(0,Number(data.forecast_daylight_hours)):0;
- const daylightText=daylight?`${daylight.toLocaleString('en-GB',{maximumFractionDigits:1})} daylight hours modeled`:'Daylight duration unavailable';
+ const daylightValue=daylight?`${daylight.toLocaleString('en-GB',{maximumFractionDigits:1})} h`:'—';
  const capacityKw=finite(data.pv_capacity_kw)&&Number(data.pv_capacity_kw)>0?Number(data.pv_capacity_kw):null;
- const capacity=capacityKw!==null?`${capacityKw.toFixed(2)} kWp array`:'PV array capacity not configured';
+ const capacity=capacityKw!==null?`${capacityKw.toFixed(2)} kWp array`:'Array capacity not configured';
  const peakKw=finite(data.forecast_peak_kw)?Math.max(0,Number(data.forecast_peak_kw)):null;
  const peakShare=peakKw!==null&&capacityKw!==null?peakKw/capacityKw*100:null;
  const peakShareWidth=peakShare===null?0:Math.max(0,Math.min(100,peakShare));
- const peakShareLabel=peakShare===null?'Array rating unavailable':`${Math.round(peakShare)}% of array rating`;
  const cloudPct=finite(data.forecast_cloud_pct)?Math.max(0,Math.min(100,Number(data.forecast_cloud_pct))):null;
- const cloudWidth=cloudPct===null?0:cloudPct;
- const cloudInsight=cloudPct===null?'Cloud estimate unavailable':cloudPct<=10?'Mostly clear daylight':cloudPct<=45?'Some cloud cover':'Cloudier daylight';
+ const cloudInsight=cloudPct===null?'Cloud estimate unavailable':cloudPct<=10?'Mostly clear daylight':cloudPct<=45?'Some cloud':'Cloudier';
  const dateLabel=data.forecast_date?formatDate(data.forecast_date):'Tomorrow';
+ const peakShareLabel=peakShare===null?'Array rating unavailable':`${Math.round(peakShare)}% of array rating`;
  host.innerHTML=`<article class="solar-outlook-card" aria-label="Estimated solar outlook for ${esc(dateLabel)}">
   <div class="solar-outlook-main">
-   <div class="solar-outlook-orb" aria-hidden="true"><span>☀️</span><i></i></div>
    <div class="solar-outlook-primary">
-    <div class="solar-outlook-kicker"><span>🌤️ TOMORROW'S ESTIMATE</span><b>WEATHER-BASED</b></div>
-    <div class="solar-outlook-energy"><strong>${estimate}</strong><span>kWh</span></div>
-    <p>Expected solar energy across the modeled daylight hours.</p>
-    <div class="solar-outlook-capacity"><span>⚡ ${esc(capacity)}</span><time datetime="${esc(data.forecast_date||'')}">${esc(dateLabel)}</time></div>
-    <div class="solar-outlook-peak-rating" aria-label="${esc(peakShareLabel)}"><div><span>Peak vs. array rating</span><b>${esc(peakShareLabel)}</b></div><span class="solar-outlook-rating-track"><i style="width:${peakShareWidth.toFixed(1)}%"></i></span></div>
+    <div class="solar-outlook-kicker"><span>☀️ WEATHER-BASED SOLAR ESTIMATE</span><time datetime="${esc(data.forecast_date||'')}">${esc(dateLabel)}</time></div>
+    <div class="solar-outlook-energy"><strong>${estimate}</strong><span>kWh expected</span></div>
+    <p>Weather-based estimate for tomorrow. This is not a live production reading.</p>
+    <div class="solar-outlook-capacity"><span>PV system · ${esc(capacity)}</span><span>Peak ${peak}</span></div>
+    <div class="solar-outlook-peak-rating"><div><span>Forecast peak vs. array rating</span><b>${esc(peakShareLabel)}</b></div><span class="solar-outlook-rating-track"><i style="width:${peakShareWidth.toFixed(1)}%"></i></span></div>
    </div>
   </div>
-  <div class="solar-outlook-metrics">
-   <div class="solar-outlook-metric peak"><span class="solar-outlook-metric-icon" aria-hidden="true">⚡</span><div><small>Strongest solar hour</small><b>${peak}</b><em>${peakTime}</em></div></div>
-   <div class="solar-outlook-metric cloud"><span class="solar-outlook-metric-icon" aria-hidden="true">☁️</span><div><small>Daylight cloud cover</small><b>${cloud}</b><em>${esc(cloudInsight)}</em><span class="solar-outlook-cloud-track" aria-hidden="true"><i style="width:${cloudWidth.toFixed(1)}%"></i></span></div></div>
-   <div class="solar-outlook-metric daylight"><span class="solar-outlook-metric-icon" aria-hidden="true">🌅</span><div><small>Available daylight</small><b>${daylight?`${daylight.toLocaleString('en-GB',{maximumFractionDigits:1})} h`:'—'}</b><em>${esc(daylightText)}</em></div></div>
+  <div class="solar-outlook-metrics" aria-label="Tomorrow’s forecast details">
+   <div class="solar-outlook-metric peak"><span class="solar-outlook-metric-icon" aria-hidden="true">⚡</span><div><small>Peak time</small><b>${esc(peakTime)}</b></div></div>
+   <div class="solar-outlook-metric cloud"><span class="solar-outlook-metric-icon" aria-hidden="true">☁️</span><div><small>Cloud cover</small><b>${cloud}</b><em>${esc(cloudInsight)}</em><span class="solar-outlook-cloud-track" aria-hidden="true"><i style="width:${cloudPct===null?0:cloudPct.toFixed(1)}%"></i></span></div></div>
+   <div class="solar-outlook-metric daylight"><span class="solar-outlook-metric-icon" aria-hidden="true">🌅</span><div><small>Daylight</small><b>${daylightValue}</b><em>${daylight?'Daylight hours modeled':'Daylight estimate unavailable'}</em></div></div>
   </div>
-  <div class="solar-outlook-footer"><span><i aria-hidden="true"></i> Estimated output · Not live production</span><button type="button" class="solar-outlook-open" data-go="energy">Hourly outlook <span aria-hidden="true">↗</span></button></div>
+  <div class="solar-outlook-footer"><span><i aria-hidden="true"></i> Estimated output · Not live production</span><button type="button" class="solar-outlook-open" data-go="energy">View hourly forecast <span aria-hidden="true">↗</span></button></div>
  </article>`;
 }
 function renderTodayAgenda(agenda){
  const host=$('#today-agenda');if(!host)return;
  const items=Array.isArray(agenda?.items)?agenda.items:[];
  const sections=[
-  {title:'Needs attention',hint:'Due or waiting for confirmation',items:items.filter(x=>['overdue','due','pending'].includes(x.status)),limit:4},
-  {title:'Coming up',hint:'Next appointments and reminders',items:items.filter(x=>['scheduled','upcoming'].includes(x.status)),limit:3},
-  {title:'Completed',hint:'Recently handled today',items:items.filter(x=>x.status==='completed'),limit:2}
+  {title:'Needs attention',hint:'Due or waiting for confirmation',items:items.filter(x=>['overdue','due','pending'].includes(x.status)),limit:2},
+  {title:'Coming up',hint:'Next appointments and reminders',items:items.filter(x=>['scheduled','upcoming'].includes(x.status)),limit:2},
+  {title:'Completed',hint:'Recently handled today',items:items.filter(x=>x.status==='completed'),limit:1}
  ];
  const actionFor=x=>{
   const id=Number(x.id);
-  if(x.type==='routine'&&id)return `<span class="action-group"><button type="button" class="mini-btn success" data-complete="${id}">Done</button><button type="button" class="mini-btn" data-tomorrow="${id}">Tomorrow</button><button type="button" class="mini-btn" data-skip-routine="${id}">Skip this time</button></span>`;
-  if(x.type==='task'&&id)return `<button type="button" class="mini-btn success" data-taskdone="${id}">Done</button>`;
+  if(x.type==='routine'&&id&&x.status!=='completed')return `<span class="action-group"><button type="button" class="mini-btn success" data-complete="${id}">Done</button><button type="button" class="mini-btn" data-tomorrow="${id}">Later</button><button type="button" class="mini-btn" data-skip-routine="${id}" title="Skip this time">Skip</button></span>`;
+  if(x.type==='task'&&id&&x.status!=='completed')return `<button type="button" class="mini-btn success" data-taskdone="${id}">Done</button>`;
   if(x.type==='bill'&&id)return `<button type="button" class="mini-btn" data-pay="${id}">Mark paid</button>`;
   if(x.type==='meal'&&x.status==='pending'&&id)return `<span class="action-group"><button type="button" class="mini-btn success" data-meal-confirm="${id}" data-meal-decision="yes">I ate it</button><button type="button" class="mini-btn" data-meal-confirm="${id}" data-meal-decision="no">Move</button></span>`;
   if(x.type==='meal'&&x.status==='completed'&&id)return `<button type="button" class="mini-btn" data-meal-confirm="${id}" data-meal-decision="undo">Undo eaten</button>`;
