@@ -8241,9 +8241,9 @@ body{background:radial-gradient(ellipse at 52% -26%,rgba(88,157,104,.15),transpa
 
 
 
-/* XROB 3.6.1 inline design layer start */
+/* XROB 3.7.0 inline design layer start */
 /*
- * XROB Assistant 3.6.1 — unified visual foundation.
+ * XROB Assistant 3.7.0 — unified visual foundation.
  * This final, versioned layer intentionally sits after the legacy dashboard CSS:
  * shared tokens and responsive component rules are centralized here while the
  * established page markup and application behavior remain untouched.
@@ -8928,7 +8928,7 @@ body {
 }
 
 /* -------------------------------------------------------------------------
-   3.6.1 visual rebuild pass 2
+   3.7.0 visual rebuild pass 2
    Retains the existing data/render hooks while rebuilding the page hierarchy.
    ------------------------------------------------------------------------- */
 :root {
@@ -9457,6 +9457,33 @@ body {
     max-height: min(48vh, 360px) !important;
   }
 }
+
+/* XROB 3.7.0 — consistent top-aligned field labels across every workspace page. */
+#main-content .page label:not(.sr-only):not(.form-checkbox):not(.routine-option-toggle):not(.rollover-toggle):not(.weekday-exclude-option):not(.meal-empty-reminder-option):not(.switch-control):not(.shopping-row label),
+#modal #modal-form>label:not(.sr-only):not(.form-checkbox){
+  display:flex!important;
+  flex-direction:column!important;
+  align-items:stretch!important;
+  justify-content:flex-start!important;
+  text-align:left!important;
+  gap:6px!important;
+  min-width:0;
+}
+#main-content .page .shopping-row label{
+  display:flex!important;
+  flex-direction:row!important;
+  align-items:center!important;
+  justify-content:flex-start!important;
+  text-align:left!important;
+  gap:9px!important;
+}
+#main-content .page label>input:not([type="checkbox"]):not([type="radio"]),
+#main-content .page label>select,
+#main-content .page label>textarea,
+#modal #modal-form>label>input,
+#modal #modal-form>label>select,
+#modal #modal-form>label>textarea{max-width:100%;min-width:0;}
+#main-content .page label>small,#modal #modal-form>label>small{display:block;text-align:left;line-height:1.45;}
 </style>
 
 </head>
@@ -9465,7 +9492,7 @@ body {
 <div id="boot-error" class="boot-error" role="alert" hidden><div><strong>Dashboard connection problem</strong><span id="boot-error-message">The app has not finished starting.</span></div><button id="boot-retry" type="button">Retry connection</button></div>
 <noscript><div class="boot-error">JavaScript is required to use XROB Assistant. Enable JavaScript and reload this page.</div></noscript>
 <header><div><p class="eyebrow">PERSONAL CONTROL CENTER</p><h1 id="page-title">Good day.</h1><p class="muted" id="today-label"></p></div><div class="header-right"><button class="mikasa-header-shortcut" data-go="mikasa" type="button"><img data-mikasa-avatar alt="Mikasa"/> Chat with Mikasa <span>↗</span></button><span class="local-pill">● Local database</span><button class="mini-btn" id="logout-button" type="button" hidden>Log out</button></div></header>
-<section class="page active ovx-page" id="overview" data-overview-version="3.6.1">
+<section class="page active ovx-page" id="overview" data-overview-version="3.7.0">
  <div class="ovx-dashboard-intro">
   <div class="ovx-dashboard-intro-copy"><span class="ovx-dashboard-eyebrow">TODAY AT A GLANCE</span><p>One clear view of today, your priorities and your home energy.</p></div>
   <button type="button" class="ovx-dashboard-action" data-go="calendar"><span aria-hidden="true">＋</span> Plan your day</button>
@@ -9758,8 +9785,8 @@ body {
  <div class="settings-category-content"><article class="panel iphone-nfc-settings-panel"><div class="panel-head"><div><h3>📱 iPhone NFC setup</h3><p class="muted">One routine, one sticker, one URL. No token, headers or JSON to configure in Shortcuts.</p></div><span class="tag" id="iphone-nfc-settings-status">Loading…</span></div><div class="iphone-nfc-steps"><b>Set up each sticker once</b><ol><li>In <b>Routines</b>, edit a routine, enter a short NFC label and save.</li><li>On that routine card, tap <b>📱 Copy scan URL</b>.</li><li>On iPhone, open <b>Shortcuts → Automation → NFC</b>, scan the sticker, add <b>Get Contents of URL</b> and paste the copied URL. Leave the method as <b>GET</b>.</li></ol><p class="muted">Save the automation and turn off <b>Ask Before Running</b> when iOS offers it. Repeat for each routine sticker. That's it—scanning the sticker completes the linked routine. Manual Done buttons still work.</p></div><div class="settings-save-row"><span class="muted">Each scan URL is signed for one routine. Rotating the security key invalidates previously copied URLs.</span><button class="mini-btn danger-btn" id="iphone-nfc-rotate" type="button">Rotate NFC links</button></div></article></div>
 </details>
 </section><section class="page app-about-page" id="app-info">
- <div class="section-head about-heading"><div><p class="eyebrow">XROB ASSISTANT · RELEASE 3.6.1</p><h2>App guide &amp; help</h2><p class="muted">What each area does, what it stores and how its automation works. Open only the section you need.</p></div><button class="secondary" data-go="settings" type="button">← Back to Settings</button></div>
- <article class="panel about-hero"><div class="about-logo"><img src="/static/xrob-logo.png" alt="XROB Assistant"/></div><div class="about-hero-copy"><span class="tag good">Version 3.6.1</span><h3>XROB Assistant</h3><p>A local-first personal manager for your schedule, routines, meals, fitness, bills, finances and home energy. Mikasa connects the sections through validated actions.</p><div class="about-feature-pills"><span>Local SQLite data</span><span>Telegram companion</span><span>Home Assistant integration</span><span>iPhone Shortcuts NFC</span></div></div></article>
+ <div class="section-head about-heading"><div><p class="eyebrow">XROB ASSISTANT · RELEASE 3.7.0</p><h2>App guide &amp; help</h2><p class="muted">What each area does, what it stores and how its automation works. Open only the section you need.</p></div><button class="secondary" data-go="settings" type="button">← Back to Settings</button></div>
+ <article class="panel about-hero"><div class="about-logo"><img src="/static/xrob-logo.png" alt="XROB Assistant"/></div><div class="about-hero-copy"><span class="tag good">Version 3.7.0</span><h3>XROB Assistant</h3><p>A local-first personal manager for your schedule, routines, meals, fitness, bills, finances and home energy. Mikasa connects the sections through validated actions.</p><div class="about-feature-pills"><span>Local SQLite data</span><span>Telegram companion</span><span>Home Assistant integration</span><span>iPhone Shortcuts NFC</span></div></div></article>
  <details class="settings-category-accordion about-guide-section"><summary class="settings-category-heading"><span class="settings-category-index">01</span><div><p class="eyebrow">START HERE</p><h3>🏠 Overview</h3><p class="muted">Your daily dashboard and at-a-glance cards.</p></div><span class="settings-chevron">⌄</span></summary><div class="settings-category-content"><p><b>What it does:</b> Combines today's agenda, plate, financial snapshot, fitness, tomorrow's solar forecast and daily progress.</p><p><b>How it works:</b> It refreshes from the XROB API and shows previously loaded values if one optional data source is temporarily unavailable. The agenda is the single place for due planner items and meal-preparation reminders, including the Snooze and Tomorrow actions.</p><p><b>Logic:</b> Financial week runs Thursday through Wednesday. The full transaction history is kept in Financials, where two entries are visible at a time and older entries are available by scrolling.</p></div></details>
  <details class="settings-category-accordion about-guide-section"><summary class="settings-category-heading"><span class="settings-category-index">02</span><div><p class="eyebrow">SCHEDULING</p><h3>📅 Planner</h3><p class="muted">Events, tasks, appointments and productivity reviews.</p></div><span class="settings-chevron">⌄</span></summary><div class="settings-category-content"><p><b>What it does:</b> Shows a calendar, selected-day agenda, tasks and productivity check-ins.</p><p><b>How it works:</b> Events use start/end times; tasks have due dates and completion status. The weekly productivity review and evening recap are previews of locally calculated summaries. Scheduled Telegram delivery is optional in Settings.</p><p><b>Logic:</b> A completed task stays in history; overdue tasks remain visible until completed or rescheduled.</p></div></details>
  <details class="settings-category-accordion about-guide-section"><summary class="settings-category-heading"><span class="settings-category-index">03</span><div><p class="eyebrow">HABITS</p><h3>↻ Routines</h3><p class="muted">Repeatable habits, schedules and optional NFC checks.</p></div><span class="settings-chevron">⌄</span></summary><div class="settings-category-content"><p><b>What it does:</b> Tracks recurring personal routines and routines managed by Mikasa, with completion history and optional reminders.</p><p><b>How it works:</b> Each routine has an interval, next due date and optional late reminder. “Keep scheduled day” preserves the original cycle when completed late. “Tomorrow” changes only the next due date; “Skip this time” advances to the next scheduled occurrence without marking it done.</p><p><b>iPhone NFC:</b> Add a short NFC label, save the routine and tap <b>Copy scan URL</b>. Create an iPhone Shortcuts NFC automation, add <b>Get Contents of URL</b> and paste the single copied URL; leave the method as GET. This does not use Home Assistant tag events.</p></div></details>
@@ -9783,7 +9810,7 @@ body {
 </section>
 <button aria-controls="mikasa-widget-panel" aria-expanded="false" aria-label="Open chat with Mikasa" class="mikasa-widget-toggle" id="mikasa-widget-toggle" type="button"><img data-mikasa-avatar alt="Mikasa"/><span class="widget-status-dot"></span><span>Chat with Mikasa</span></button>
 </aside>
-<div aria-labelledby="modal-title" aria-modal="true" class="modal hidden" id="modal" role="dialog"><div class="modal-card"><div class="panel-head"><h3 id="modal-title">Add</h3><button aria-label="Cancel and close" class="icon-btn" id="modal-close" title="Cancel" type="button">✕</button></div><form class="form" id="modal-form"></form></div></div><div aria-atomic="true" aria-live="polite" class="toast" id="toast" role="status"></div></div><script id="xrob-app-bundle" data-version="3.6.1">
+<div aria-labelledby="modal-title" aria-modal="true" class="modal hidden" id="modal" role="dialog"><div class="modal-card"><div class="panel-head"><h3 id="modal-title">Add</h3><button aria-label="Cancel and close" class="icon-btn" id="modal-close" title="Cancel" type="button">✕</button></div><form class="form" id="modal-form"></form></div></div><div aria-atomic="true" aria-live="polite" class="toast" id="toast" role="status"></div></div><script id="xrob-app-bundle" data-version="3.7.0">
 /* XROB Assistant 3.0.6 · premium dashboard, finance analysis and responsive components */
 
 if (location.pathname === '/login') {
@@ -9841,7 +9868,7 @@ if (location.pathname === '/login') {
   };
   window.__xrobBootTimer = window.setTimeout(() => {
     if (!window.__xrobAppReady) {
-      show('The dashboard JavaScript did not finish loading. Refresh the page; if this continues, check the XROB add-on log and confirm that /api/health reports version 3.6.1.');
+      show('The dashboard JavaScript did not finish loading. Refresh the page; if this continues, check the XROB add-on log and confirm that /api/health reports version 3.7.0.');
     } else if (status && status.textContent === 'Connecting…') {
       show('The dashboard loaded, but the API did not respond within 12 seconds. Check the XROB add-on log, then retry.');
     }
@@ -11638,21 +11665,33 @@ async function loadSystemDiagnostics(){
   const storageStatus=String(data.storage_status||'unknown');
   if(tag){tag.textContent=healthy?'All systems operational':data.ready?'Attention required':'Starting / degraded';tag.className=`tag ${healthy?'good':'warn'}`}
   const free=data.free_disk_bytes==null?'Unavailable':humanBytes(data.free_disk_bytes);
-  const tasks=Object.entries(data.background_tasks||{}).map(([name,status])=>`${name}: ${status}`).join(' · ')||'Not reported';
+  const storageUsage=data.storage_total_bytes?`${humanBytes(data.storage_used_bytes)} used / ${humanBytes(data.storage_total_bytes)} · ${Number(data.free_disk_percent||0).toFixed(1)}% free`:'Capacity unavailable';
+  const workers=Object.entries(data.worker_health||{}).map(([name,worker])=>{
+   const pulse=worker.heartbeat_age_seconds==null?'no heartbeat':`${Number(worker.heartbeat_age_seconds)}s heartbeat`;
+   const success=worker.last_success_age_seconds==null?'no successful cycle':`success ${Number(worker.last_success_age_seconds)}s ago`;
+   const error=worker.last_error?` · ${String(worker.last_error).slice(0,120)}`:'';
+   return `${name}: ${worker.status||'unknown'} · ${worker.phase||'—'} · ${pulse} · ${success} · ${Number(worker.restart_count||0)} restarts${error}`;
+  }).join(' | ')||Object.entries(data.background_tasks||{}).map(([name,status])=>`${name}: ${status}`).join(' · ')||'Not reported';
   const verify=data.last_backup_verification;
+  const dbResponse=data.database_connection_ms==null?'Unavailable':`${Number(data.database_connection_ms).toFixed(2)} ms`;
+  const dbCheck=data.database_check_ms==null?'Unavailable':`${Number(data.database_check_ms).toFixed(2)} ms`;
+  const journalSize=Number(data.database_wal_size_bytes||0)+Number(data.database_shm_size_bytes||0);
   const cards=[
    ['Application',`XROB ${esc(data.app_version)} · ${esc(data.release_channel)} · ${data.ready?'Ready':'Not ready'}`],
    ['Mikasa API',`${esc(data.persona_version)} · ${data.persona_status==='healthy'?'Healthy':'Check needed'}`],
    ['Database',`${data.database_status==='healthy'?'Healthy':'Check needed'} · ${esc(data.database_integrity)}`],
-   ['Database size',humanBytes(data.database_size_bytes)],
+   ['Database response',dbResponse],
+   ['Integrity check',dbCheck],
+   ['Database size',`${humanBytes(data.database_size_bytes)} · WAL/SHM ${humanBytes(journalSize)}`],
    ['SQLite',esc(data.sqlite_version)],
    ['Free storage',`${free} · ${esc(storageStatus)}`],
+   ['Storage capacity',storageUsage],
    ['Backups',`${Number(data.backup_count||0)} saved · ${data.automatic_backups_enabled?'daily on':'daily off'}`],
    ['Latest snapshot',esc(data.latest_backup_modified||'Not created yet')],
    ['Restore test',verify?.restorable?`Passed · ${Number(verify.tables_verified||0)} tables`:'Not tested yet'],
    ['Telegram',data.telegram_configured?'Configured':'Not configured'],
    ['Login',data.authentication_enabled?`Protected · ${Number(data.active_sessions||0)} active session(s)`:'Not configured'],
-   ['Background services',esc(tasks)],
+   ['Worker heartbeats',esc(workers)],
    ['App uptime start',esc(data.started_at||'Not available')],
    ['Requests served',String(Number(data.request_count||0))]
   ];
