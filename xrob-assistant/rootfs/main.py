@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.5.1'
+APP_VERSION = '3.6.0'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -51,8 +51,10 @@ SESSION_MAX_AGE_SECONDS = 12 * 60 * 60
 _AUTH_ATTEMPTS: dict[str, list[float]] = {}
 _AUTH_ATTEMPT_BUCKET_LIMIT = 2048
 _AUTH_SESSION_TOKEN_PATTERN = re.compile(r'^[A-Za-z0-9_-]{40,100}$')
+MAX_REQUEST_BODY_BYTES = 16 * 1024 * 1024
+_AUTH_MUTATING_METHODS = {'POST', 'PUT', 'PATCH', 'DELETE'}
 _SYSTEM_NOTIFY_LAST: dict[str, float] = {}
-SYSTEM_RUNTIME: dict[str, Any] = {'started_at': None, 'ready': False, 'background_tasks': {}, 'last_backup_verification': None, 'request_count': 0, 'last_request_at': None}
+SYSTEM_RUNTIME: dict[str, Any] = {'started_at': None, 'started_monotonic': None, 'ready': False, 'background_tasks': {}, 'background_worker_failures': {}, 'last_background_failure': None, 'last_backup_verification': None, 'request_count': 0, 'last_request_at': None, 'last_request_duration_ms': None, 'total_request_duration_ms': 0.0, 'slow_request_count': 0}
 _SESSION_SECRET_LOCK = threading.Lock()
 _SESSION_SECRET_CACHE: bytes | None = None
 _LOGGER = logging.getLogger('xrob.system')
@@ -64,6 +66,89 @@ if not _LOGGER.handlers:
         _LOGGER.addHandler(_handler)
     except OSError:
         pass
+
+def _record_background_failure(name: str, exc: BaseException) -> None:
+    """Keep a small, non-sensitive summary of worker failures for diagnostics."""
+    failures = SYSTEM_RUNTIME.setdefault('background_worker_failures', {})
+    failures[name] = int(failures.get(name, 0) or 0) + 1
+    SYSTEM_RUNTIME['last_background_failure'] = {
+        'name': str(name)[:80],
+        'at': datetime.now().astimezone().isoformat(timespec='seconds'),
+        'error_type': type(exc).__name__[:80],
+        'failure_count': failures[name],
+    }
+
+
+def _process_rss_bytes() -> int | None:
+    """Read resident memory on Linux without requiring an optional dependency."""
+    try:
+        for line in Path('/proc/self/status').read_text(encoding='ascii', errors='ignore').splitlines():
+            if line.startswith('VmRSS:'):
+                parts = line.split()
+                return int(parts[1]) * 1024 if len(parts) >= 2 else None
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def _same_origin_request(request: Request) -> bool:
+    """Validate browser Origin when supplied; non-browser clients may omit it."""
+    origin = str(request.headers.get('origin') or '').strip()
+    if not origin:
+        return True
+    try:
+        parsed = urlparse(origin)
+        host = str(request.headers.get('host') or '').strip()
+        request_scheme = str(request.url.scheme or '').casefold()
+        return (
+            parsed.scheme in {'http', 'https'}
+            and parsed.scheme.casefold() == request_scheme
+            and bool(parsed.netloc)
+            and parsed.path in {'', '/'}
+            and not parsed.params and not parsed.query and not parsed.fragment
+            and parsed.username is None and parsed.password is None
+            and hmac.compare_digest(parsed.netloc.casefold(), host.casefold())
+        )
+    except (TypeError, ValueError):
+        return False
+
+
+def _security_policy_for_request(request: Request) -> str:
+    script_sources = ["'self'"]
+    if request.url.path in {'/', '/login'}:
+        try:
+            page = (WWW / 'index.html').read_bytes()
+            inline_scripts = re.findall(rb'<script\b([^>]*)>(.*?)</script\s*>', page, flags=re.I | re.S)
+            for attributes, script_body in inline_scripts:
+                if re.search(rb'\bsrc\s*=', attributes, flags=re.I) or not script_body.strip():
+                    continue
+                digest = base64.b64encode(hashlib.sha256(script_body).digest()).decode('ascii')
+                script_sources.append(f"'sha256-{digest}'")
+        except OSError:
+            pass
+    return (
+        "default-src 'self'; script-src " + ' '.join(script_sources) + "; "
+        "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
+        "font-src 'self' data:; manifest-src 'self'; media-src 'self' blob:; "
+        "form-action 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'"
+    )
+
+
+def _apply_security_headers(request: Request, response: Response) -> Response:
+    """Apply the same browser security policy to normal and early-return responses."""
+    response.headers.setdefault('X-Content-Type-Options', 'nosniff')
+    response.headers.setdefault('Referrer-Policy', 'same-origin')
+    response.headers.setdefault('X-Frame-Options', 'SAMEORIGIN')
+    response.headers.setdefault('X-Permitted-Cross-Domain-Policies', 'none')
+    response.headers.setdefault('X-Download-Options', 'noopen')
+    response.headers.setdefault('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
+    response.headers['Content-Security-Policy'] = _security_policy_for_request(request)
+    if request.url.path == '/' or request.url.path == '/login' or request.url.path.startswith('/api/'):
+        response.headers['Cache-Control'] = 'no-store'
+        response.headers.setdefault('Pragma', 'no-cache')
+        response.headers.setdefault('Vary', 'Cookie')
+    return response
+
 
 _MIKASA_ENGINE_REQUIRED_API = (
     'configure', 'MIKASA_PERSONA_ENGINE_VERSION', 'MIKASA_ENGINE_EXPORTS',
@@ -1513,6 +1598,7 @@ async def _supervise_background_service(name: str, worker, *, retry_delay: float
             raise
         except Exception as exc:
             SYSTEM_RUNTIME.setdefault('background_tasks', {})[name] = 'recovering'
+            _record_background_failure(name, exc)
             _record_system_event('error', 'background-task', f'Background service {name} failed; retrying.', f'{type(exc).__name__}: {exc}')
             _LOGGER.exception('Background service %s failed; retrying in %.0f seconds', name, retry_delay)
             try:
@@ -1558,6 +1644,7 @@ async def lifespan(app):
     elif TOKEN:
         _LOGGER.warning('Telegram token is set but allowed chat ID is empty; bot disabled for safety.')
     SYSTEM_RUNTIME['started_at'] = datetime.now().astimezone().isoformat(timespec='seconds')
+    SYSTEM_RUNTIME['started_monotonic'] = clock.monotonic()
     SYSTEM_RUNTIME['ready'] = False
     SYSTEM_RUNTIME['background_tasks'] = {task.get_name(): 'running' for task in background}
     for task in background:
@@ -1568,6 +1655,7 @@ async def lifespan(app):
             error = done.exception()
             if error is not None:
                 SYSTEM_RUNTIME['background_tasks'][task_name] = 'failed'
+                _record_background_failure(task_name, error)
                 _record_system_event('error', 'background-task', f'Background service {task_name} stopped unexpectedly.', f'{type(error).__name__}: {error}')
                 _LOGGER.error('Background service %s stopped unexpectedly', task_name, exc_info=(type(error), error, error.__traceback__))
                 try:
@@ -1598,52 +1686,56 @@ app.mount('/static', StaticFiles(directory=WWW), name='static')
 
 @app.middleware('http')
 async def add_security_and_cache_headers(request, call_next):
+    started = clock.perf_counter()
     SYSTEM_RUNTIME['request_count'] = int(SYSTEM_RUNTIME.get('request_count') or 0) + 1
     SYSTEM_RUNTIME['last_request_at'] = datetime.now().astimezone().isoformat(timespec='seconds')
-    if AUTH_ENABLED:
-        path = request.url.path
-        allowed = path in {'/login', '/healthz', '/readyz', '/api/auth/login', '/api/auth/session', '/api/routines/nfc/iphone/complete'} or path.startswith('/api/routines/nfc/iphone/scan/') or path.startswith('/static/')
+    path = request.url.path
+    response = None
+
+    content_length = request.headers.get('content-length')
+    if content_length:
+        try:
+            if int(content_length) > MAX_REQUEST_BODY_BYTES:
+                response = JSONResponse({'detail': 'Request body is too large.'}, status_code=413)
+        except ValueError:
+            response = JSONResponse({'detail': 'Invalid Content-Length header.'}, status_code=400)
+
+    # Cookie-authenticated mutations are same-origin only when a browser sends
+    # an Origin header. CLI/automation clients without Origin remain supported.
+    if response is None and AUTH_ENABLED and path.startswith('/api/') and request.method in _AUTH_MUTATING_METHODS:
+        if not _same_origin_request(request):
+            response = JSONResponse({'detail': 'Cross-origin request blocked.'}, status_code=403)
+
+    if response is None and AUTH_ENABLED:
+        allowed = (
+            path in {'/login', '/healthz', '/readyz', '/api/auth/login', '/api/auth/session',
+                     '/api/routines/nfc/iphone/complete'}
+            or path.startswith('/api/routines/nfc/iphone/scan/')
+            or path.startswith('/static/')
+        )
         authenticated = _validate_auth_session(request.cookies.get(SESSION_COOKIE_NAME))
         if not allowed and not authenticated:
             if path == '/' or (not path.startswith('/api/') and request.method == 'GET'):
-                return RedirectResponse('/login', status_code=303)
-            return JSONResponse({'detail': 'Authentication required.'}, status_code=401)
-        if path == '/login' and authenticated:
-            return RedirectResponse('/', status_code=303)
-    try:
-        response = await call_next(request)
-    except Exception:
-        # The registered exception handler logs and reports the error; middleware
-        # still allows Starlette's error handling to produce the 500 response.
-        raise
-    response.headers.setdefault('X-Content-Type-Options', 'nosniff')
-    response.headers.setdefault('Referrer-Policy', 'same-origin')
-    response.headers.setdefault('X-Frame-Options', 'SAMEORIGIN')
-    response.headers.setdefault('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
-    # Hash the exact inline application bundle served in index.html. This keeps
-    # the preferred single-file dashboard while avoiding the unsafe-inline CSP
-    # escape hatch and the stale, manually copied hash that caused 2.0.0 boot issues.
-    script_sources = ["'self'"]
-    if request.url.path in {'/', '/login'}:
+                response = RedirectResponse('/login', status_code=303)
+            else:
+                response = JSONResponse({'detail': 'Authentication required.'}, status_code=401)
+        elif path == '/login' and authenticated:
+            response = RedirectResponse('/', status_code=303)
+
+    if response is None:
         try:
-            page = (WWW / 'index.html').read_bytes()
-            inline_scripts = re.findall(rb'<script\b([^>]*)>(.*?)</script\s*>', page, flags=re.I | re.S)
-            for attributes, script_body in inline_scripts:
-                if re.search(rb'\bsrc\s*=', attributes, flags=re.I) or not script_body.strip():
-                    continue
-                digest = base64.b64encode(hashlib.sha256(script_body).digest()).decode('ascii')
-                script_sources.append(f"'sha256-{digest}'")
-        except OSError:
-            # The page route will return the normal file error; never weaken CSP.
-            pass
-    response.headers['Content-Security-Policy'] = (
-        "default-src 'self'; script-src " + ' '.join(script_sources) + "; "
-        "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
-        "object-src 'none'; base-uri 'self'; frame-ancestors 'self'"
-    )
-    if request.url.path == '/' or request.url.path.startswith('/api/'):
-        response.headers['Cache-Control'] = 'no-store'
-    return response
+            response = await call_next(request)
+        except Exception:
+            # Starlette/FastAPI still owns the exception response path.
+            raise
+
+    elapsed_ms = max(0.0, (clock.perf_counter() - started) * 1000.0)
+    SYSTEM_RUNTIME['last_request_duration_ms'] = round(elapsed_ms, 2)
+    SYSTEM_RUNTIME['total_request_duration_ms'] = float(SYSTEM_RUNTIME.get('total_request_duration_ms') or 0.0) + elapsed_ms
+    if elapsed_ms >= 1000.0:
+        SYSTEM_RUNTIME['slow_request_count'] = int(SYSTEM_RUNTIME.get('slow_request_count') or 0) + 1
+
+    return _apply_security_headers(request, response)
 
 
 @app.get('/login')
@@ -1838,6 +1930,7 @@ def health():
             'mikasa_persona_version': getattr(mikasa_persona, 'PERSONA_VERSION', 'unknown'),
             'mikasa_persona_source': MIKASA_PERSONA_SOURCE,
             'ready': snapshot['ready'], 'background_workers_ok': snapshot['background_workers_ok'],
+            'uptime_seconds': int(max(0.0, clock.monotonic() - float(SYSTEM_RUNTIME.get('started_monotonic') or clock.monotonic()))),
         }
     except Exception:
         raise HTTPException(503, 'Database check failed. See the add-on log for details.')
@@ -1910,6 +2003,20 @@ def system_diagnostics():
         'background_tasks': dict(SYSTEM_RUNTIME.get('background_tasks') or {}),
         'request_count': int(SYSTEM_RUNTIME.get('request_count') or 0),
         'last_request_at': SYSTEM_RUNTIME.get('last_request_at'),
+        'last_request_duration_ms': SYSTEM_RUNTIME.get('last_request_duration_ms'),
+        'average_request_duration_ms': round(float(SYSTEM_RUNTIME.get('total_request_duration_ms') or 0.0) / max(1, int(SYSTEM_RUNTIME.get('request_count') or 0)), 2),
+        'slow_request_count': int(SYSTEM_RUNTIME.get('slow_request_count') or 0),
+        'uptime_seconds': int(max(0.0, clock.monotonic() - float(SYSTEM_RUNTIME.get('started_monotonic') or clock.monotonic()))),
+        'process_rss_bytes': _process_rss_bytes(),
+        'background_worker_failures': dict(SYSTEM_RUNTIME.get('background_worker_failures') or {}),
+        'last_background_failure': SYSTEM_RUNTIME.get('last_background_failure'),
+        'security': {
+            'security_headers': 'enabled',
+            'content_security_policy': 'enabled',
+            'same_origin_mutations': bool(AUTH_ENABLED),
+            'login_rate_limit': '10 attempts / 5 minutes per client' if AUTH_ENABLED else 'login disabled',
+            'maximum_request_body_bytes': MAX_REQUEST_BODY_BYTES,
+        },
         'log_file': 'xrob_runtime.log' if (DATA / 'xrob_runtime.log').is_file() else None,
     }
 
