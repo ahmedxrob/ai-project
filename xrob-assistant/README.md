@@ -1,31 +1,31 @@
-# XROB Assistant 3.8.0
+# XROB Assistant 3.9.13
 
-## 3.8.0 — unified navigation and workspace design system
+A local-first Home Assistant add-on for planning, routines, meals, fitness, bills,
+financial tracking, home-energy monitoring, Telegram and the dedicated Mikasa assistant.
 
-This release builds on 3.7.0. It preserves the existing local-first planner, routines, meals, fitness, bills, finances, Mikasa, Telegram and Home Assistant energy behavior. No database schema migration is introduced.
+## Installation
 
-### Navigation redesign
+1. Copy this add-on folder into your Home Assistant add-ons directory.
+2. Refresh the local add-on store and install **XROB Assistant**.
+3. Configure the login credentials, timezone and optional Telegram settings.
+4. Start the add-on and open its web interface on port `8090`.
 
-- Moves the ten page destinations into a shared topbar instead of a tall left rail or fixed bottom dock.
-- Keeps every page name visible on desktop, tablet and mobile; mobile uses a compact two-row, five-column topbar.
-- Makes the topbar sticky at the top, with a clear active state and keyboard navigation matching its horizontal/compact layout.
-- Preserves the existing page IDs, `navigate(page)` handler, click targets, and page-specific load actions.
+## Data and backups
 
-### Unified visual system
+Application data is stored in `/config`. Existing databases are kept in place; this
+release does not require a schema migration. Automatic database backups retain the
+three newest verified snapshots by default. The `backup_retention` option can be
+configured from 3 to 60. An unverified backup never triggers deletion of older copies.
 
-- Defines one shared color, surface, border, radius and spacing token palette for every workspace.
-- Aligns page headings, section headings, panels, KPI cards, form controls, buttons, pills and status colors.
-- Normalizes card borders, radii, surfaces and shadows without replacing specialized energy-flow, calendar, meal-planner or chart layouts.
-- Adds responsive spacing and component sizing for desktop, tablet, mobile and narrow phones.
-- Keeps form labels above fields and preserves checkbox, switch and shopping-row interactions.
+## Premium interface update in 3.9.13
 
-### Reliability retained from 3.7.0
+The existing single-file dashboard now includes restrained card hover lighting, tactile
+button and tab feedback, staggered workspace transitions, softer dialog/toast motion,
+and loading skeleton shimmer. Pointer effects are enabled only for fine pointers, and
+all new motion respects the operating system reduced-motion preference. No frontend
+libraries or additional runtime dependencies are required.
 
-- Keeps worker heartbeats, stuck-worker recovery, request correlation IDs, SQLite/storage diagnostics, browser error reporting and the existing health endpoints.
-- Keeps the single-file HTML/CSS/JavaScript frontend and production `rootfs/requirements.txt` unchanged.
+## Runtime
 
-### Verification
-
-Run `pytest -q`. The suite includes real Chromium tests for page navigation, topbar position, all ten labels, mobile layout, keyboard navigation, form layout and horizontal overflow. Browser tests use the app's real frontend with deterministic mocked API responses; the backend regression suite runs separately. Install development tools with `pip install -r requirements-dev.txt`, then install Chromium using `python -m playwright install chromium` (or use a system Chromium executable).
-
-See `GITHUB_CHANGE_REPORT_3.8.0.md` for exact modified, added, removed, inspected and unchanged paths. Historical reports are retained.
+The add-on supports `amd64` and `aarch64`. The web dashboard is served locally by
+the add-on; the frontend remains a single HTML file with inline CSS and JavaScript.
