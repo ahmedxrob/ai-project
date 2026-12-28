@@ -6,17 +6,17 @@ import threading
 import time as clock
 import secrets, hmac, logging, tempfile, traceback, uuid
 from logging.handlers import RotatingFileHandler
-from fastapi.responses import RedirectResponse, HTMLResponse, JSONResponse
+from fastapi.responses import RedirectResponse, JSONResponse
 from datetime import datetime, date, timedelta, time
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, unquote, urlencode, urlparse
+from urllib.parse import urlparse
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.9.5'
+APP_VERSION = '3.9.11'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -41,7 +41,7 @@ _DATABASE_BACKUP_LOCK = threading.Lock()
 _MANUAL_BACKUP_LOCK = threading.Lock()
 _LAST_MANUAL_BACKUP_AT = 0.0
 MANUAL_BACKUP_COOLDOWN_SECONDS = 60
-DATABASE_BACKUP_RETENTION = max(3, min(60, int(os.getenv('XROB_BACKUP_RETENTION', '14') or '14')))
+DATABASE_BACKUP_RETENTION = max(3, min(60, int(os.getenv('XROB_BACKUP_RETENTION', '3') or '3')))
 AUTO_BACKUPS_ENABLED = os.getenv('XROB_AUTO_BACKUPS', 'true').strip().lower() in ('1','true','yes','on')
 LOGIN_USERNAME = os.getenv('XROB_LOGIN_USERNAME', '').strip()
 LOGIN_PASSWORD = os.getenv('XROB_LOGIN_PASSWORD', '')
@@ -642,19 +642,30 @@ def _migrate_legacy_bill_series(c: sqlite3.Connection) -> None:
 
 
 def _database_backup_files() -> list[Path]:
+    """Return readable regular backup files, tolerating cleanup races."""
     backup_dir = DB.parent / 'backups'
     if not backup_dir.is_dir():
         return []
-    return sorted(backup_dir.glob('xrob_assistant-*.db'), key=lambda path: path.stat().st_mtime, reverse=True)
+    files: list[tuple[float, Path]] = []
+    for path in backup_dir.glob('xrob_assistant-*.db'):
+        try:
+            if path.is_symlink() or not path.is_file():
+                continue
+            files.append((path.stat().st_mtime, path))
+        except OSError:
+            # Retention/cleanup can remove a file between glob and stat.
+            continue
+    return [path for _modified, path in sorted(files, key=lambda item: (item[0], item[1].name), reverse=True)]
 
 
 def _create_database_backup(*, force: bool = False) -> Path | None:
-    """Create a consistent SQLite snapshot using the online backup API.
+    """Create and restore-test a consistent SQLite snapshot.
 
-    Automatic startup snapshots are limited to one per local day. Manual
-    snapshots are always new. The newest 14 snapshots are retained.
+    The process-local lock serializes scheduled/manual backups. A temporary
+    destination is never exposed as a completed backup; it is atomically
+    renamed only after SQLite has finished and its quick integrity check passes.
     """
-    if not DB.is_file() or DB.stat().st_size <= 0:
+    if not DB.is_file() or DB.is_symlink() or DB.stat().st_size <= 0:
         return None
     backup_dir = DB.parent / 'backups'
     backup_dir.mkdir(parents=True, exist_ok=True)
@@ -663,60 +674,100 @@ def _create_database_backup(*, force: bool = False) -> Path | None:
         today_key = datetime.now().astimezone().strftime('%Y%m%d')
         todays = next((item for item in existing if item.name.startswith(f'xrob_assistant-{today_key}-')), None)
         if todays and not force:
-            # Refresh today's snapshot when the live database has changed since
-            # the previous one; a restart must never reuse a stale pre-migration copy.
+            # Refresh today's snapshot when the live DB or WAL has changed.
             try:
                 database_mtime = DB.stat().st_mtime
                 wal_path = Path(str(DB) + '-wal')
                 if wal_path.is_file():
                     database_mtime = max(database_mtime, wal_path.stat().st_mtime)
                 if todays.stat().st_mtime >= database_mtime:
-                    # Also verify a pre-existing same-day snapshot (for example,
-                    # one made before an earlier build added restore drills).
                     try:
                         _verify_database_backup(todays)
                         return todays
                     except Exception as verify_error:
-                        # Keep the suspect file for diagnostics, but make a new
-                        # verified snapshot rather than letting one bad backup
-                        # block all future automatic backups.
-                        _record_system_event('error', 'backup', f'Existing snapshot failed restore verification: {todays.name}', str(verify_error))
-                        _LOGGER.warning('Existing snapshot %s failed restore verification; creating a replacement.', todays.name)
+                        _record_system_event(
+                            'error', 'backup',
+                            f'Existing snapshot failed restore verification: {todays.name}',
+                            str(verify_error),
+                        )
+                        _LOGGER.warning(
+                            'Existing snapshot %s failed restore verification; creating a replacement.',
+                            todays.name,
+                        )
             except OSError:
                 pass
 
         stamp = datetime.now().astimezone().strftime('%Y%m%d-%H%M%S-%f')
         target = backup_dir / f'xrob_assistant-{stamp}.db'
         temporary = backup_dir / f'.{target.name}.tmp'
-        source = sqlite3.connect(str(DB), timeout=30)
-        destination = sqlite3.connect(str(temporary), timeout=30)
+        source: sqlite3.Connection | None = None
+        destination: sqlite3.Connection | None = None
+        promoted = False
         try:
+            source = sqlite3.connect(str(DB), timeout=30)
             source.execute('PRAGMA busy_timeout=30000')
+            destination = sqlite3.connect(str(temporary), timeout=30)
+            destination.execute('PRAGMA busy_timeout=30000')
             source.backup(destination, pages=256, sleep=0.05)
             check = destination.execute('PRAGMA quick_check').fetchone()
             if not check or str(check[0]).lower() != 'ok':
                 raise RuntimeError('The database backup did not pass SQLite quick_check.')
             destination.commit()
-        finally:
             destination.close()
+            destination = None
             source.close()
-        os.replace(temporary, target)
-        try:
-            verification = _verify_database_backup(target)
-            _record_system_event('info', 'backup', f'Backup created and restore-tested: {target.name}', json.dumps(verification))
-        except Exception as exc:
-            _record_system_event('error', 'backup', 'Backup restore verification failed.', str(exc))
-            _LOGGER.exception('Backup restore verification failed for %s', target.name)
-            raise
+            source = None
+            os.replace(temporary, target)
+            promoted = True
 
-        # Keep a bounded history. If pruning fails, retain the new good backup
-        # and log a warning rather than failing the user's main operation.
-        try:
-            for stale in _database_backup_files()[DATABASE_BACKUP_RETENTION:]:
-                stale.unlink(missing_ok=True)
-        except OSError as exc:
-            print(f'Database backup retention warning: {exc}', flush=True)
-        return target
+            try:
+                verification = _verify_database_backup(target)
+            except Exception as exc:
+                # Never leave an unverified snapshot at the head of the restore list.
+                target.unlink(missing_ok=True)
+                promoted = False
+                try:
+                    _record_system_event('error', 'backup', 'Backup restore verification failed.', str(exc))
+                except Exception:
+                    _LOGGER.exception('Could not record backup verification failure')
+                _LOGGER.exception('Backup restore verification failed for %s', target)
+                raise
+            try:
+                _record_system_event(
+                    'info', 'backup', f'Backup created and restore-tested: {target.name}',
+                    json.dumps(verification),
+                )
+            except Exception:
+                # A logging failure must not invalidate an already verified backup.
+                _LOGGER.exception('Could not record successful backup event for %s', target.name)
+
+            # Retention runs only after a verified new backup is in place.
+            try:
+                for stale in _database_backup_files()[DATABASE_BACKUP_RETENTION:]:
+                    try:
+                        stale.unlink(missing_ok=True)
+                    except OSError as exc:
+                        _LOGGER.warning('Could not prune old backup %s (%s)', stale.name, type(exc).__name__)
+            except OSError as exc:
+                _LOGGER.warning('Database backup retention scan failed (%s)', type(exc).__name__)
+            return target
+        finally:
+            if destination is not None:
+                try:
+                    destination.close()
+                except sqlite3.Error:
+                    _LOGGER.warning('Could not close temporary backup database cleanly')
+            if source is not None:
+                try:
+                    source.close()
+                except sqlite3.Error:
+                    _LOGGER.warning('Could not close source database after backup')
+            # Remove abandoned temp files on every failure path. If a target was
+            # promoted but failed verification it was already removed above.
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError as exc:
+                _LOGGER.warning('Could not remove incomplete backup temporary file (%s)', type(exc).__name__)
 
 
 def _latest_database_backup() -> Path | None:
@@ -732,10 +783,13 @@ def _verify_database_backup(backup_path: Path) -> dict[str, Any]:
     required_tables = {'tasks', 'events', 'telegram_state', 'finance_accounts'}
     with tempfile.TemporaryDirectory(prefix='.xrob-restore-test-', dir=str(backup_path.parent)) as temp_dir:
         restored_path = Path(temp_dir) / 'restored.db'
-        source = sqlite3.connect(str(backup_path), timeout=30)
-        restored = sqlite3.connect(str(restored_path), timeout=30)
+        source: sqlite3.Connection | None = None
+        restored: sqlite3.Connection | None = None
         try:
+            source = sqlite3.connect(str(backup_path), timeout=30)
             source.execute('PRAGMA busy_timeout=30000')
+            restored = sqlite3.connect(str(restored_path), timeout=30)
+            restored.execute('PRAGMA busy_timeout=30000')
             source.backup(restored, pages=256, sleep=0.05)
             integrity = restored.execute('PRAGMA quick_check').fetchone()
             if not integrity or str(integrity[0]).lower() != 'ok':
@@ -750,8 +804,10 @@ def _verify_database_backup(backup_path: Path) -> dict[str, Any]:
                 for table in sorted(required_tables)
             }
         finally:
-            restored.close()
-            source.close()
+            if restored is not None:
+                restored.close()
+            if source is not None:
+                source.close()
     result = {'restorable': True, 'integrity': 'ok', 'tables_verified': table_count, 'core_table_counts': core_table_counts, 'checked_at': datetime.now().astimezone().isoformat(timespec='seconds')}
     SYSTEM_RUNTIME['last_backup_verification'] = result
     return result
@@ -3779,15 +3835,6 @@ def _parse_ingredient_line(line: str) -> dict | None:
     unit = unit_map.get(unit, unit)
     category = _ingredient_category(name)
     return {'name': name, 'quantity': round(qty, 3), 'unit': unit, 'category': category}
-
-
-def _normalize_unit(quantity: float, unit: str) -> tuple[float, str]:
-    unit = (unit or '').strip().lower()
-    if unit == 'kg': return quantity * 1000, 'g'
-    if unit in ('l', 'cl'): return quantity * (1000 if unit == 'l' else 10), 'ml'
-    if unit == 'mg': return quantity / 1000, 'g'
-    if unit in ('piece', 'pc'): return quantity, 'pcs'
-    return quantity, unit
 
 
 def _ingredient_key(name: str) -> str:
