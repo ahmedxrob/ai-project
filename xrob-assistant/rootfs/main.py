@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.6.1'
+APP_VERSION = '3.7.0'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -52,7 +52,10 @@ _AUTH_ATTEMPTS: dict[str, list[float]] = {}
 _AUTH_ATTEMPT_BUCKET_LIMIT = 2048
 _AUTH_SESSION_TOKEN_PATTERN = re.compile(r'^[A-Za-z0-9_-]{40,100}$')
 _SYSTEM_NOTIFY_LAST: dict[str, float] = {}
-SYSTEM_RUNTIME: dict[str, Any] = {'started_at': None, 'ready': False, 'background_tasks': {}, 'last_backup_verification': None, 'request_count': 0, 'last_request_at': None}
+SYSTEM_RUNTIME: dict[str, Any] = {'started_at': None, 'ready': False, 'background_tasks': {}, 'worker_health': {}, 'last_backup_verification': None, 'request_count': 0, 'last_request_at': None}
+WORKER_HEARTBEAT_INTERVAL_SECONDS = max(5, min(60, int(os.getenv('XROB_WORKER_HEARTBEAT_SECONDS', '15') or '15')))
+WORKER_STALE_AFTER_SECONDS = max(60, min(1800, int(os.getenv('XROB_WORKER_STALE_SECONDS', '180') or '180')))
+WORKER_RECOVERY_TIMEOUT_SECONDS = 5
 _SESSION_SECRET_LOCK = threading.Lock()
 _SESSION_SECRET_CACHE: bytes | None = None
 _LOGGER = logging.getLogger('xrob.system')
@@ -1075,21 +1078,27 @@ async def _notify_mikasa_system_event(kind: str, summary: str, *, dedupe_key: st
 
 async def _automatic_backup_loop() -> None:
     while True:
-        await asyncio.sleep(900)
-        if not AUTO_BACKUPS_ENABLED:
-            continue
-        try:
-            today_prefix = datetime.now().astimezone().strftime('xrob_assistant-%Y%m%d-')
-            if not any(path.name.startswith(today_prefix) for path in _database_backup_files()):
-                backup = _create_database_backup(force=False)
-                if backup:
-                    await _notify_mikasa_system_event('backup', f'Automatic daily backup completed and restore-tested: {backup.name}.', dedupe_key='daily-backup:' + datetime.now().astimezone().strftime('%Y%m%d'))
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            _record_system_event('error', 'backup', 'Automatic backup failed.', f'{type(exc).__name__}: {exc}')
-            _LOGGER.exception('Automatic backup failed')
-            await _notify_mikasa_system_event('backup warning', 'Automatic backup failed. Open Application Health & Diagnostics for details.', dedupe_key='backup-failure:' + datetime.now().astimezone().strftime('%Y%m%d'))
+        _worker_heartbeat('automatic-backups', phase='checking')
+        success = True
+        if AUTO_BACKUPS_ENABLED:
+            try:
+                today_prefix = datetime.now().astimezone().strftime('xrob_assistant-%Y%m%d-')
+                if not any(path.name.startswith(today_prefix) for path in _database_backup_files()):
+                    backup = await asyncio.to_thread(_create_database_backup, force=False)
+                    if backup:
+                        await _notify_mikasa_system_event('backup', f'Automatic daily backup completed and restore-tested: {backup.name}.', dedupe_key='daily-backup:' + datetime.now().astimezone().strftime('%Y%m%d'))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                success = False
+                _worker_mark_error('automatic-backups', exc, phase='backup-error')
+                _record_system_event('error', 'backup', 'Automatic backup failed.', f'{type(exc).__name__}: {exc}')
+                _LOGGER.exception('Automatic backup failed')
+                try:
+                    await asyncio.wait_for(_notify_mikasa_system_event('backup warning', 'Automatic backup failed. Open Application Health & Diagnostics for details.', dedupe_key='backup-failure:' + datetime.now().astimezone().strftime('%Y%m%d')), timeout=8.0)
+                except Exception:
+                    pass
+        await _worker_sleep('automatic-backups', 900, last_cycle_succeeded=success)
 
 
 def _enable_database_wal() -> None:
@@ -1499,28 +1508,192 @@ def _ingredient_remaining_kcal(ingredient: dict[str, Any]) -> float | None:
     return None
 
 
-async def _supervise_background_service(name: str, worker, *, retry_delay: float = 10.0) -> None:
-    """Keep long-running app workers alive and report failures before retrying."""
+def _worker_heartbeat(name: str, *, phase: str = 'working', successful: bool = False) -> None:
+    """Record a lightweight heartbeat and the last completed worker cycle."""
+    now = clock.time()
+    stamp = datetime.now().astimezone().isoformat(timespec='seconds')
+    health = SYSTEM_RUNTIME.setdefault('worker_health', {}).setdefault(name, {
+        'restart_count': 0,
+        'iteration_count': 0,
+        'last_success_at': None,
+        'last_success_epoch': None,
+        'last_error_at': None,
+        'last_error': None,
+    })
+    health.update({
+        'status': 'running',
+        'phase': str(phase or 'working')[:80],
+        'last_heartbeat_at': stamp,
+        'last_heartbeat_epoch': now,
+        'stale_after_seconds': WORKER_STALE_AFTER_SECONDS,
+    })
+    if phase not in ('idle', 'starting', 'recovering'):
+        health['iteration_count'] = int(health.get('iteration_count') or 0) + 1
+    if successful:
+        health['last_success_at'] = stamp
+        health['last_success_epoch'] = now
+        health['last_error'] = None
+    SYSTEM_RUNTIME.setdefault('background_tasks', {})[name] = 'running'
+
+
+def _worker_mark_error(name: str, exc: BaseException, *, phase: str = 'error') -> None:
+    """Keep a redacted summary of a handled worker error for diagnostics."""
+    now = clock.time()
+    health = SYSTEM_RUNTIME.setdefault('worker_health', {}).setdefault(name, {})
+    health.update({
+        'status': 'running',
+        'phase': str(phase or 'error')[:80],
+        'last_error_at': datetime.now().astimezone().isoformat(timespec='seconds'),
+        'last_error_epoch': now,
+        'last_error': _redact_sensitive_text(f'{type(exc).__name__}: {exc}')[:600],
+    })
+
+
+async def _worker_sleep(name: str, seconds: float, *, last_cycle_succeeded: bool = False) -> None:
+    """Sleep without losing liveness: refresh worker heartbeat while idle."""
+    deadline = clock.monotonic() + max(0.0, float(seconds))
+    first = True
     while True:
+        remaining = deadline - clock.monotonic()
+        _worker_heartbeat(name, phase='idle', successful=(first and last_cycle_succeeded))
+        first = False
+        if remaining <= 0:
+            return
+        await asyncio.sleep(min(float(WORKER_HEARTBEAT_INTERVAL_SECONDS), remaining))
+
+
+async def _supervise_background_service(
+    name: str,
+    worker,
+    *,
+    retry_delay: float = 10.0,
+    stale_after: float | None = None,
+    heartbeat_check_interval: float | None = None,
+) -> None:
+    """Restart failed or heartbeat-stalled workers, with visible recovery state."""
+    stale_limit = max(0.05, float(stale_after or WORKER_STALE_AFTER_SECONDS))
+    check_interval = max(0.05, float(heartbeat_check_interval or min(15.0, WORKER_HEARTBEAT_INTERVAL_SECONDS)))
+    while True:
+        worker_task = None
         try:
-            SYSTEM_RUNTIME.setdefault('background_tasks', {})[name] = 'running'
-            await worker()
-            # These workers are designed to run continuously; a clean return is
-            # therefore treated as an unexpected stop and retried.
-            raise RuntimeError('The background worker returned unexpectedly.')
+            health = SYSTEM_RUNTIME.setdefault('worker_health', {}).setdefault(name, {})
+            health.setdefault('restart_count', 0)
+            _worker_heartbeat(name, phase='starting')
+            worker_task = asyncio.create_task(worker(), name=f'{name}-run')
+            while True:
+                done, _ = await asyncio.wait({worker_task}, timeout=check_interval)
+                if done:
+                    await worker_task
+                    raise RuntimeError('The background worker returned unexpectedly.')
+                current = SYSTEM_RUNTIME.setdefault('worker_health', {}).get(name, {})
+                last_heartbeat = float(current.get('last_heartbeat_epoch') or 0)
+                age = max(0.0, clock.time() - last_heartbeat) if last_heartbeat else stale_limit + 1
+                if age > stale_limit:
+                    raise TimeoutError(f'No heartbeat received for {age:.0f} seconds (limit {stale_limit:.0f}s).')
         except asyncio.CancelledError:
+            if worker_task and not worker_task.done():
+                worker_task.cancel()
+                await asyncio.gather(worker_task, return_exceptions=True)
             SYSTEM_RUNTIME.setdefault('background_tasks', {})[name] = 'stopped'
+            SYSTEM_RUNTIME.setdefault('worker_health', {}).setdefault(name, {})['status'] = 'stopped'
             raise
         except Exception as exc:
+            if worker_task and not worker_task.done():
+                worker_task.cancel()
+                try:
+                    await asyncio.wait_for(worker_task, timeout=WORKER_RECOVERY_TIMEOUT_SECONDS)
+                except (asyncio.CancelledError, Exception):
+                    pass
+            health = SYSTEM_RUNTIME.setdefault('worker_health', {}).setdefault(name, {})
+            health['status'] = 'recovering'
+            health['phase'] = 'recovering'
+            health['last_error_at'] = datetime.now().astimezone().isoformat(timespec='seconds')
+            health['last_error_epoch'] = clock.time()
+            health['last_error'] = _redact_sensitive_text(f'{type(exc).__name__}: {exc}')[:600]
+            health['restart_count'] = int(health.get('restart_count') or 0) + 1
             SYSTEM_RUNTIME.setdefault('background_tasks', {})[name] = 'recovering'
-            _record_system_event('error', 'background-task', f'Background service {name} failed; retrying.', f'{type(exc).__name__}: {exc}')
-            _LOGGER.exception('Background service %s failed; retrying in %.0f seconds', name, retry_delay)
+            _record_system_event('error', 'background-task', f'Background service {name} failed or stopped heartbeating; restarting.', health['last_error'])
+            _LOGGER.exception('Background service %s failed or stopped heartbeating; retrying in %.0f seconds', name, retry_delay)
             try:
-                await _notify_mikasa_system_event('service error', f'The {name} background service encountered an error and is retrying automatically. Check Application Health & Diagnostics if it continues.', dedupe_key='background:' + name)
-                await asyncio.sleep(max(0.1, retry_delay))
+                await asyncio.wait_for(
+                    _notify_mikasa_system_event('service error', f'The {name} background service failed or stopped responding and is restarting automatically. Check Application Health & Diagnostics if it continues.', dedupe_key='background:' + name),
+                    timeout=8.0,
+                )
             except asyncio.CancelledError:
                 SYSTEM_RUNTIME.setdefault('background_tasks', {})[name] = 'stopped'
                 raise
+            except Exception:
+                pass
+            await asyncio.sleep(max(0.1, retry_delay))
+
+
+def _system_resource_probe() -> dict[str, Any]:
+    """Probe database connectivity and storage without blocking the event loop."""
+    started = clock.perf_counter()
+    with connect() as c:
+        c.execute('SELECT 1').fetchone()
+    connection_ms = round((clock.perf_counter() - started) * 1000, 2)
+    usage = shutil.disk_usage(DB.parent)
+    free_percent = round((usage.free / usage.total) * 100, 1) if usage.total else None
+    if usage.free < 128 * 1024 * 1024 or (free_percent is not None and free_percent < 2):
+        storage_status = 'critical'
+    elif usage.free < 512 * 1024 * 1024 or (free_percent is not None and free_percent < 5):
+        storage_status = 'low'
+    else:
+        storage_status = 'healthy'
+    return {
+        'database_status': 'healthy',
+        'database_connection_ms': connection_ms,
+        'storage_status': storage_status,
+        'storage_total_bytes': int(usage.total),
+        'storage_used_bytes': int(usage.used),
+        'free_disk_bytes': int(usage.free),
+        'free_disk_percent': free_percent,
+        'last_probe_at': datetime.now().astimezone().isoformat(timespec='seconds'),
+    }
+
+
+async def system_health_loop() -> None:
+    """Continuously sample SQLite and disk capacity, recording only state changes."""
+    while True:
+        _worker_heartbeat('system-health', phase='resource-probe')
+        probe_ok = True
+        try:
+            result = await asyncio.to_thread(_system_resource_probe)
+            resource = SYSTEM_RUNTIME.setdefault('resource_health', {})
+            previous_database = resource.get('database_status')
+            previous_storage = resource.get('storage_status')
+            resource.update(result)
+            if result['storage_status'] != previous_storage:
+                severity = 'error' if result['storage_status'] == 'critical' else 'warning' if result['storage_status'] == 'low' else 'info'
+                if previous_storage is not None or severity != 'info':
+                    _record_system_event(severity, 'storage', f'Storage capacity is {result["storage_status"]}.', f'{result["free_disk_percent"]}% free · {result["free_disk_bytes"]} bytes available.')
+                if result['storage_status'] in ('low', 'critical') and previous_storage != result['storage_status']:
+                    try:
+                        await asyncio.wait_for(_notify_mikasa_system_event('storage warning', f'XROB storage is {result["storage_status"]}: {result["free_disk_percent"]}% free. Remove old files or increase the add-on storage before it fills.', dedupe_key='storage:' + result['storage_status']), timeout=8.0)
+                    except Exception:
+                        pass
+            if previous_database not in (None, 'healthy'):
+                _record_system_event('info', 'database', 'SQLite connectivity recovered.', f'Response time: {result["database_connection_ms"]} ms.')
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            probe_ok = False
+            resource = SYSTEM_RUNTIME.setdefault('resource_health', {})
+            previous_database = resource.get('database_status')
+            resource.update({
+                'database_status': 'needs_attention',
+                'database_error': _redact_sensitive_text(f'{type(exc).__name__}: {exc}')[:300],
+                'last_probe_at': datetime.now().astimezone().isoformat(timespec='seconds'),
+            })
+            _worker_mark_error('system-health', exc, phase='database-probe-error')
+            if previous_database != 'needs_attention':
+                _record_system_event('error', 'database', 'SQLite connectivity check failed.', resource['database_error'])
+                try:
+                    await asyncio.wait_for(_notify_mikasa_system_event('database warning', 'XROB could not complete its SQLite connectivity check. Check Application Health & Diagnostics and the add-on logs.', dedupe_key='database-connectivity'), timeout=8.0)
+                except Exception:
+                    pass
+        await _worker_sleep('system-health', 60, last_cycle_succeeded=probe_ok)
 
 
 @asynccontextmanager
@@ -1549,6 +1722,7 @@ async def lifespan(app):
         asyncio.create_task(_supervise_background_service('automatic-backups', _automatic_backup_loop), name='automatic-backups'),
         asyncio.create_task(_supervise_background_service('energy-sampler', _energy_sampler_loop), name='energy-sampler'),
         asyncio.create_task(_supervise_background_service('solar-forecast', _solar_forecast_loop), name='solar-forecast'),
+        asyncio.create_task(_supervise_background_service('system-health', system_health_loop), name='system-health'),
     ]
     if TOKEN and ALLOWED_CHAT:
         background.extend([
@@ -1630,6 +1804,8 @@ def _apply_security_and_cache_headers(request: Request, response: Response) -> R
 
 @app.middleware('http')
 async def add_security_and_cache_headers(request, call_next):
+    request_id = uuid.uuid4().hex[:16]
+    request.state.request_id = request_id
     SYSTEM_RUNTIME['request_count'] = int(SYSTEM_RUNTIME.get('request_count') or 0) + 1
     SYSTEM_RUNTIME['last_request_at'] = datetime.now().astimezone().isoformat(timespec='seconds')
     if AUTH_ENABLED:
@@ -1644,15 +1820,20 @@ async def add_security_and_cache_headers(request, call_next):
                 response = RedirectResponse('/login', status_code=303)
             else:
                 response = JSONResponse({'detail': 'Authentication required.'}, status_code=401)
-            return _apply_security_and_cache_headers(request, response)
+            response = _apply_security_and_cache_headers(request, response)
+            response.headers['X-Request-ID'] = request_id
+            return response
         if path == '/login' and authenticated:
-            return _apply_security_and_cache_headers(request, RedirectResponse('/', status_code=303))
+            response = _apply_security_and_cache_headers(request, RedirectResponse('/', status_code=303))
+            response.headers['X-Request-ID'] = request_id
+            return response
     try:
         response = await call_next(request)
     except Exception:
         # The registered exception handler logs and reports the error; middleware
         # still allows Starlette's error handling to produce the 500 response.
         raise
+    response.headers['X-Request-ID'] = request_id
     return _apply_security_and_cache_headers(request, response)
 
 
@@ -1749,11 +1930,12 @@ def auth_logout(request: Request, response: Response):
 @app.exception_handler(Exception)
 async def handle_unexpected_exception(request: Request, exc: Exception):
     trace = _redact_sensitive_text(''.join(traceback.format_exception(type(exc), exc, exc.__traceback__))[-5500:])
-    message = f'{request.method} {request.url.path} failed: {type(exc).__name__}'
+    request_id = getattr(request.state, 'request_id', uuid.uuid4().hex[:16])
+    message = f'{request.method} {request.url.path} failed: {type(exc).__name__} [request {request_id}]'
     _LOGGER.error('%s\n%s', message, trace)
     _record_system_event('error', 'http', message, trace)
     await _notify_mikasa_system_event('application error', f'{request.method} {request.url.path} failed with {type(exc).__name__}. Check Application Health & Diagnostics and the add-on log for the technical details.', dedupe_key='http-error:' + request.url.path + ':' + type(exc).__name__)
-    return JSONResponse({'detail': 'An unexpected application error occurred. The event was recorded; check Application Health & Diagnostics.'}, status_code=500)
+    return JSONResponse({'detail': 'An unexpected application error occurred. The event was recorded; check Application Health & Diagnostics.', 'request_id': request_id}, status_code=500, headers={'X-Request-ID': request_id})
 
 
 @app.exception_handler(HTTPException)
@@ -1770,8 +1952,8 @@ async def handle_http_exception(request: Request, exc: HTTPException):
 @app.post('/api/system/client-error')
 async def report_client_error(payload: Payload, request: Request):
     data = payload.data
-    message = re.sub(r'[\r\n\t]+', ' ', str(data.get('message') or 'Unknown browser error')).strip()[:500]
-    source = re.sub(r'[\r\n\t]+', ' ', str(data.get('source') or 'browser')).strip()[:240]
+    message = _redact_sensitive_text(re.sub(r'[\r\n\t]+', ' ', str(data.get('message') or 'Unknown browser error')).strip())[:500]
+    source = _redact_sensitive_text(re.sub(r'[\r\n\t]+', ' ', str(data.get('source') or 'browser')).strip())[:240]
     stack = _redact_sensitive_text(data.get('stack') or '')[:2000]
     fingerprint = hashlib.sha256((message + '|' + source).encode()).hexdigest()[:16]
     _record_system_event('error', 'browser', message, f'Source: {source}\n{stack}')
@@ -1804,7 +1986,20 @@ def _readiness_snapshot() -> dict[str, Any]:
         database_detail = f'{type(exc).__name__}: check failed'
     persona_ok, persona_detail = _persona_health_check()
     tasks = dict(SYSTEM_RUNTIME.get('background_tasks') or {})
-    not_running = {name: state for name, state in tasks.items() if state != 'running'}
+    worker_health = dict(SYSTEM_RUNTIME.get('worker_health') or {})
+    now = clock.time()
+    not_running: dict[str, str] = {}
+    stale_workers: dict[str, int] = {}
+    for name, state in tasks.items():
+        details = worker_health.get(name) or {}
+        heartbeat = float(details.get('last_heartbeat_epoch') or 0)
+        stale_after = max(1.0, float(details.get('stale_after_seconds') or WORKER_STALE_AFTER_SECONDS))
+        age = max(0.0, now - heartbeat) if heartbeat else stale_after + 1
+        if state != 'running':
+            not_running[name] = state
+        elif age > stale_after:
+            not_running[name] = 'stale'
+            stale_workers[name] = int(age)
     workers_ok = bool(tasks) and not not_running
     ready_flag = bool(SYSTEM_RUNTIME.get('ready'))
     return {
@@ -1816,7 +2011,9 @@ def _readiness_snapshot() -> dict[str, Any]:
         'persona_version': persona_detail,
         'background_workers_ok': workers_ok,
         'background_workers': tasks,
+        'worker_health': worker_health,
         'workers_not_running': not_running,
+        'workers_stale': stale_workers,
     }
 
 
@@ -1858,28 +2055,43 @@ def system_diagnostics():
     """Safe operational diagnostics; never returns bot tokens or private records."""
     database_ok = False
     integrity = 'not checked'
+    db_connection_ms = None
+    db_check_ms = None
+    db_error = None
+    db_started = clock.perf_counter()
     try:
         with connect() as c:
+            db_connection_ms = round((clock.perf_counter() - db_started) * 1000, 2)
+            check_started = clock.perf_counter()
             result = c.execute('PRAGMA quick_check').fetchone()
+            db_check_ms = round((clock.perf_counter() - check_started) * 1000, 2)
             integrity = str(result[0]) if result else 'unknown'
             database_ok = integrity.lower() == 'ok'
-    except Exception:
+    except Exception as exc:
+        db_error = _redact_sensitive_text(f'{type(exc).__name__}: {exc}')[:300]
         integrity = 'failed — inspect add-on logs'
     backup = _latest_database_backup()
     snapshot = _readiness_snapshot()
     try:
         db_size = DB.stat().st_size if DB.exists() else 0
+        wal_path = Path(str(DB) + '-wal')
+        shm_path = Path(str(DB) + '-shm')
+        wal_size = wal_path.stat().st_size if wal_path.is_file() else 0
+        shm_size = shm_path.stat().st_size if shm_path.is_file() else 0
     except OSError:
-        db_size = 0
+        db_size = wal_size = shm_size = 0
+    storage_total = storage_used = free_bytes = None
     try:
-        free_bytes = shutil.disk_usage(DB.parent).free
+        usage = shutil.disk_usage(DB.parent)
+        storage_total, storage_used, free_bytes = int(usage.total), int(usage.used), int(usage.free)
+        free_percent = round((free_bytes / storage_total) * 100, 1) if storage_total else None
     except OSError:
-        free_bytes = None
+        free_percent = None
     if free_bytes is None:
         storage_status = 'unknown'
-    elif free_bytes < 128 * 1024 * 1024:
+    elif free_bytes < 128 * 1024 * 1024 or (free_percent is not None and free_percent < 2):
         storage_status = 'critical'
-    elif free_bytes < 512 * 1024 * 1024:
+    elif free_bytes < 512 * 1024 * 1024 or (free_percent is not None and free_percent < 5):
         storage_status = 'low'
     else:
         storage_status = 'healthy'
@@ -1891,6 +2103,18 @@ def system_diagnostics():
         except sqlite3.Error:
             active_sessions = -1
     core_ok = database_ok and snapshot['persona_ok'] and bool(SYSTEM_RUNTIME.get('ready')) and snapshot['background_workers_ok'] and storage_status == 'healthy'
+    worker_health = {}
+    now_epoch = clock.time()
+    for name, details in (SYSTEM_RUNTIME.get('worker_health') or {}).items():
+        detail = dict(details)
+        last_heartbeat = float(detail.get('last_heartbeat_epoch') or 0)
+        last_success = float(detail.get('last_success_epoch') or 0)
+        detail['heartbeat_age_seconds'] = max(0, int(now_epoch - last_heartbeat)) if last_heartbeat else None
+        detail['last_success_age_seconds'] = max(0, int(now_epoch - last_success)) if last_success else None
+        detail.pop('last_heartbeat_epoch', None)
+        detail.pop('last_success_epoch', None)
+        detail.pop('last_error_epoch', None)
+        worker_health[str(name)] = detail
     return {
         'app_version': APP_VERSION,
         'release_channel': APP_RELEASE_CHANNEL,
@@ -1898,19 +2122,29 @@ def system_diagnostics():
         'persona_source': MIKASA_PERSONA_SOURCE,
         'database_status': 'healthy' if database_ok else 'needs_attention',
         'database_integrity': integrity,
+        'database_error': db_error or (SYSTEM_RUNTIME.get('resource_health') or {}).get('database_error'),
+        'database_connection_ms': db_connection_ms,
+        'database_check_ms': db_check_ms,
+        'database_size_bytes': db_size,
+        'database_wal_size_bytes': wal_size,
+        'database_shm_size_bytes': shm_size,
+        'database_total_size_bytes': db_size + wal_size + shm_size,
         'overall_status': 'healthy' if core_ok else 'degraded',
-        'overall_status_detail': ('All core services are ready.' if core_ok else 'One or more core services or storage checks need attention.'),
+        'overall_status_detail': ('All core services are ready.' if core_ok else 'One or more core services, heartbeats or storage checks need attention.'),
         'ready': bool(SYSTEM_RUNTIME.get('ready')),
         'readiness': snapshot,
         'persona_status': 'healthy' if snapshot['persona_ok'] else 'needs_attention',
         'storage_status': storage_status,
         'active_sessions': active_sessions,
-        'database_size_bytes': db_size,
         'sqlite_version': sqlite3.sqlite_version,
         'backup_count': len(_database_backup_files()),
         'latest_backup': backup.name if backup else None,
         'latest_backup_modified': datetime.fromtimestamp(backup.stat().st_mtime).astimezone().isoformat(timespec='minutes') if backup else None,
         'free_disk_bytes': free_bytes,
+        'storage_total_bytes': storage_total,
+        'storage_used_bytes': storage_used,
+        'free_disk_percent': free_percent,
+        'resource_monitor': dict(SYSTEM_RUNTIME.get('resource_health') or {}),
         'telegram_configured': bool(TOKEN and ALLOWED_CHAT),
         'authentication_enabled': AUTH_ENABLED,
         'automatic_backups_enabled': AUTO_BACKUPS_ENABLED,
@@ -1918,6 +2152,7 @@ def system_diagnostics():
         'last_backup_verification': SYSTEM_RUNTIME.get('last_backup_verification'),
         'started_at': SYSTEM_RUNTIME.get('started_at'),
         'background_tasks': dict(SYSTEM_RUNTIME.get('background_tasks') or {}),
+        'worker_health': worker_health,
         'request_count': int(SYSTEM_RUNTIME.get('request_count') or 0),
         'last_request_at': SYSTEM_RUNTIME.get('last_request_at'),
         'log_file': 'xrob_runtime.log' if (DATA / 'xrob_runtime.log').is_file() else None,
@@ -3987,13 +4222,17 @@ def maintain_meal_schedule() -> dict:
 
 async def meal_schedule_loop():
     while True:
+        _worker_heartbeat('meal-schedule', phase='maintaining')
+        success = True
         try:
-            result = maintain_meal_schedule()
+            result = await asyncio.to_thread(maintain_meal_schedule)
             if result.get('created') or result.get('rolled_forward'):
                 print(f"Meal schedule updated: {result.get('created', 0)} new plate(s), {result.get('rolled_forward', 0)} overdue plate(s) rolled forward.", flush=True)
         except Exception as exc:
-            print(f'Meal schedule maintenance error: {exc}', flush=True)
-        await asyncio.sleep(300)
+            success = False
+            _worker_mark_error('meal-schedule', exc, phase='schedule-error')
+            _LOGGER.exception('Meal schedule maintenance failed')
+        await _worker_sleep('meal-schedule', 300, last_cycle_succeeded=success)
 
 
 def _outside_meal_week_status(reference_day: date | None = None) -> dict[str, Any]:
@@ -6965,6 +7204,7 @@ async def _deliver_finance_recurring_notifications() -> int:
 
 async def finance_recurring_loop():
     while True:
+        _worker_heartbeat('finance-recurring', phase='processing')
         try:
             count = await asyncio.to_thread(_process_due_finance_recurring_transactions)
             if count:
@@ -6972,12 +7212,13 @@ async def finance_recurring_loop():
             notified = await _deliver_finance_recurring_notifications()
             if notified:
                 print(f'Finance recurring scheduler sent {notified} Telegram confirmation(s).', flush=True)
-            await asyncio.sleep(30)
+            await _worker_sleep('finance-recurring', 30, last_cycle_succeeded=True)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            print(f'Finance recurring scheduler warning: {type(exc).__name__}: {exc}', flush=True)
-            await asyncio.sleep(30)
+            _worker_mark_error('finance-recurring', exc, phase='scheduler-error')
+            _LOGGER.exception('Finance recurring scheduler failed')
+            await _worker_sleep('finance-recurring', 30)
 
 # Weekly Financials report settings and configurable weekday scheduler.
 def _validate_clock_time(value: Any, label: str = 'Report time') -> str:
@@ -7641,15 +7882,19 @@ async def _capture_energy_sample(states: list[dict[str, Any]] | None = None, for
 
 async def _energy_sampler_loop() -> None:
     while True:
+        _worker_heartbeat('energy-sampler', phase='sampling')
+        success = True
         try:
             if _ha_api_ready():
                 await _capture_energy_sample(force=True)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            success = False
+            _worker_mark_error('energy-sampler', exc, phase='sample-error')
             _record_system_event('warning', 'energy-monitor', 'Home Assistant energy sample failed.', f'{type(exc).__name__}: {str(exc)[:300]}')
             _LOGGER.warning('Home Assistant energy sample failed: %s', exc)
-        await asyncio.sleep(300)
+        await _worker_sleep('energy-sampler', 300, last_cycle_succeeded=success)
 
 
 
@@ -7984,14 +8229,18 @@ async def _refresh_solar_forecast() -> dict[str, Any]:
 
 async def _solar_forecast_loop() -> None:
     while True:
+        _worker_heartbeat('solar-forecast', phase='refreshing')
+        success = True
         try:
             await _refresh_solar_forecast()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            success = False
+            _worker_mark_error('solar-forecast', exc, phase='forecast-error')
             _record_system_event('warning', 'solar-forecast', 'Solar weather forecast refresh failed.', f'{type(exc).__name__}: {str(exc)[:260]}')
             _LOGGER.warning('Solar forecast refresh failed: %s', exc)
-        await asyncio.sleep(3 * 60 * 60)
+        await _worker_sleep('solar-forecast', 3 * 60 * 60, last_cycle_succeeded=success)
 
 
 
@@ -9119,14 +9368,18 @@ async def routine_ha_action_loop():
     import httpx
     async with httpx.AsyncClient(timeout=15) as client:
         while True:
+            _worker_heartbeat('routine-ha-actions', phase='processing')
+            success = True
             try:
                 await _process_due_routine_ha_actions(datetime.now(), client)
                 await _retry_pending_routine_ha_notifications(client)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                print(f'Home Assistant routine scheduler warning: {type(exc).__name__}: {str(exc)[:180]}', flush=True)
-            await asyncio.sleep(15)
+                success = False
+                _worker_mark_error('routine-ha-actions', exc, phase='action-error')
+                _LOGGER.exception('Home Assistant routine action scheduler failed')
+            await _worker_sleep('routine-ha-actions', 15, last_cycle_succeeded=success)
 
 
 async def reminder_loop():
@@ -9134,6 +9387,8 @@ async def reminder_loop():
     import httpx
     async with httpx.AsyncClient(timeout=15) as client:
         while True:
+            _worker_heartbeat('reminders', phase='checking-reminders')
+            success = True
             try:
                 now = datetime.now()
                 today = now.date()
@@ -9210,8 +9465,10 @@ async def reminder_loop():
                     if kind == 'routine-late':
                         roll_forward_late_routine(int(item_id), date.fromisoformat(reminder_date))
             except Exception as e:
-                print(f'Reminder scheduler error: {e}', flush=True)
-            await asyncio.sleep(15)
+                success = False
+                _worker_mark_error('reminders', e, phase='reminder-error')
+                _LOGGER.exception('Reminder scheduler failed')
+            await _worker_sleep('reminders', 15, last_cycle_succeeded=success)
 
 def _finance_quick_entry_category(transaction_type: str, label: str) -> str:
     '''Choose a sensible category from a short label; keep unrecognized labels as Other.'''
@@ -9571,6 +9828,7 @@ async def telegram_poll():
                 print(f'Telegram {method} profile warning: {exc}', flush=True)
 
         while True:
+            _worker_heartbeat('telegram-poll', phase='polling')
             if clock.monotonic() >= menu_setup_retry_at:
                 try:
                     setup = await client.post(
