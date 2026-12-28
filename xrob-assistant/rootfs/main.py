@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.9.0'
+APP_VERSION = '3.9.5'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -532,25 +532,36 @@ CREATE TABLE IF NOT EXISTS ha_tag_scans (
 CREATE INDEX IF NOT EXISTS idx_ha_tag_scans_time ON ha_tag_scans(scanned_at DESC,id DESC);
 '''
 
+SQLITE_BUSY_TIMEOUT_MS = 30000
+
+
 @contextmanager
 def connect():
-    # WAL allows dashboard reads to continue while reminder/Telegram writes are
-    # committed. A generous busy timeout prevents short concurrent writes from
-    # surfacing as user-facing database errors.
-    c = sqlite3.connect(DB, timeout=30)
-    c.row_factory = sqlite3.Row
-    c.execute('PRAGMA foreign_keys=ON')
-    c.execute('PRAGMA busy_timeout=30000')
-    c.execute('PRAGMA synchronous=NORMAL')
-    c.execute('PRAGMA temp_store=MEMORY')
-    c.execute('PRAGMA cache_size=-4000')
+    """Open one short-lived SQLite connection and always release it safely.
+
+    Connection setup itself belongs inside the protected block: a PRAGMA can
+    fail when the database file or storage is temporarily unavailable. Keeping
+    setup under try/finally prevents a partially initialized connection from
+    leaking, which is especially important while Mikasa and background workers
+    access the same WAL database.
+    """
+    c = sqlite3.connect(DB, timeout=SQLITE_BUSY_TIMEOUT_MS / 1000)
     try:
+        c.row_factory = sqlite3.Row
+        c.execute('PRAGMA foreign_keys=ON')
+        c.execute(f'PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}')
+        c.execute('PRAGMA synchronous=NORMAL')
+        c.execute('PRAGMA temp_store=MEMORY')
+        c.execute('PRAGMA cache_size=-4000')
         yield c
-    except Exception:
-        c.rollback()
-        raise
-    else:
         c.commit()
+    except Exception:
+        try:
+            if c.in_transaction:
+                c.rollback()
+        except sqlite3.Error:
+            _LOGGER.warning('SQLite rollback failed while handling a database error.')
+        raise
     finally:
         c.close()
 
@@ -2032,15 +2043,55 @@ def readiness_probe():
     return {'status': 'ready', 'version': APP_VERSION}
 
 
+@app.get('/api/health/database')
+def database_health():
+    """Fast, read-only SQLite availability probe for the shared topbar.
+
+    Use a short probe-specific busy timeout so the status indicator can report
+    a blocked/unavailable database promptly. Normal application operations keep
+    the longer 30-second timeout to ride out brief concurrent writes.
+    """
+    started = clock.perf_counter()
+    probe = None
+    probe_timeout_ms = 2000
+    try:
+        # mode=rw is deliberate: a missing DB must be reported as unavailable,
+        # not silently created as an empty file by a health check.
+        database_uri = DB.resolve().as_uri() + '?mode=rw'
+        probe = sqlite3.connect(database_uri, uri=True, timeout=probe_timeout_ms / 1000)
+        probe.execute(f'PRAGMA busy_timeout={probe_timeout_ms}')
+        probe.execute('SELECT 1').fetchone()
+    except sqlite3.Error as exc:
+        _LOGGER.warning('Local database health probe failed (%s).', type(exc).__name__)
+        raise HTTPException(503, 'The local database is temporarily unavailable.') from None
+    finally:
+        if probe is not None:
+            probe.close()
+    elapsed_ms = round((clock.perf_counter() - started) * 1000, 2)
+    return {
+        'status': 'ok',
+        'database': 'connected',
+        'database_status': 'healthy',
+        'connection_ms': elapsed_ms,
+        'probe_timeout_ms': probe_timeout_ms,
+        'busy_timeout_ms': SQLITE_BUSY_TIMEOUT_MS,
+        'checked_at': datetime.now().astimezone().isoformat(timespec='seconds'),
+    }
+
+
 @app.get('/api/health')
 def health():
     try:
+        db_started = clock.perf_counter()
         with connect() as c:
             c.execute('SELECT 1').fetchone()
+        db_connection_ms = round((clock.perf_counter() - db_started) * 1000, 2)
         snapshot = _readiness_snapshot()
         return {
             'status': 'ok', 'app': 'XROB Assistant', 'version': APP_VERSION,
             'release_channel': APP_RELEASE_CHANNEL, 'database': 'connected',
+            'database_status': 'healthy', 'database_connection_ms': db_connection_ms,
+            'database_busy_timeout_ms': SQLITE_BUSY_TIMEOUT_MS,
             'sqlite_version': sqlite3.sqlite_version,
             'mikasa_persona_version': getattr(mikasa_persona, 'PERSONA_VERSION', 'unknown'),
             'mikasa_persona_source': MIKASA_PERSONA_SOURCE,
@@ -3536,9 +3587,14 @@ async def mikasa_web_chat(payload: Payload):
         raise HTTPException(400, 'Type a message first.')
     if len(message) > 1200:
         raise HTTPException(400, 'Keep messages under 1,200 characters.')
-    raw_reply = await telegram_command(message, source='web')
+    try:
+        raw_reply = await telegram_command(message, source='web')
+        language = get_mikasa_brain_settings()['language']
+    except sqlite3.Error as exc:
+        _LOGGER.warning('Mikasa web chat could not complete a local database operation (%s).', type(exc).__name__)
+        raise HTTPException(503, 'Mikasa is temporarily waiting for the local database. Please retry your message.') from None
     reply = raw_reply[len(mikasa_persona.MIKASA_INTERNAL_PREFIX):].strip() if raw_reply.startswith(mikasa_persona.MIKASA_INTERNAL_PREFIX) else raw_reply
-    return {'message': message, 'reply': reply, 'language': get_mikasa_brain_settings()['language']}
+    return {'message': message, 'reply': reply, 'language': language}
 
 
 @app.get('/api/{resource}')
