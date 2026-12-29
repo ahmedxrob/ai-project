@@ -1,4 +1,4 @@
-# XROB Assistant 3.9.16
+# XROB Assistant 3.9.17
 
 A local-first Home Assistant add-on for planning, routines, meals, fitness, bills,
 financial tracking, home-energy monitoring, Telegram and the dedicated Mikasa assistant.
@@ -51,3 +51,15 @@ This release changes only presentation and grid-direction interpretation. It doe
 - Financials now presents Your accounts, Bills this week and This week’s transactions as the first three cards in one aligned responsive row; automatic transactions remains below.
 - Estimator Controls includes a Download learning report action. The authenticated JSON export contains retained hourly forecasts, per-cloud-band calibration, the retained measured PV samples, estimator rules, safe PV configuration and data-quality summary.
 - The report excludes credentials, tokens, exact location coordinates and unrelated personal/financial/Mikasa records. No database schema migration or production dependency change is included.
+
+
+## 3.9.17 solar estimator and interface refinement
+
+- Corrects the Open-Meteo azimuth convention at the API boundary. XROB continues to use compass bearings (0° north, 90° east, 180° south, 270° west), while Open-Meteo expects 0° south, -90° east, +90° west and ±180° north. A one-time migration retires forecasts and correction factors produced with the old convention, while preserving raw measured energy history and retaining old forecasts for audit.
+- Solar forecast timestamps and measured-sample windows now use the configured IANA timezone explicitly; sample windows compare absolute instants to remain correct when older samples and new forecasts have different UTC offsets.
+- Accuracy reporting separates legacy model records and reports daylight MAPE only for completed hours with meaningful predicted and actual energy.
+- Overview Solar outlook no longer stretches to match the taller live-flow card, eliminating the oversized blank area below the forecast.
+- Finance bills, transactions and accounts now have distinct, coordinated card surfaces while retaining semantic income/expense and overdue colors.
+- Fitness combines Weight progress and Weekly average weight in a shared responsive analytics card.
+
+The add-on port, production dependencies, raw measured energy records and existing user data are preserved. The migration only retires model-derived calibration that was produced with the incorrect API azimuth convention.
