@@ -10,14 +10,17 @@ from fastapi.responses import RedirectResponse, JSONResponse
 from datetime import datetime, date, timedelta, time
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from urllib.parse import urlparse
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.9.16'
+APP_VERSION = '3.9.17'
 APP_RELEASE_CHANNEL = 'stable'
+SOLAR_ESTIMATOR_MODEL_VERSION = 'south-azimuth-interval-v3'
+SOLAR_ESTIMATOR_MIGRATION_NAME = 'solar_open_meteo_interval_end_v3'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
 DB = DATA / 'xrob_assistant.db'
@@ -509,7 +512,8 @@ CREATE TABLE IF NOT EXISTS ha_solar_forecasts (
  cloud_cover_pct REAL, irradiance_wm2 REAL, temperature_c REAL,
  base_kwh REAL NOT NULL DEFAULT 0, correction_factor REAL NOT NULL DEFAULT 1,
  predicted_kwh REAL NOT NULL DEFAULT 0, actual_kwh REAL,
- actual_sample_count INTEGER NOT NULL DEFAULT 0, learned_at TEXT
+ actual_sample_count INTEGER NOT NULL DEFAULT 0, learned_at TEXT,
+ model_version TEXT NOT NULL DEFAULT 'south-azimuth-interval-v3'
 );
 CREATE INDEX IF NOT EXISTS idx_ha_solar_forecasts_fetched ON ha_solar_forecasts(fetched_at DESC);
 CREATE TABLE IF NOT EXISTS ha_solar_learning (
@@ -518,7 +522,8 @@ CREATE TABLE IF NOT EXISTS ha_solar_learning (
  updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS ha_solar_estimator_state (
- id INTEGER PRIMARY KEY CHECK(id=1), reset_at TEXT NOT NULL
+ id INTEGER PRIMARY KEY CHECK(id=1), reset_at TEXT NOT NULL,
+ model_version TEXT NOT NULL DEFAULT 'south-azimuth-interval-v3'
 );
 CREATE TABLE IF NOT EXISTS ha_tag_scans (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1189,6 +1194,25 @@ def init_db():
         print(f'Pre-startup database backup/WAL warning: {exc}', flush=True)
     with connect() as c:
         c.executescript(SCHEMA)
+        # Solar model v3 fixes two data-alignment defects: the Open-Meteo azimuth
+        # convention and the preceding-hour meaning of global_tilted_irradiance.
+        # Old forecasts/calibration remain available as legacy audit records, but
+        # must not train the corrected model with wrong orientation/hour windows.
+        solar_forecast_columns = {r['name'] for r in c.execute('PRAGMA table_info(ha_solar_forecasts)').fetchall()}
+        if 'model_version' not in solar_forecast_columns:
+            c.execute("ALTER TABLE ha_solar_forecasts ADD COLUMN model_version TEXT NOT NULL DEFAULT 'legacy-v1'")
+        solar_state_columns = {r['name'] for r in c.execute('PRAGMA table_info(ha_solar_estimator_state)').fetchall()}
+        if 'model_version' not in solar_state_columns:
+            c.execute("ALTER TABLE ha_solar_estimator_state ADD COLUMN model_version TEXT NOT NULL DEFAULT 'legacy-v1'")
+        solar_model_migration = c.execute('SELECT 1 FROM app_migrations WHERE name=?', (SOLAR_ESTIMATOR_MIGRATION_NAME,)).fetchone()
+        if not solar_model_migration:
+            now_solar = _solar_now().isoformat(timespec='seconds')
+            c.execute('DELETE FROM ha_solar_learning')
+            c.execute("UPDATE ha_solar_forecasts SET model_version='legacy-v1' WHERE model_version<>?", (SOLAR_ESTIMATOR_MODEL_VERSION,))
+            c.execute('''INSERT INTO ha_solar_estimator_state(id,reset_at,model_version) VALUES(1,?,?)
+                         ON CONFLICT(id) DO UPDATE SET reset_at=excluded.reset_at,model_version=excluded.model_version''',
+                      (now_solar, SOLAR_ESTIMATOR_MODEL_VERSION))
+            c.execute('INSERT INTO app_migrations(name) VALUES(?)', (SOLAR_ESTIMATOR_MIGRATION_NAME,))
         response_history_columns = {r['name'] for r in c.execute('PRAGMA table_info(mikasa_response_history)').fetchall()}
         if 'recent_variants_json' not in response_history_columns:
             c.execute("ALTER TABLE mikasa_response_history ADD COLUMN recent_variants_json TEXT NOT NULL DEFAULT '[]'")
@@ -8086,6 +8110,20 @@ def _energy_daily_history(days: int = 14) -> list[dict[str, Any]]:
 _SOLAR_FORECAST_API = 'https://api.open-meteo.com/v1/forecast'
 
 
+def _solar_timezone() -> ZoneInfo:
+    """Return the configured IANA timezone for weather timestamps and solar days."""
+    zone_name = (os.getenv('TZ') or 'Africa/Casablanca').strip() or 'Africa/Casablanca'
+    try:
+        return ZoneInfo(zone_name)
+    except (ZoneInfoNotFoundError, ValueError):
+        _LOGGER.warning('Invalid XROB timezone %r; using Africa/Casablanca for solar calculations.', zone_name)
+        return ZoneInfo('Africa/Casablanca')
+
+
+def _solar_now() -> datetime:
+    return datetime.now(_solar_timezone())
+
+
 def _solar_cloud_band(cloud_cover: float | None) -> str:
     if cloud_cover is None:
         return 'mixed'
@@ -8094,6 +8132,40 @@ def _solar_cloud_band(cloud_cover: float | None) -> str:
     if cloud_cover <= 65:
         return 'mixed'
     return 'cloudy'
+
+
+def _open_meteo_azimuth(xrob_azimuth_deg: float) -> float:
+    """Convert XROB's compass bearing (0=N, 90=E, 180=S) to Open-Meteo's convention.
+
+    Open-Meteo defines 0° as south, -90° as east, +90° as west and ±180° as north.
+    XROB retains its established user-facing convention and converts only at the API boundary.
+    """
+    try:
+        value = float(xrob_azimuth_deg)
+    except (TypeError, ValueError, OverflowError):
+        value = 180.0
+    if not math.isfinite(value):
+        value = 180.0
+    value %= 360.0
+    return round((value % 360.0) - 180.0, 3)
+
+
+def _invalidate_solar_estimator(reason: str = 'solar configuration changed') -> dict[str, Any]:
+    """Retire derived forecasts/calibration without deleting measured PV history."""
+    reset_at = _solar_now().isoformat(timespec='seconds')
+    with connect() as c:
+        stale_count = int(c.execute('SELECT COUNT(*) FROM ha_solar_forecasts WHERE model_version=?',
+                                    (SOLAR_ESTIMATOR_MODEL_VERSION,)).fetchone()[0])
+        band_count = int(c.execute('SELECT COUNT(*) FROM ha_solar_learning').fetchone()[0])
+        c.execute("UPDATE ha_solar_forecasts SET model_version=? WHERE model_version=?",
+                  ('legacy-' + SOLAR_ESTIMATOR_MODEL_VERSION, SOLAR_ESTIMATOR_MODEL_VERSION))
+        c.execute('DELETE FROM ha_solar_learning')
+        c.execute('''INSERT INTO ha_solar_estimator_state(id,reset_at,model_version) VALUES(1,?,?)
+                     ON CONFLICT(id) DO UPDATE SET reset_at=excluded.reset_at,model_version=excluded.model_version''',
+                  (reset_at, SOLAR_ESTIMATOR_MODEL_VERSION))
+    _record_system_event('info', 'solar-estimator', 'Solar estimator calibration invalidated.',
+                         f'{reason}; retired {stale_count} derived forecasts and {band_count} calibration bands. Raw measurements were preserved.')
+    return {'reset_at': reset_at, 'retired_forecasts': stale_count, 'cleared_learning_bands': band_count}
 
 
 # Do not let a handful of measured hours overfit a weather band. Six
@@ -8116,7 +8188,7 @@ def _solar_estimator_reset_at() -> datetime | None:
         return None
     try:
         value = datetime.fromisoformat(str(row['reset_at']))
-        return value.astimezone() if value.tzinfo is None else value
+        return value.replace(tzinfo=_solar_timezone()) if value.tzinfo is None else value.astimezone(_solar_timezone())
     except (TypeError, ValueError, OverflowError):
         return None
 
@@ -8141,40 +8213,57 @@ def _solar_updated_correction(old_factor: float, old_count: int, observed_ratio:
 
 def _settle_solar_forecast_learning() -> int:
     '''Compare completed forecast hours with sampled PV energy; update gentle per-cloud calibration.'''
-    now = datetime.now().astimezone()
+    now = _solar_now()
     reset_at = _solar_estimator_reset_at()
+    pv_sensor_id = str(_energy_config().get('pv_power') or '')
+    if not pv_sensor_id:
+        return 0
     pending_sql = '''SELECT target_hour,cloud_cover_pct,predicted_kwh FROM ha_solar_forecasts
-                     WHERE learned_at IS NULL AND target_hour<?'''
-    pending_params: list[Any] = [now.isoformat(timespec='minutes')]
+                     WHERE learned_at IS NULL AND julianday(target_hour)<julianday(?) AND model_version=?'''
+    pending_params: list[Any] = [now.isoformat(timespec='minutes'), SOLAR_ESTIMATOR_MODEL_VERSION]
     if reset_at is not None:
-        pending_sql += ' AND target_hour>=?'
-        pending_params.append(reset_at.astimezone(now.tzinfo).isoformat(timespec='minutes'))
-    pending_sql += ' ORDER BY target_hour LIMIT 96'
+        # Open-Meteo hourly GTI at target_hour describes (target_hour-1h,target_hour].
+        # Require the full preceding hour to start after the new-model reset boundary.
+        pending_sql += ' AND julianday(target_hour)>=julianday(?) + (1.0/24.0)'
+        pending_params.append(reset_at.astimezone(now.tzinfo).isoformat(timespec='seconds'))
+    pending_sql += ' ORDER BY julianday(target_hour) LIMIT 96'
     pending = rows(pending_sql, tuple(pending_params))
     settled = 0
     for item in pending:
         try:
-            start = datetime.fromisoformat(str(item['target_hour']))
-            end = start + timedelta(hours=1)
-        except (TypeError, ValueError):
+            # Open-Meteo timestamps label the END of the preceding-hour mean.
+            # A row labelled 10:00 therefore describes the measured interval
+            # (09:00,10:00], not (10:00,11:00].
+            end = datetime.fromisoformat(str(item['target_hour']))
+            start = end - timedelta(hours=1)
+            if reset_at is not None and start.astimezone(now.tzinfo) < reset_at.astimezone(now.tzinfo):
+                continue
+        except (TypeError, ValueError, OverflowError):
             continue
-        # Each stored delta belongs to the interval ending at sampled_at, so use
-        # (hour_start, hour_end] rather than including the previous hour's boundary.
+        # Compare instants, not timestamp strings: samples may be UTC while the
+        # forecast is in the configured IANA timezone. Each energy delta belongs
+        # to the interval ending at sampled_at, so use (hour_start, hour_end].
         sample = one('''SELECT COALESCE(SUM(pv_delta_kwh),0) AS actual,COUNT(*) AS n,
-                             MIN(sampled_at) AS first_sample,MAX(sampled_at) AS last_sample
-                        FROM ha_energy_samples WHERE sampled_at>? AND sampled_at<=? AND pv_valid=1''',
-                     (start.isoformat(timespec='seconds'), end.isoformat(timespec='seconds')))
+                             MIN(julianday(sampled_at)) AS first_jd,MAX(julianday(sampled_at)) AS last_jd,
+                             julianday(?) AS start_jd,julianday(?) AS end_jd
+                        FROM ha_energy_samples WHERE julianday(sampled_at)>julianday(?)
+                          AND julianday(sampled_at)<=julianday(?) AND pv_valid=1 AND pv_sensor_id=?''',
+                     (start.isoformat(timespec='seconds'), end.isoformat(timespec='seconds'),
+                      start.isoformat(timespec='seconds'), end.isoformat(timespec='seconds'), pv_sensor_id))
         count = int(sample['n'] or 0) if sample else 0
-        if not sample or not sample.get('first_sample') or not sample.get('last_sample'):
+        if not sample or sample.get('first_jd') is None or sample.get('last_jd') is None:
             continue
         try:
-            first_sample = datetime.fromisoformat(sample['first_sample'])
-            last_sample = datetime.fromisoformat(sample['last_sample'])
-            # The first stored delta covers the five minutes before its timestamp.
-            coverage_seconds = (last_sample - first_sample).total_seconds() + 300.0
-            start_gap_seconds = (first_sample - start).total_seconds() - 300.0
-            end_gap_seconds = (end - last_sample).total_seconds()
-        except (TypeError, ValueError, OverflowError):
+            # Julian-day arithmetic is timezone-offset aware in SQLite. The first
+            # stored delta covers the five minutes before its timestamp.
+            first_jd = float(sample['first_jd'])
+            last_jd = float(sample['last_jd'])
+            start_jd = float(sample['start_jd'])
+            end_jd = float(sample['end_jd'])
+            coverage_seconds = (last_jd - first_jd) * 86400.0 + 300.0
+            start_gap_seconds = (first_jd - start_jd) * 86400.0 - 300.0
+            end_gap_seconds = (end_jd - last_jd) * 86400.0
+        except (TypeError, ValueError, OverflowError, KeyError):
             continue
         # Only calibrate near-complete hours. A short cloud of readings must not
         # be compared with a full-hour forecast as that would train the model low.
@@ -8185,8 +8274,8 @@ def _settle_solar_forecast_learning() -> int:
         band = _solar_cloud_band(float(item['cloud_cover_pct']) if item['cloud_cover_pct'] is not None else None)
         with connect() as c:
             c.execute('''UPDATE ha_solar_forecasts SET actual_kwh=?,actual_sample_count=?,learned_at=?
-                         WHERE target_hour=? AND learned_at IS NULL''',
-                      (round(actual, 5), count, now.isoformat(timespec='seconds'), item['target_hour']))
+                         WHERE target_hour=? AND learned_at IS NULL AND model_version=?''',
+                      (round(actual, 5), count, now.isoformat(timespec='seconds'), item['target_hour'], SOLAR_ESTIMATOR_MODEL_VERSION))
             if c.execute('SELECT changes()').fetchone()[0] == 0:
                 continue
             if predicted >= 0.08:
@@ -8198,7 +8287,7 @@ def _settle_solar_forecast_learning() -> int:
                 # Adaptive bounded update: early evidence matters, then the model
                 # becomes progressively more stable as complete hours accumulate.
                 new_factor = _solar_updated_correction(old_factor, old_count, observed_ratio)
-                error_pct = min(250.0, abs(actual - predicted) / max(predicted, 0.1) * 100.0)
+                error_pct = min(500.0, abs(actual - predicted) / max(actual, 0.05) * 100.0)
                 new_count = old_count + 1
                 new_mae = error_pct if old_count == 0 else (old_mae * old_count + error_pct) / new_count
                 c.execute('''INSERT INTO ha_solar_learning(cloud_band,correction_factor,sample_count,mae_percent,updated_at)
@@ -8213,11 +8302,12 @@ def _settle_solar_forecast_learning() -> int:
 async def _fetch_and_store_solar_forecast() -> dict[str, Any]:
     import httpx
     config = _energy_config()
-    timezone = os.getenv('TZ', 'Africa/Casablanca') or 'Africa/Casablanca'
+    solar_tz = _solar_timezone()
+    timezone = solar_tz.key
     params = {
         'latitude': config['location_lat'], 'longitude': config['location_lon'],
         'hourly': 'global_tilted_irradiance,shortwave_radiation,cloud_cover,temperature_2m',
-        'tilt': config['pv_panel_tilt_deg'], 'azimuth': config['pv_panel_azimuth_deg'],
+        'tilt': config['pv_panel_tilt_deg'], 'azimuth': _open_meteo_azimuth(config['pv_panel_azimuth_deg']),
         'forecast_days': 3, 'timezone': timezone,
     }
     async with httpx.AsyncClient(timeout=18.0, follow_redirects=True) as client:
@@ -8232,10 +8322,10 @@ async def _fetch_and_store_solar_forecast() -> dict[str, Any]:
     temperatures = hourly.get('temperature_2m') or []
     if not times or not irradiance_values:
         raise RuntimeError('Weather service returned no hourly solar irradiance data.')
-    now = datetime.now().astimezone()
+    now = _solar_now()
     reset_at = _solar_estimator_reset_at()
     if reset_at is not None:
-        reset_at = reset_at.astimezone(now.tzinfo)
+        reset_at = reset_at.astimezone(solar_tz)
     capacity = float(config['pv_capacity_kw'])
     performance = float(config['pv_performance_ratio'])
     fetched = now.isoformat(timespec='seconds')
@@ -8245,12 +8335,14 @@ async def _fetch_and_store_solar_forecast() -> dict[str, Any]:
             try:
                 target = datetime.fromisoformat(str(stamp))
                 if target.tzinfo is None:
-                    target = target.replace(tzinfo=now.tzinfo)
+                    target = target.replace(tzinfo=solar_tz)
                 else:
-                    target = target.astimezone(now.tzinfo)
-                # A rebuild establishes a clean learning boundary. Forecast hours
-                # before that boundary are not reinserted from the weather payload.
-                if reset_at is not None and target < reset_at:
+                    target = target.astimezone(solar_tz)
+                # Open-Meteo hourly GTI at `target` is the mean for the
+                # preceding hour. Do not keep a partial hour that overlaps a
+                # calibration reset; its interval start must be after reset_at.
+                interval_start = target - timedelta(hours=1)
+                if reset_at is not None and interval_start < reset_at:
                     continue
                 target_key = target.isoformat(timespec='minutes')
                 irradiance = float(irradiance_values[index]) if index < len(irradiance_values) and irradiance_values[index] is not None else None
@@ -8270,40 +8362,49 @@ async def _fetch_and_store_solar_forecast() -> dict[str, Any]:
             factor, _n, _mae = _solar_learning_factor(band)
             predicted = min(capacity * 1.05, max(0.0, base_kwh * factor))
             c.execute('''INSERT INTO ha_solar_forecasts(target_hour,fetched_at,cloud_cover_pct,irradiance_wm2,
-                         temperature_c,base_kwh,correction_factor,predicted_kwh)
-                         VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(target_hour) DO UPDATE SET
+                         temperature_c,base_kwh,correction_factor,predicted_kwh,model_version)
+                         VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(target_hour) DO UPDATE SET
                          fetched_at=excluded.fetched_at,cloud_cover_pct=excluded.cloud_cover_pct,
                          irradiance_wm2=excluded.irradiance_wm2,temperature_c=excluded.temperature_c,
                          base_kwh=excluded.base_kwh,correction_factor=excluded.correction_factor,
-                         predicted_kwh=excluded.predicted_kwh
-                         WHERE ha_solar_forecasts.learned_at IS NULL''',
-                      (target_key, fetched, cloud, irradiance, temp, round(base_kwh, 5), round(factor, 5), round(predicted, 5)))
+                         predicted_kwh=excluded.predicted_kwh,model_version=excluded.model_version
+                         WHERE ha_solar_forecasts.learned_at IS NULL OR ha_solar_forecasts.model_version<>excluded.model_version''',
+                      (target_key, fetched, cloud, irradiance, temp, round(base_kwh, 5), round(factor, 5), round(predicted, 5), SOLAR_ESTIMATOR_MODEL_VERSION))
             stored += 1
-        c.execute('DELETE FROM ha_solar_forecasts WHERE target_hour<?', ((now - timedelta(days=90)).isoformat(timespec='minutes'),))
+        c.execute('DELETE FROM ha_solar_forecasts WHERE julianday(target_hour)<julianday(?)', ((now - timedelta(days=90)).isoformat(timespec='minutes'),))
     return {'fetched_at': fetched, 'stored_hours': stored, 'timezone': timezone, 'source': 'Open-Meteo'}
 
 
 def _solar_forecast_payload(error: str = '') -> dict[str, Any]:
-    now = datetime.now().astimezone()
-    tomorrow = (now.date() + timedelta(days=1)).isoformat()
+    now = _solar_now()
+    tomorrow_date = now.date() + timedelta(days=1)
+    tomorrow = tomorrow_date.isoformat()
+    tomorrow_start = datetime.combine(tomorrow_date, time.min, tzinfo=now.tzinfo)
+    tomorrow_end = tomorrow_start + timedelta(days=1)
     forecast_rows = rows('''SELECT target_hour,cloud_cover_pct,irradiance_wm2,temperature_c,
                            base_kwh,correction_factor,predicted_kwh,actual_kwh,actual_sample_count,learned_at,fetched_at
-                           FROM ha_solar_forecasts WHERE substr(target_hour,1,10)=? ORDER BY target_hour''', (tomorrow,))
+                           FROM ha_solar_forecasts WHERE julianday(target_hour)>julianday(?)
+                             AND julianday(target_hour)<=julianday(?) AND model_version=?
+                           ORDER BY julianday(target_hour)''',
+                         (tomorrow_start.isoformat(timespec='minutes'), tomorrow_end.isoformat(timespec='minutes'), SOLAR_ESTIMATOR_MODEL_VERSION))
     learning_rows = rows('SELECT cloud_band,sample_count,mae_percent,correction_factor FROM ha_solar_learning ORDER BY cloud_band')
     samples = sum(int(item['sample_count'] or 0) for item in learning_rows)
     calibrated_bands = sum(1 for item in learning_rows if int(item['sample_count'] or 0) >= SOLAR_MIN_SAMPLES_PER_CLOUD_BAND)
-    weighted_errors = [(float(item['mae_percent']), int(item['sample_count'])) for item in learning_rows if item['mae_percent'] is not None and int(item['sample_count'] or 0)>0]
     reset_row = one('SELECT reset_at FROM ha_solar_estimator_state WHERE id=1')
     reset_at_text = str(reset_row.get('reset_at') or '') if reset_row else ''
-    mae = sum(value * count for value, count in weighted_errors) / sum(count for _value, count in weighted_errors) if weighted_errors else None
+    mae = None  # Calculated from verified daylight hours below, not band-training averages.
     hours = []
     for item in forecast_rows:
         try:
             target = datetime.fromisoformat(item['target_hour'])
-            label = target.strftime('%H:%M')
+            interval_start = target - timedelta(hours=1)
+            label = interval_start.strftime('%H:%M')
         except (TypeError, ValueError):
+            interval_start = None
             label = str(item['target_hour'])[-5:]
         hours.append({'time': label, 'target_hour': item['target_hour'],
+                      'interval_start': interval_start.isoformat(timespec='minutes') if interval_start else None,
+                      'interval_end': item['target_hour'],
                       'cloud_cover_pct': item['cloud_cover_pct'], 'irradiance_wm2': item['irradiance_wm2'],
                       'temperature_c': item['temperature_c'], 'base_kwh': item['base_kwh'],
                       'correction_factor': item['correction_factor'], 'predicted_kwh': item['predicted_kwh'],
@@ -8311,21 +8412,33 @@ def _solar_forecast_payload(error: str = '') -> dict[str, Any]:
                       'actual_sample_count': item['actual_sample_count'], 'learned': bool(item['learned_at'])})
     total = sum(float(item['predicted_kwh'] or 0) for item in forecast_rows)
     peak = max(hours, key=lambda item: float(item['predicted_kw'] or 0), default=None)
-    latest = one('SELECT MAX(fetched_at) AS fetched_at FROM ha_solar_forecasts')
+    latest = one('SELECT MAX(fetched_at) AS fetched_at FROM ha_solar_forecasts WHERE model_version=?', (SOLAR_ESTIMATOR_MODEL_VERSION,))
     verified_rows = rows('''SELECT target_hour,predicted_kwh,actual_kwh,actual_sample_count
-                            FROM ha_solar_forecasts WHERE learned_at IS NOT NULL
-                            ORDER BY target_hour DESC LIMIT 168''')
+                            FROM ha_solar_forecasts WHERE learned_at IS NOT NULL AND model_version=?
+                            ORDER BY target_hour DESC LIMIT 168''', (SOLAR_ESTIMATOR_MODEL_VERSION,))
     daily_verification: dict[str, dict[str, Any]] = {}
+    daylight_errors: list[float] = []
     for item in verified_rows:
-        day_key = str(item.get('target_hour') or '')[:10]
-        if not day_key:
+        actual_hour = _report_finite_float(item.get('actual_kwh'))
+        predicted_hour = _report_finite_float(item.get('predicted_kwh'))
+        if actual_hour is None or predicted_hour is None or actual_hour < 0.05 or predicted_hour < 0.05:
             continue
+        try:
+            # target_hour is the end of Open-Meteo's preceding-hour interval.
+            interval_start = datetime.fromisoformat(str(item.get('target_hour'))) - timedelta(hours=1)
+            if interval_start.tzinfo is None:
+                interval_start = interval_start.replace(tzinfo=_solar_timezone())
+            day_key = interval_start.astimezone(_solar_timezone()).date().isoformat()
+        except (TypeError, ValueError, OverflowError):
+            continue
+        daylight_errors.append(abs(actual_hour - predicted_hour) / actual_hour * 100.0)
         bucket = daily_verification.setdefault(day_key, {'date': day_key, 'predicted_kwh': 0.0,
                                                           'actual_kwh': 0.0, 'hours': 0, 'samples': 0})
-        bucket['predicted_kwh'] += float(item.get('predicted_kwh') or 0)
-        bucket['actual_kwh'] += float(item.get('actual_kwh') or 0)
+        bucket['predicted_kwh'] += predicted_hour
+        bucket['actual_kwh'] += actual_hour
         bucket['hours'] += 1
         bucket['samples'] += int(item.get('actual_sample_count') or 0)
+    mae = sum(daylight_errors) / len(daylight_errors) if daylight_errors else None
     recent_verification = []
     for day_key in sorted(daily_verification)[-7:]:
         bucket = daily_verification[day_key]
@@ -8333,7 +8446,7 @@ def _solar_forecast_payload(error: str = '') -> dict[str, Any]:
         actual_day = float(bucket['actual_kwh'])
         bucket['predicted_kwh'] = round(predicted_day, 2)
         bucket['actual_kwh'] = round(actual_day, 2)
-        bucket['error_percent'] = round(abs(actual_day - predicted_day) / max(predicted_day, 0.1) * 100, 1)
+        bucket['error_percent'] = round(abs(actual_day - predicted_day) / max(actual_day, 0.1) * 100, 1)
         recent_verification.append(bucket)
     verified_hours = sum(int(item['hours']) for item in recent_verification)
     if calibrated_bands:
@@ -8341,8 +8454,9 @@ def _solar_forecast_payload(error: str = '') -> dict[str, Any]:
     elif samples:
         learning_status = f'Building baseline · {samples} complete hour(s) verified'
     else:
-        learning_status = 'Fresh baseline · collecting complete measured hours'
+        learning_status = 'Fresh corrected baseline · collecting complete measured daylight hours'
     return {'available': bool(hours), 'date': tomorrow, 'hours': hours,
+            'model_version': SOLAR_ESTIMATOR_MODEL_VERSION,
             'expected_kwh': round(total, 2), 'peak_kw': round(float(peak['predicted_kw']), 2) if peak else None,
             'peak_time': peak['time'] if peak else None, 'learning_samples': samples,
             'calibrated_bands': calibrated_bands, 'estimator_reset_at': reset_at_text,
@@ -8402,6 +8516,7 @@ async def home_assistant_energy_sensors():
 @app.post('/api/energy/config')
 async def save_energy_config(payload: Payload):
     data = payload.data or {}
+    previous_solar_config = _energy_config()
     allowed_fields = set(ENERGY_SENSOR_FIELDS) | {'battery_usable_kwh','battery_min_soc_pct','pv_capacity_kw','pv_panel_tilt_deg','pv_panel_azimuth_deg','pv_performance_ratio','location_lat','location_lon','location_name'}
     unknown = set(data) - allowed_fields
     if unknown:
@@ -8478,32 +8593,51 @@ async def save_energy_config(payload: Payload):
         else:
             setting = field.replace('pv_', 'energy_pv_').replace('location_', 'energy_location_') if field != 'location_name' else 'energy_location_name'
         _telegram_setting_set(setting, str(value))
-    return {'saved': True, 'config': _energy_config()}
+    saved_config = _energy_config()
+    solar_model_fields = ('pv_power','pv_capacity_kw','pv_panel_tilt_deg','pv_panel_azimuth_deg',
+                          'pv_performance_ratio','location_lat','location_lon')
+    changed_model_fields = [field for field in solar_model_fields
+                            if str(previous_solar_config.get(field) or '') != str(saved_config.get(field) or '')]
+    if changed_model_fields:
+        _invalidate_solar_estimator('Solar configuration changed: ' + ', '.join(changed_model_fields))
+    return {'saved': True, 'config': saved_config, 'estimator_rebased': bool(changed_model_fields),
+            'estimator_rebase_fields': changed_model_fields}
 
 
 @app.get('/api/energy/today-comparison')
 def energy_today_comparison():
     # Forecasts are hourly kWh; samples contain measured energy increments.
-    now = datetime.now().astimezone()
+    now = _solar_now()
     day = now.date().isoformat()
-    forecast = rows("SELECT target_hour,predicted_kwh FROM ha_solar_forecasts WHERE substr(target_hour,1,10)=?", (day,))
+    day_start = datetime.combine(now.date(), time.min, tzinfo=_solar_timezone())
+    day_end = day_start + timedelta(days=1)
+    forecast = rows('''SELECT target_hour,predicted_kwh FROM ha_solar_forecasts
+                      WHERE julianday(target_hour)>julianday(?) AND julianday(target_hour)<=julianday(?)
+                        AND model_version=? ORDER BY julianday(target_hour)''',
+                    (day_start.isoformat(timespec='seconds'), day_end.isoformat(timespec='seconds'), SOLAR_ESTIMATOR_MODEL_VERSION))
     estimates = {}
     for row in forecast:
         try:
-            hour = datetime.fromisoformat(row['target_hour']).hour
-            estimates[hour] = float(row['predicted_kwh'])
-        except (TypeError, ValueError):
+            interval_start = datetime.fromisoformat(row['target_hour']) - timedelta(hours=1)
+            interval_start = interval_start.astimezone(_solar_timezone()) if interval_start.tzinfo else interval_start.replace(tzinfo=_solar_timezone())
+            estimates[interval_start.hour] = float(row['predicted_kwh'])
+        except (TypeError, ValueError, OverflowError):
             continue
     samples = rows("""SELECT sampled_at, pv_delta_kwh FROM ha_energy_samples
-                      WHERE substr(sampled_at,1,10)=? AND pv_valid=1 ORDER BY sampled_at""", (day,))
+                      WHERE julianday(sampled_at)>julianday(?) AND julianday(sampled_at)<=julianday(?)
+                        AND pv_valid=1 ORDER BY julianday(sampled_at)""",
+                   (day_start.isoformat(timespec='seconds'), day_end.isoformat(timespec='seconds')))
     actual = {}
     for row in samples:
         try:
             stamp = datetime.fromisoformat(row['sampled_at'])
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=_solar_timezone())
+            stamp = stamp.astimezone(_solar_timezone())
             # Deltas describe the interval ending at the sample timestamp.
             hour = (stamp - timedelta(microseconds=1)).hour
             actual[hour] = actual.get(hour, 0.0) + float(row['pv_delta_kwh'] or 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
     return {'date': day, 'hours': [{'hour': h, 'estimated_kwh': estimates.get(h),
             'actual_kwh': round(actual[h], 4) if h in actual else None} for h in range(24)]}
@@ -8511,15 +8645,24 @@ def energy_today_comparison():
 
 @app.get('/api/energy/forecast')
 async def home_assistant_solar_forecast(force: bool = False):
-    cached = one('SELECT MAX(fetched_at) AS fetched_at FROM ha_solar_forecasts')
+    cached = one('SELECT MAX(fetched_at) AS fetched_at FROM ha_solar_forecasts WHERE model_version=?', (SOLAR_ESTIMATOR_MODEL_VERSION,))
     stale = True
     if cached and cached.get('fetched_at'):
         try:
-            stale = (datetime.now().astimezone() - datetime.fromisoformat(cached['fetched_at'])).total_seconds() > 3 * 3600
-        except (TypeError, ValueError):
+            cached_at = datetime.fromisoformat(cached['fetched_at'])
+            if cached_at.tzinfo is None:
+                cached_at = cached_at.replace(tzinfo=_solar_timezone())
+            stale = (_solar_now() - cached_at.astimezone(_solar_timezone())).total_seconds() > 3 * 3600
+        except (TypeError, ValueError, OverflowError):
             stale = True
     error = ''
-    if force or stale or not rows('SELECT target_hour FROM ha_solar_forecasts WHERE substr(target_hour,1,10)=? LIMIT 1', ((datetime.now().astimezone().date()+timedelta(days=1)).isoformat(),)):
+    tomorrow_date = _solar_now().date() + timedelta(days=1)
+    tomorrow_start = datetime.combine(tomorrow_date, time.min, tzinfo=_solar_timezone())
+    tomorrow_end = tomorrow_start + timedelta(days=1)
+    if force or stale or not rows('''SELECT target_hour FROM ha_solar_forecasts
+                                    WHERE julianday(target_hour)>julianday(?) AND julianday(target_hour)<=julianday(?)
+                                      AND model_version=? LIMIT 1''',
+                                  (tomorrow_start.isoformat(timespec='seconds'), tomorrow_end.isoformat(timespec='seconds'), SOLAR_ESTIMATOR_MODEL_VERSION)):
         try:
             await _refresh_solar_forecast()
         except Exception as exc:
@@ -8545,7 +8688,7 @@ def download_solar_estimator_report():
     It includes the settings and mapped entity IDs needed to interpret the
     estimator's learning without exporting unrelated application records.
     '''
-    now = datetime.now().astimezone()
+    now = _solar_now()
     sample_cutoff = (now - timedelta(days=60)).isoformat(timespec='seconds')
     forecast_cutoff = (now - timedelta(days=90)).isoformat(timespec='minutes')
 
@@ -8556,8 +8699,8 @@ def download_solar_estimator_report():
         forecast_records = [dict(row) for row in c.execute(
             '''SELECT target_hour,fetched_at,cloud_cover_pct,irradiance_wm2,temperature_c,
                       base_kwh,correction_factor,predicted_kwh,actual_kwh,
-                      actual_sample_count,learned_at
-               FROM ha_solar_forecasts WHERE target_hour>=? ORDER BY target_hour''',
+                      actual_sample_count,learned_at,model_version
+               FROM ha_solar_forecasts WHERE julianday(target_hour)>=julianday(?) ORDER BY julianday(target_hour)''',
             (forecast_cutoff,),
         ).fetchall()]
         learning_bands = [dict(row) for row in c.execute(
@@ -8569,10 +8712,10 @@ def download_solar_estimator_report():
                       battery_soc_pct,battery_voltage_v,battery_current_a,
                       pv_delta_kwh,load_delta_kwh,grid_import_delta_kwh,
                       pv_valid,load_valid,grid_valid,pv_sensor_id,load_sensor_id,grid_sensor_id
-               FROM ha_energy_samples WHERE sampled_at>=? ORDER BY sampled_at''',
+               FROM ha_energy_samples WHERE julianday(sampled_at)>=julianday(?) ORDER BY julianday(sampled_at)''',
             (sample_cutoff,),
         ).fetchall()]
-        state = c.execute('SELECT reset_at FROM ha_solar_estimator_state WHERE id=1').fetchone()
+        state = c.execute('SELECT reset_at,model_version FROM ha_solar_estimator_state WHERE id=1').fetchone()
         reset_row = dict(state) if state else {}
     config = _energy_config()
 
@@ -8585,29 +8728,54 @@ def download_solar_estimator_report():
                     record[field] = None
 
     for item in forecast_records:
+        try:
+            interval_end = datetime.fromisoformat(str(item.get('target_hour')))
+            if interval_end.tzinfo is None:
+                interval_end = interval_end.replace(tzinfo=_solar_timezone())
+            interval_start = interval_end - timedelta(hours=1)
+            item['interval_start'] = interval_start.isoformat(timespec='minutes')
+            item['interval_end'] = interval_end.isoformat(timespec='minutes')
+        except (TypeError, ValueError, OverflowError):
+            item['interval_start'] = None
+            item['interval_end'] = item.get('target_hour')
         predicted = _report_finite_float(item.get('predicted_kwh'))
         actual = _report_finite_float(item.get('actual_kwh'))
         item['cloud_band'] = _solar_cloud_band(_report_finite_float(item.get('cloud_cover_pct')))
         item['learning_completed'] = bool(item.get('learned_at'))
-        item['absolute_error_percent'] = (round(abs(actual - predicted) / max(predicted, 0.1) * 100, 2)
-                                          if actual is not None and predicted is not None and item['learning_completed'] else None)
+        item['is_legacy_model'] = item.get('model_version') != SOLAR_ESTIMATOR_MODEL_VERSION
+        item['absolute_error_percent'] = (round(abs(actual - predicted) / max(actual, 0.05) * 100, 2)
+                                          if actual is not None and predicted is not None and item['learning_completed'] and
+                                          item.get('model_version') == SOLAR_ESTIMATOR_MODEL_VERSION and actual >= 0.05 and predicted >= 0.05 else None)
         item['observed_actual_to_predicted_ratio'] = (round(actual / predicted, 5)
                                                        if actual is not None and predicted is not None and predicted >= 0.08 and item['learning_completed'] else None)
-    learned_records = [item for item in forecast_records if item.get('learned_at')]
+    learned_records = [item for item in forecast_records if item.get('learned_at') and item.get('model_version') == SOLAR_ESTIMATOR_MODEL_VERSION]
+    legacy_learned_records = [item for item in forecast_records if item.get('learned_at') and item.get('model_version') != SOLAR_ESTIMATOR_MODEL_VERSION]
     forecast_values = [
         number for item in forecast_records
-        if (number := _report_finite_float(item.get('predicted_kwh'))) is not None
+        if item.get('model_version') == SOLAR_ESTIMATOR_MODEL_VERSION
+        and (number := _report_finite_float(item.get('predicted_kwh'))) is not None
     ]
-    errors = []
-    for item in learned_records:
-        actual = _report_finite_float(item.get('actual_kwh'))
-        predicted = _report_finite_float(item.get('predicted_kwh'))
-        if actual is not None and predicted is not None:
-            errors.append(abs(actual - predicted) / max(predicted, 0.1) * 100)
+    def _daylight_errors(records: list[dict[str, Any]]) -> list[float]:
+        result: list[float] = []
+        for record in records:
+            actual = _report_finite_float(record.get('actual_kwh'))
+            predicted = _report_finite_float(record.get('predicted_kwh'))
+            if actual is not None and predicted is not None and actual >= 0.05 and predicted >= 0.05:
+                result.append(abs(actual - predicted) / actual * 100.0)
+        return result
+    errors = _daylight_errors(learned_records)
+    legacy_errors = _daylight_errors(legacy_learned_records)
     quality = {
         'forecast_records': len(forecast_records),
         'learned_forecast_records': len(learned_records),
-        'pending_or_unlearned_forecast_records': len(forecast_records) - len(learned_records),
+        'legacy_forecast_records': sum(1 for item in forecast_records if item.get('is_legacy_model')),
+        'legacy_learned_forecast_records': len(legacy_learned_records),
+        'legacy_daylight_accuracy_sample_hours': len(legacy_errors),
+        'legacy_daylight_mape_percent': round(sum(legacy_errors) / len(legacy_errors), 2) if legacy_errors else None,
+        'calibration_hours': sum(1 for item in learned_records if (_report_finite_float(item.get('predicted_kwh')) or 0) >= 0.08 and (_report_finite_float(item.get('actual_kwh')) or 0) >= 0.05),
+        'accuracy_sample_hours': len(errors),
+        'accuracy_metric_definition': 'Mean absolute percentage error over verified daylight intervals only: mean(abs(actual_kWh - predicted_kWh) / actual_kWh) × 100; actual and prediction are measured over (target_hour-1h,target_hour], and intervals with actual or predicted below 0.05 kWh are excluded.',
+        'pending_or_unlearned_forecast_records': sum(1 for item in forecast_records if item.get('model_version') == SOLAR_ESTIMATOR_MODEL_VERSION and not item.get('learning_completed')),
         'learning_bands': len(learning_bands),
         'measured_energy_samples': len(measured_samples),
         'pv_valid_samples': sum(1 for item in measured_samples if int(item.get('pv_valid') or 0)),
@@ -8620,7 +8788,7 @@ def download_solar_estimator_report():
     }
     report = {
         'report_type': 'xrob_solar_estimator_learning_report',
-        'report_schema_version': 1,
+        'report_schema_version': 3,
         'generated_at': now.isoformat(timespec='seconds'),
         'app_version': APP_VERSION,
         'retention_window': {'forecast_records_days': 90, 'measured_energy_samples_days': 60},
@@ -8632,7 +8800,10 @@ def download_solar_estimator_report():
         },
         'estimator': {
             'name': 'XROB adaptive solar forecast calibration by cloud-cover band',
+            'model_version': SOLAR_ESTIMATOR_MODEL_VERSION,
             'weather_source': 'Open-Meteo hourly global tilted irradiance, cloud cover and temperature',
+            'irradiance_semantics': 'Preceding-hour mean in W/m². A record timestamp is the interval END: target_hour-1h to target_hour. Its measured PV comparison uses that same interval.',
+            'azimuth_conversion': 'XROB: 0° north, 90° east, 180° south, 270° west. Open-Meteo: 0° south, -90° east, +90° west, ±180° north. Conversion is applied before the API request.',
             'minimum_samples_per_cloud_band_before_calibration_is_applied': SOLAR_MIN_SAMPLES_PER_CLOUD_BAND,
             'correction_factor_bounds': [0.65, 1.35],
             'observed_actual_to_predicted_ratio_bounds': [0.25, 1.8],
@@ -8650,21 +8821,24 @@ def download_solar_estimator_report():
             'pv_capacity_kw': config.get('pv_capacity_kw'),
             'pv_panel_tilt_deg': config.get('pv_panel_tilt_deg'),
             'pv_panel_azimuth_deg': config.get('pv_panel_azimuth_deg'),
+            'open_meteo_azimuth_deg': _open_meteo_azimuth(config.get('pv_panel_azimuth_deg', 180)),
             'pv_performance_ratio': config.get('pv_performance_ratio'),
             'location_name': config.get('location_name'),
-            'timezone': os.getenv('TZ', 'Africa/Casablanca') or 'Africa/Casablanca',
+            'timezone': _solar_timezone().key,
             'mapped_sensor_entity_ids': {field: str(config.get(field) or '') for field in ENERGY_SENSOR_FIELDS if config.get(field)},
         },
-        'estimator_state': {'reset_at': reset_row.get('reset_at')},
+        'estimator_state': {'reset_at': reset_row.get('reset_at'), 'model_version': reset_row.get('model_version')},
         'quality_summary': quality,
         'learned_cloud_bands': learning_bands,
         'forecast_records': forecast_records,
         'measured_energy_samples': measured_samples,
         'interpretation_guide': [
-            'forecast_records contains each retained hourly estimate. actual_kwh and learned_at are populated only after sufficient measured PV coverage was available.',
-            'learned_cloud_bands contains the live correction factor, accumulated completed-hour sample count and mean absolute error for each cloud band.',
+            'forecast_records contains each retained hourly estimate. Records marked is_legacy_model were produced before the south-azimuth conversion and are retained for audit only; they are excluded from current calibration and accuracy summaries.',
+            'actual_kwh and learned_at are populated only after sufficient measured PV coverage was available.',
+            'learned_cloud_bands contains only the current model correction factor, accumulated daylight calibration-hour count and mean absolute percentage error for each cloud band.',
             'measured_energy_samples contains the retained raw five-minute sensor snapshots and integrated energy deltas used to verify the forecasts.',
             'Hours that fail the minimum coverage rules are not used to update calibration.',
+            'Legacy forecasts remain in the report for audit, but legacy error metrics are reported separately and never train the corrected model.',
             'Use quality_summary before comparing periods; an incomplete day or a recent sensor remapping can make a forecast hour unlearnable.'
         ],
     }
@@ -8690,14 +8864,14 @@ async def rebuild_solar_estimator():
     from being ingested again and retraining the rebuilt estimator.
     '''
     async with _SOLAR_FORECAST_LOCK:
-        reset_at = datetime.now().astimezone().isoformat(timespec='seconds')
+        reset_at = _solar_now().isoformat(timespec='seconds')
         with connect() as c:
             forecast_count = int(c.execute('SELECT COUNT(*) FROM ha_solar_forecasts').fetchone()[0])
             learning_count = int(c.execute('SELECT COUNT(*) FROM ha_solar_learning').fetchone()[0])
             c.execute('DELETE FROM ha_solar_forecasts')
             c.execute('DELETE FROM ha_solar_learning')
-            c.execute('''INSERT INTO ha_solar_estimator_state(id,reset_at) VALUES(1,?)
-                         ON CONFLICT(id) DO UPDATE SET reset_at=excluded.reset_at''', (reset_at,))
+            c.execute('''INSERT INTO ha_solar_estimator_state(id,reset_at,model_version) VALUES(1,?,?)
+                         ON CONFLICT(id) DO UPDATE SET reset_at=excluded.reset_at,model_version=excluded.model_version''', (reset_at, SOLAR_ESTIMATOR_MODEL_VERSION))
         error = ''
         refreshed = False
         try:
