@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.9.14'
+APP_VERSION = '3.9.16'
 APP_RELEASE_CHANNEL = 'stable'
 DATA = Path(os.getenv('XROB_DATA_DIR', '/config'))
 DATA.mkdir(parents=True, exist_ok=True)
@@ -1962,10 +1962,15 @@ async def auth_login(payload: Payload, request: Request, response: Response, bac
 def list_auth_devices(request: Request):
     current_raw = str(request.cookies.get(_DEVICE_COOKIE_NAME) or '').strip()
     current_hash = hashlib.sha256(current_raw.encode('utf-8')).hexdigest() if current_raw else ''
+    now = int(clock.time())
+    fingerprint = _credential_fingerprint()
     with connect() as c:
         records = c.execute(
-            "SELECT d.*,CASE WHEN EXISTS(SELECT 1 FROM auth_device_identifiers i WHERE i.device_id=d.id AND i.identifier_hash=?) THEN 1 ELSE 0 END AS is_current FROM auth_devices d ORDER BY d.last_seen_at DESC,d.id DESC LIMIT 40",
-            (current_hash,),
+            "SELECT d.*,"
+            "CASE WHEN EXISTS(SELECT 1 FROM auth_device_identifiers i WHERE i.device_id=d.id AND i.identifier_hash=?) THEN 1 ELSE 0 END AS is_current,"
+            "(SELECT COUNT(*) FROM auth_sessions s WHERE s.device_id=d.id AND s.expires_at>? AND s.credential_fingerprint=?) AS active_sessions "
+            "FROM auth_devices d ORDER BY d.last_seen_at DESC,d.id DESC LIMIT 40",
+            (current_hash, now, fingerprint),
         ).fetchall()
     return {'devices': [
         {'id': int(row['id']), 'name': str(row['name'] or ''),
@@ -1973,9 +1978,36 @@ def list_auth_devices(request: Request):
          'mac_address': str(row['mac_address'] or ''),
          'first_ip': str(row['first_ip'] or ''), 'last_ip': str(row['last_ip'] or ''),
          'first_seen_at': str(row['first_seen_at'] or ''), 'last_seen_at': str(row['last_seen_at'] or ''),
-         'login_count': int(row['login_count'] or 0), 'is_current': bool(row['is_current'])}
+         'login_count': int(row['login_count'] or 0), 'is_current': bool(row['is_current']),
+         'active_sessions': int(row['active_sessions'] or 0)}
         for row in records
     ]}
+
+
+@app.post('/api/auth/devices/{device_id}/revoke')
+def revoke_auth_device_sessions(device_id: int, request: Request):
+    """Revoke every server-side session for one recognized device, preserving its history."""
+    current_raw = str(request.cookies.get(_DEVICE_COOKIE_NAME) or '').strip()
+    current_hash = hashlib.sha256(current_raw.encode('utf-8')).hexdigest() if current_raw else ''
+    now = int(clock.time())
+    fingerprint = _credential_fingerprint()
+    with connect() as c:
+        device = c.execute('SELECT id FROM auth_devices WHERE id=?', (int(device_id),)).fetchone()
+        if device is None:
+            raise HTTPException(404, 'Recognized device not found.')
+        is_current = bool(current_hash and c.execute(
+            'SELECT 1 FROM auth_device_identifiers WHERE device_id=? AND identifier_hash=? LIMIT 1',
+            (int(device_id), current_hash),
+        ).fetchone())
+        active_count = int(c.execute(
+            'SELECT COUNT(*) FROM auth_sessions WHERE device_id=? AND expires_at>? AND credential_fingerprint=?',
+            (int(device_id), now, fingerprint),
+        ).fetchone()[0] or 0)
+        # Remove expired and stale-fingerprint rows for this device too. The device
+        # and its identifier remain, so its name and login history are preserved.
+        c.execute('DELETE FROM auth_sessions WHERE device_id=?', (int(device_id),))
+    return {'ok': True, 'device_id': int(device_id), 'revoked_sessions': active_count,
+            'current_device': is_current, 'device_history_preserved': True}
 
 
 @app.patch('/api/auth/devices/{device_id}')
@@ -8494,6 +8526,159 @@ async def home_assistant_solar_forecast(force: bool = False):
             error = f'{type(exc).__name__}: {str(exc)[:180]}'
             _LOGGER.warning('Solar forecast API request failed: %s', error)
     return _solar_forecast_payload(error)
+
+
+def _report_finite_float(value: Any) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+@app.get('/api/energy/estimator/report')
+def download_solar_estimator_report():
+    '''Download retained estimator learning, forecasts and measured PV evidence.
+
+    The report deliberately excludes Home Assistant credentials, add-on login
+    credentials, Telegram tokens, database paths and exact location coordinates.
+    It includes the settings and mapped entity IDs needed to interpret the
+    estimator's learning without exporting unrelated application records.
+    '''
+    now = datetime.now().astimezone()
+    sample_cutoff = (now - timedelta(days=60)).isoformat(timespec='seconds')
+    forecast_cutoff = (now - timedelta(days=90)).isoformat(timespec='minutes')
+
+    # Read the learning tables from one SQLite snapshot so a sampler/forecast
+    # worker cannot produce mismatched counts while the file is being generated.
+    with connect() as c:
+        c.execute('BEGIN')
+        forecast_records = [dict(row) for row in c.execute(
+            '''SELECT target_hour,fetched_at,cloud_cover_pct,irradiance_wm2,temperature_c,
+                      base_kwh,correction_factor,predicted_kwh,actual_kwh,
+                      actual_sample_count,learned_at
+               FROM ha_solar_forecasts WHERE target_hour>=? ORDER BY target_hour''',
+            (forecast_cutoff,),
+        ).fetchall()]
+        learning_bands = [dict(row) for row in c.execute(
+            '''SELECT cloud_band,correction_factor,sample_count,mae_percent,updated_at
+               FROM ha_solar_learning ORDER BY cloud_band'''
+        ).fetchall()]
+        measured_samples = [dict(row) for row in c.execute(
+            '''SELECT sampled_at,pv_power_w,load_power_w,grid_power_w,
+                      battery_soc_pct,battery_voltage_v,battery_current_a,
+                      pv_delta_kwh,load_delta_kwh,grid_import_delta_kwh,
+                      pv_valid,load_valid,grid_valid,pv_sensor_id,load_sensor_id,grid_sensor_id
+               FROM ha_energy_samples WHERE sampled_at>=? ORDER BY sampled_at''',
+            (sample_cutoff,),
+        ).fetchall()]
+        state = c.execute('SELECT reset_at FROM ha_solar_estimator_state WHERE id=1').fetchone()
+        reset_row = dict(state) if state else {}
+    config = _energy_config()
+
+    # Never let an unusual SQLite REAL value (NaN/Infinity) make the download
+    # invalid JSON; preserve the record and represent that measurement as null.
+    for collection in (forecast_records, learning_bands, measured_samples):
+        for record in collection:
+            for field, value in tuple(record.items()):
+                if isinstance(value, float) and not math.isfinite(value):
+                    record[field] = None
+
+    for item in forecast_records:
+        predicted = _report_finite_float(item.get('predicted_kwh'))
+        actual = _report_finite_float(item.get('actual_kwh'))
+        item['cloud_band'] = _solar_cloud_band(_report_finite_float(item.get('cloud_cover_pct')))
+        item['learning_completed'] = bool(item.get('learned_at'))
+        item['absolute_error_percent'] = (round(abs(actual - predicted) / max(predicted, 0.1) * 100, 2)
+                                          if actual is not None and predicted is not None and item['learning_completed'] else None)
+        item['observed_actual_to_predicted_ratio'] = (round(actual / predicted, 5)
+                                                       if actual is not None and predicted is not None and predicted >= 0.08 and item['learning_completed'] else None)
+    learned_records = [item for item in forecast_records if item.get('learned_at')]
+    forecast_values = [
+        number for item in forecast_records
+        if (number := _report_finite_float(item.get('predicted_kwh'))) is not None
+    ]
+    errors = []
+    for item in learned_records:
+        actual = _report_finite_float(item.get('actual_kwh'))
+        predicted = _report_finite_float(item.get('predicted_kwh'))
+        if actual is not None and predicted is not None:
+            errors.append(abs(actual - predicted) / max(predicted, 0.1) * 100)
+    quality = {
+        'forecast_records': len(forecast_records),
+        'learned_forecast_records': len(learned_records),
+        'pending_or_unlearned_forecast_records': len(forecast_records) - len(learned_records),
+        'learning_bands': len(learning_bands),
+        'measured_energy_samples': len(measured_samples),
+        'pv_valid_samples': sum(1 for item in measured_samples if int(item.get('pv_valid') or 0)),
+        'first_forecast_hour': forecast_records[0].get('target_hour') if forecast_records else None,
+        'last_forecast_hour': forecast_records[-1].get('target_hour') if forecast_records else None,
+        'first_measured_sample': measured_samples[0].get('sampled_at') if measured_samples else None,
+        'last_measured_sample': measured_samples[-1].get('sampled_at') if measured_samples else None,
+        'mean_absolute_percentage_error_of_exported_learned_hours': round(sum(errors) / len(errors), 2) if errors else None,
+        'predicted_kwh_sum_of_exported_forecasts': round(sum(forecast_values), 4),
+    }
+    report = {
+        'report_type': 'xrob_solar_estimator_learning_report',
+        'report_schema_version': 1,
+        'generated_at': now.isoformat(timespec='seconds'),
+        'app_version': APP_VERSION,
+        'retention_window': {'forecast_records_days': 90, 'measured_energy_samples_days': 60},
+        'privacy': {
+            'credentials_included': False,
+            'exact_location_coordinates_included': False,
+            'unrelated_financial_personal_and_Mikasa_records_included': False,
+            'note': 'Home Assistant entity IDs and solar hardware settings are included so the learning data can be interpreted. No access tokens or passwords are exported.'
+        },
+        'estimator': {
+            'name': 'XROB adaptive solar forecast calibration by cloud-cover band',
+            'weather_source': 'Open-Meteo hourly global tilted irradiance, cloud cover and temperature',
+            'minimum_samples_per_cloud_band_before_calibration_is_applied': SOLAR_MIN_SAMPLES_PER_CLOUD_BAND,
+            'correction_factor_bounds': [0.65, 1.35],
+            'observed_actual_to_predicted_ratio_bounds': [0.25, 1.8],
+            'learning_rate_formula': 'clamp(0.16 / sqrt(previous_band_sample_count + 1), 0.035, 0.16)',
+            'minimum_predicted_kwh_for_band_update': 0.08,
+            'minimum_valid_samples_per_hour': 10,
+            'minimum_hour_coverage_seconds': 3000,
+            'maximum_start_gap_seconds': 600,
+            'maximum_end_gap_seconds': 300,
+            'sample_interval_assumption_seconds': 300,
+            'energy_integration': 'trapezoidal mean of consecutive power readings in watts multiplied by elapsed seconds and divided by 3,600,000',
+            'cloud_bands': {'clear': 'cloud cover <= 25%', 'mixed': 'cloud cover 26–65% or unavailable', 'cloudy': 'cloud cover > 65%'},
+        },
+        'configuration': {
+            'pv_capacity_kw': config.get('pv_capacity_kw'),
+            'pv_panel_tilt_deg': config.get('pv_panel_tilt_deg'),
+            'pv_panel_azimuth_deg': config.get('pv_panel_azimuth_deg'),
+            'pv_performance_ratio': config.get('pv_performance_ratio'),
+            'location_name': config.get('location_name'),
+            'timezone': os.getenv('TZ', 'Africa/Casablanca') or 'Africa/Casablanca',
+            'mapped_sensor_entity_ids': {field: str(config.get(field) or '') for field in ENERGY_SENSOR_FIELDS if config.get(field)},
+        },
+        'estimator_state': {'reset_at': reset_row.get('reset_at')},
+        'quality_summary': quality,
+        'learned_cloud_bands': learning_bands,
+        'forecast_records': forecast_records,
+        'measured_energy_samples': measured_samples,
+        'interpretation_guide': [
+            'forecast_records contains each retained hourly estimate. actual_kwh and learned_at are populated only after sufficient measured PV coverage was available.',
+            'learned_cloud_bands contains the live correction factor, accumulated completed-hour sample count and mean absolute error for each cloud band.',
+            'measured_energy_samples contains the retained raw five-minute sensor snapshots and integrated energy deltas used to verify the forecasts.',
+            'Hours that fail the minimum coverage rules are not used to update calibration.',
+            'Use quality_summary before comparing periods; an incomplete day or a recent sensor remapping can make a forecast hour unlearnable.'
+        ],
+    }
+    stamp = now.strftime('%Y%m%d-%H%M%S')
+    content = json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False)
+    return Response(
+        content=content,
+        media_type='application/json; charset=utf-8',
+        headers={
+            'Content-Disposition': f'attachment; filename="xrob-solar-estimator-report-{stamp}.json"',
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+        },
+    )
 
 
 @app.post('/api/energy/estimator/rebuild')
