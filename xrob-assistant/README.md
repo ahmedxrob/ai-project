@@ -1,4 +1,4 @@
-# XROB Assistant 3.9.13
+# XROB Assistant 3.9.14
 
 A local-first Home Assistant add-on for planning, routines, meals, fitness, bills,
 financial tracking, home-energy monitoring, Telegram and the dedicated Mikasa assistant.
@@ -17,7 +17,7 @@ release does not require a schema migration. Automatic database backups retain t
 three newest verified snapshots by default. The `backup_retention` option can be
 configured from 3 to 60. An unverified backup never triggers deletion of older copies.
 
-## Premium interface update in 3.9.13
+## Premium interface update in 3.9.14
 
 The existing single-file dashboard now includes restrained card hover lighting, tactile
 button and tab feedback, staggered workspace transitions, softer dialog/toast motion,
@@ -29,3 +29,18 @@ libraries or additional runtime dependencies are required.
 
 The add-on supports `amd64` and `aarch64`. The web dashboard is served locally by
 the add-on; the frontend remains a single HTML file with inline CSS and JavaScript.
+
+
+## 3.9.14 visual and energy-flow update
+
+The utility-grid sensor uses the confirmed sign convention for this installation: negative watts mean importing from the grid, positive watts mean exporting to it. The live power-flow animation reverses with that direction. Large desktop workspaces use a wider responsive canvas, and each workspace receives a coordinated accent color while preserving semantic status colors.
+
+
+## 3.9.14 energy flow and responsive visual update
+
+- Grid power sign convention for this installation: negative watts mean grid import (utility to inverter); positive watts mean grid export (inverter to utility). The live path animates in the corresponding direction on desktop and mobile. Readings within ±5 W remain in standby, and stale/unverified readings remain paused.
+- Large workspaces use a responsive wide canvas up to 2280 px, expanding to 2440 px on ultrawide displays. The full content area remains fluid on smaller screens.
+- Workspaces use coordinated teal, blue, rose, amber, coral, violet, sky and lilac accents. Overview cards retain distinct nutrition, finance, fitness, agenda and energy identities; success/warning/error colors remain semantic.
+- The installed web-app theme color matches the dark green application background.
+
+This release changes only presentation and grid-direction interpretation. It does not change the database schema, API contracts, production dependencies, add-on port or backup retention policy.
