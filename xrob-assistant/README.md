@@ -1,4 +1,4 @@
-# XROB Assistant 3.9.22
+# XROB Assistant 3.10.0
 
 A local-first Home Assistant add-on for planning, routines, meals, fitness, bills,
 financial tracking, home-energy monitoring, Telegram and the dedicated Mikasa assistant.
@@ -136,3 +136,35 @@ If `login_username` and `login_password` are both empty, open the add-on log imm
 ### Operational note
 
 The Integration Health Center needs the add-on's existing Home Assistant Supervisor API permission and, for Telegram checks, a configured bot token. The Telegram delivery test also requires the allowed chat ID. Unconfigured integrations are reported as **Not configured** rather than treated as successful. Health checks are live at the time they run; they do not replace checking the actual Home Assistant or Telegram service logs during an outage.
+
+
+## 3.10.0 full experience and stability refinement
+
+- Reviews and refines the existing workspaces: Overview, Planner, Routines, Meals, Fitness, Bills, Financials, Energy, Mikasa, Settings and App Info. No Unified Planner workflow or new workspace is introduced.
+- Adds a final shared visual layer inside the single `rootfs/www/index.html`: consistent typography, readable secondary text, card geometry, spacing, form controls, button/touch targets, dialogs, tables, empty states, keyboard focus, hover feedback and reduced-motion handling.
+- Retains workspace identities and semantic colors, including the Energy live-flow/solar distinction, Finance income/expense states, Meals/Fitness accents, Mikasa surfaces and Planner category colors.
+- Improves narrow-screen readability for Planner event labels, navigation labels and form controls; keeps the existing 2-row/5-column mobile navigation and all current page layouts.
+- Standardizes browser and PWA canvas colors to the midnight slate palette.
+- Bumps the API/add-on/frontend release identifier to `3.10.0`.
+- No database schema migration, business-logic/API contract change or new production dependency. Existing integrations, authentication, backup/recovery and saved records are preserved.
+
+### 3.10.0 verification scope
+
+The release was checked for HTML structure, unique element IDs, one self-contained frontend file, inline JavaScript syntax, CSS parsing, Python compilation, package metadata consistency and authenticated API smoke coverage on an isolated temporary SQLite database. Home Assistant devices, Telegram delivery and real sensor freshness must still be confirmed on the target installation.
+
+## 3.11.0 Energy calibration, Finance clarity and Mikasa context
+
+- Energy adds a direction-aware voltage-derived battery percentage using the installation's selected calibration: discharging 24.0 V = 0% and 26.0 V = 100%; charging 25.0 V = 0% and 28.8 V = 100%. The estimate is separate from the inverter/BMS `battery_soc` value and is withheld if voltage is stale/unavailable or charge direction is ambiguous. It is an installation-specific voltage estimate, not a replacement for a calibrated BMS SOC sensor.
+- Financial transaction history groups identical visible ledger entries into one row, with a count and expandable individual records. The underlying transactions are retained and remain individually editable/deletable where permitted. Ancillary notes do not split otherwise identical visible entries.
+- Rapid identical form submissions and Telegram quick entries trigger an explicit duplicate confirmation. Telegram confirmations expire after five minutes so an old pending prompt cannot accidentally approve a later transaction.
+- Finance transaction descriptions are suggested from previously used merchants/names while typing, and the previously used category is offered with the matching description.
+- Mikasa's weekly and broad monthly finance responses show named transactions and their amounts in DH instead of only an aggregate transaction count. Saved context is opt-in and can be reviewed or deleted in the existing Mikasa workspace; natural-language memory questions, short follow-ups and relevant saved context are supported.
+- Adds targeted SQLite indexes, an 8 MB page cache and memory-mapped reads (64 MB where supported). Month-filtered finance queries use index-friendly date ranges rather than applying `substr()` to every transaction date. `PRAGMA optimize` runs during database initialization. Merchant autocomplete is debounced and uses a short-lived in-memory cache that is cleared after transaction writes.
+- Builds on the existing supervised-worker health system: workers heartbeat while active/idle, expose their last success and redacted error, and are restarted when they fail or stop heartbeating. GET requests retain bounded retry/error handling; live Energy readings are not cached as stale data.
+- Existing database tables and records are preserved; only indexes and cache settings are adjusted. No new production dependency or external frontend asset is added.
+
+### 3.11.0 verification scope
+
+The release was checked with isolated SQLite tests for both battery curves and boundary voltages, stale/standby/conflicting telemetry, duplicate transaction rejection and explicit override, merchant suggestions, finance summary output, saved-memory creation/list/removal, five-minute confirmation expiry, indexed month queries, Python compilation, JavaScript syntax, CSS parsing and ZIP integrity. Live Home Assistant voltage/current polarity, real Telegram delivery and production performance still need to be confirmed on the target installation.
+
+The frontend remains one self-contained `rootfs/www/index.html`; the installation ZIP excludes development-only files and `requirements-dev.txt`.
