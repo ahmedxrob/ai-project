@@ -4,8 +4,8 @@
   "description": "Your personal life manager for planning, routines, fitness, bills and meals.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#080f1b",
-  "theme_color": "#080f1b",
+  "background_color": "#0a111a",
+  "theme_color": "#0a111a",
   "icons": [
     {
       "src": "/static/xrob-logo.png",
