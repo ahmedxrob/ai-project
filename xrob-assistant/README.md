@@ -1,4 +1,4 @@
-# XROB Assistant 3.9.21
+# XROB Assistant 3.9.22
 
 A local-first Home Assistant add-on for planning, routines, meals, fitness, bills,
 financial tracking, home-energy monitoring, Telegram and the dedicated Mikasa assistant.
@@ -123,3 +123,16 @@ The logo and web-app manifest remain separate static assets; HTML, CSS and JavaS
 
 If `login_username` and `login_password` are both empty, open the add-on log immediately after first startup and save the one-time generated password. The first-run password is not written back into add-on options. You can set your own values in the add-on configuration at any time; changing credentials revokes existing sessions.
 
+
+
+## 3.9.22 integration health and verified Mikasa actions
+
+- Adds an Integration Health Center in App Info with live checks for Home Assistant Core access, Telegram Bot API authentication, the Telegram polling worker and all supervised background workers. Results include service status, response latency or heartbeat age, worker phase, restart count, last successful run and redacted error details. Credentials and bot tokens are never returned to the browser.
+- Adds an explicit Telegram delivery test. It sends a single test message only after the user presses the test button and confirms the browser prompt; it uses the configured allowed chat ID and records the result in the system event history.
+- Mikasa mutating commands now capture a before/after fingerprint of the relevant business tables. The chat response and activity ledger receive a verification outcome for supported local-data mutations. A success claim is only presented as verified when a relevant saved-data change is observed; when no change can be verified, Mikasa says so instead of claiming completion. External Home Assistant actions are not judged by SQLite table changes and retain their integration/action response rather than receiving a misleading local-data receipt. Confirmation-required, needs-input, already-satisfied, failed and verification-unavailable outcomes remain distinct. Guided multi-step actions (including confirmation replies) retain their original operation context for verification.
+- The web chat includes a compact action receipt, and the Mikasa activity history displays the corresponding verification status. This verification is evidence that relevant application data changed during the command; it is not an external guarantee that a Home Assistant device or third-party service physically completed an action.
+- No database schema migration, new production dependency, external frontend asset or add-on port change. The complete frontend remains in the single `rootfs/www/index.html` file. Existing data and configured integrations are preserved.
+
+### Operational note
+
+The Integration Health Center needs the add-on's existing Home Assistant Supervisor API permission and, for Telegram checks, a configured bot token. The Telegram delivery test also requires the allowed chat ID. Unconfigured integrations are reported as **Not configured** rather than treated as successful. Health checks are live at the time they run; they do not replace checking the actual Home Assistant or Telegram service logs during an outage.
