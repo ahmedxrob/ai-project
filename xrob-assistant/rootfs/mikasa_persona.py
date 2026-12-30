@@ -4300,6 +4300,17 @@ def social_reply(text: str, context: dict[str, Any] | None = None) -> str | None
     if low == "__english_only_input__":
         return "I currently support English messages only. Please send your message in English."
 
+    context_data = context if isinstance(context, dict) else {}
+    followups = {"why", "why?", "how", "how?", "how so", "how so?", "tell me more",
+                 "explain more", "what do you mean", "what about that", "what about it",
+                 "and then", "go on", "can you explain", "could you explain"}
+    previous = context_data.get("previous_turn") if isinstance(context_data.get("previous_turn"), dict) else {}
+    if low in followups and previous.get("reply_text"):
+        prior_reply = re.sub(r"\s+", " ", str(previous.get("reply_text") or "")).strip()[:260]
+        prior_topic = re.sub(r"\s+", " ", str(previous.get("user_text") or "our last topic")).strip()[:100]
+        return (f"You mean our last conversation about “{prior_topic}”. I said: “{prior_reply}”\n"
+                "Tell me which part you want me to unpack, love, and I'll pick it up from there. 💗")
+
     # GM/GN are treated as real greetings, not unknown abbreviations.
     if low in MORNING_GREETINGS:
         agenda = _context_agenda(context, "today_agenda", "agenda", "schedule", "today_schedule", "today_items")
@@ -5655,8 +5666,8 @@ async def _mikasa_live_energy_reply() -> str:
     )
 
 
-def _telegram_save_quick_finance_entry(transaction_type: str, amount_and_label: str) -> str:
-    '''Save a quick income/expense against the first active account, with no bank access.'''
+def _telegram_save_quick_finance_entry(transaction_type: str, amount_and_label: str, allow_duplicate: bool = False) -> str:
+    '''Save a quick income/expense and guard against accidental rapid duplicates.'''
     match = re.fullmatch(
         r'\s*(?:(?:MAD|DH|DHS)\s*)?(\d{1,9}(?:[.,]\d{1,2})?)'
         r'(?:\s*(?:MAD|DH|DHS))?(?:\s+(.+?))?\s*',
@@ -5667,7 +5678,7 @@ def _telegram_save_quick_finance_entry(transaction_type: str, amount_and_label: 
     try:
         amount = _finance_amount(match.group(1))
     except HTTPException:
-        return 'Enter a positive amount in MAD, for example: 120 Groceries.'
+        return 'Enter a positive amount in DH, for example: 120 Groceries.'
     label = re.sub(r'\s+', ' ', str(match.group(2) or '').strip())[:160]
     if not label:
         label = 'Income' if transaction_type == 'income' else 'Expense'
@@ -5675,24 +5686,64 @@ def _telegram_save_quick_finance_entry(transaction_type: str, amount_and_label: 
     if not account:
         return 'There is no active financial account. Add one in Settings → Financial accounts first.'
     category = _finance_quick_entry_category(transaction_type, label)
+    if not allow_duplicate:
+        duplicate = one('''SELECT id,description,amount_mad FROM finance_transactions
+                        WHERE account_id=? AND transaction_type=? AND ROUND(amount_mad,2)=ROUND(?,2)
+                          AND lower(trim(description))=lower(trim(?)) AND transaction_date=?
+                          AND related_bill_id IS NULL AND recurring_template_id IS NULL
+                          AND created_at>=datetime('now','-2 minutes')
+                        ORDER BY id DESC LIMIT 1''',
+                       (int(account['id']), transaction_type, amount, label, date.today().isoformat()))
+        if duplicate:
+            _telegram_set_flow('finance_duplicate_confirm', 'confirm', {
+                'transaction_type': transaction_type, 'amount_and_label': f"{amount:.2f} {label}",
+                'description': label, 'amount': amount, 'existing_id': int(duplicate['id']), 'created_at': datetime.now().isoformat(timespec='seconds'),
+            })
+            sign = '−' if transaction_type == 'expense' else '+'
+            return (f"I found a matching entry saved just now: {sign}{amount:.2f} DH · {label}.\n"
+                    'I have not added it again. Save a second copy? Reply yes or no. 💗')
     with connect() as c:
         cursor = c.execute('''INSERT INTO finance_transactions
             (account_id,transaction_type,amount_mad,category,description,transaction_date,notes)
             VALUES(?,?,?,?,?,?,?)''',
             (int(account['id']), transaction_type, amount, category, label, date.today().isoformat(), ''))
         transaction_id = int(cursor.lastrowid)
-    icon = '↙' if transaction_type == 'income' else '↗'
-    return (f'✅ {icon} {transaction_type.title()} saved\n'
-            f'{amount:.2f} MAD · {label}\n'
-            f'Category: {category}\nAccount: {account["name"]}\n\n'
-            f'It is now in this week’s Financials, love. 💗')
+    sign = '+' if transaction_type == 'income' else '−'
+    return (f'✅ {sign}{amount:.2f} DH · {label} saved\n'
+            f'Category: {category} · Account: {account["name"]}\n'
+            'It is now in your Financials, love. 💗')
 
 
 def _telegram_quick_finance_reply(raw: str) -> str | None:
-    '''Handle the Telegram quick-entry flow and a compact weekly finance summary.'''
+    '''Handle quick finance entries and show actual transaction names in weekly summaries.'''
     text_value = str(raw or '').strip()
     low = text_value.casefold()
     flow = _telegram_get_flow()
+
+    if flow and flow.get('flow') == 'finance_duplicate_confirm':
+        pending = flow.get('data') if isinstance(flow.get('data'), dict) else {}
+        created_value = str(pending.get('created_at') or '')
+        try:
+            created_at = datetime.fromisoformat(created_value)
+            if (datetime.now() - created_at).total_seconds() > 300:
+                _telegram_set_state(None)
+                flow = None
+        except (TypeError, ValueError):
+            _telegram_set_state(None)
+            flow = None
+
+    if flow and flow.get('flow') == 'finance_duplicate_confirm':
+        if low in {'yes','y','yes please','save it','save another','add anyway','confirm','✅ yes'}:
+            data = flow.get('data') or {}
+            _telegram_set_state(None)
+            return _telegram_save_quick_finance_entry(
+                str(data.get('transaction_type') or 'expense'),
+                str(data.get('amount_and_label') or ''), allow_duplicate=True)
+        if low in {'no','n','no thanks','cancel','/cancel','stop','do not add',"don't add"}:
+            _telegram_set_state(None)
+            return 'No second entry added. The original transaction is still saved. 💗'
+        return 'Just reply yes to save a second copy, or no to leave the existing transaction unchanged.'
+
     if flow and flow.get('flow') == 'finance_quick_entry':
         if low in {'/cancel', 'cancel', 'stop', '⬅️ back', 'back'}:
             _telegram_set_state(None)
@@ -5730,21 +5781,54 @@ def _telegram_quick_finance_reply(raw: str) -> str | None:
             _telegram_set_flow('finance_quick_entry', 'amount', {'transaction_type': kind})
             prompt = 'income' if kind == 'income' else 'expense'
             return (f'💰 Quick {prompt}\nSend the amount and an optional label.\n'
-                    f'Example: {"1500 Salary" if kind == "income" else "45 Groceries"}\n'
+                    f'Example: {"1500 Salary" if kind == "income" else "45 Bistro Cafe"}\n'
                     'Use /cancel to stop.')
         return _telegram_save_quick_finance_entry(kind, tail)
 
     if low in {'/finance', '/financeweek', 'finance', 'financials', '💰 financials', '💰 finance'}:
         start_day = _finance_week_start(date.today().isoformat())
+        end_day = start_day + timedelta(days=6)
         overview = finance_weekly_overview(start_day.isoformat())
+        recent = rows('''SELECT t.id,t.account_id,t.transaction_type,t.amount_mad,t.category,t.description,
+                               t.transaction_date,t.transaction_time,t.to_account_id,a.name AS account_name,ta.name AS to_account_name
+                        FROM finance_transactions t JOIN finance_accounts a ON a.id=t.account_id
+                        LEFT JOIN finance_accounts ta ON ta.id=t.to_account_id
+                        WHERE t.transaction_date BETWEEN ? AND ?
+                        ORDER BY t.transaction_date DESC,COALESCE(t.transaction_time,'') DESC,t.id DESC LIMIT 8''',
+                      (start_day.isoformat(), end_day.isoformat()))
+        grouped = []
+        grouped_index = {}
+        for item in recent:
+            key = (item.get('account_id'), item.get('to_account_id'), item.get('transaction_type'),
+                   round(float(item.get('amount_mad') or 0), 2), item.get('category'),
+                   re.sub(r'\s+', ' ', str(item.get('description') or '').strip()).casefold(),
+                   item.get('transaction_date'), item.get('transaction_time'))
+            if key not in grouped_index:
+                grouped_index[key] = {'item': item, 'count': 0, 'total': 0.0}
+                grouped.append(grouped_index[key])
+            grouped_index[key]['count'] += 1
+            grouped_index[key]['total'] += float(item.get('amount_mad') or 0)
+        lines = []
+        for group in grouped[:6]:
+            item = group['item']
+            kind = str(item.get('transaction_type') or 'expense')
+            sign = '+' if kind == 'income' else '−' if kind == 'expense' else ''
+            amount_text = f"{sign}{group['total']:.2f} DH"
+            label = str(item.get('description') or item.get('category') or 'Transaction').strip()
+            suffix = f" · {group['count']} matching entries" if group['count'] > 1 else ''
+            lines.append(f'• {amount_text} · {label}{suffix}')
+        transaction_text = '\n'.join(lines) if lines else '• No transactions recorded this week yet.'
+        shown_records = sum(int(group.get('count') or 0) for group in grouped[:6])
+        more = max(0, int(overview['transaction_count']) - shown_records)
         return (f'💰 FINANCIALS · {overview["week_label"]}\n'
-                f'Income: {overview["income_mad"]:.2f} MAD\n'
-                f'Expenses: {overview["expense_mad"]:.2f} MAD\n'
-                f'Net: {overview["net_mad"]:+.2f} MAD\n'
-                f'Account balance: {overview["account_balance_mad"]:.2f} MAD\n'
-                f'Bills due: {overview["bills_due_count"]} · {overview["bills_due_total_mad"]:.2f} MAD\n'
-                f'Transactions: {overview["transaction_count"]}\n\n'
-                'Add a record with /income or /expense. For a deeper monthly report, send /financeanalytics.')
+                f'Income: {overview["income_mad"]:.2f} DH\n'
+                f'Expenses: {overview["expense_mad"]:.2f} DH\n'
+                f'Net: {overview["net_mad"]:+.2f} DH\n'
+                f'Account balance: {overview["account_balance_mad"]:.2f} DH\n'
+                f'Bills due: {overview["bills_due_count"]} · {overview["bills_due_total_mad"]:.2f} DH\n\n'
+                f'RECENT TRANSACTIONS\n{transaction_text}'
+                + (f'\n… and {more} earlier entries.' if more else '')
+                + '\n\nAdd a record with /income or /expense. For a deeper monthly report, send /financeanalytics.')
     return None
 
 
@@ -5853,6 +5937,37 @@ def _mikasa_finance_analytics_reply(raw: str) -> str | None:
     if comparison_question:
         previous = report['previous']
         lines.extend(['', f'Previous month · Income {previous["income_mad"]:.2f} MAD · Expenses {previous["expense_mad"]:.2f} MAD · Net {previous["net_mad"]:+.2f} MAD'])
+    if not (category_question or biggest_expense_question or account_question or recurring_question):
+        month_start = f'{report["month"]}-01'
+        month_date = datetime.strptime(report['month'], '%Y-%m').date()
+        month_end = (month_date.replace(day=28) + timedelta(days=4)).replace(day=1).isoformat()
+        recent_rows = rows('''SELECT account_id,to_account_id,transaction_type,amount_mad,category,description,
+                                    transaction_date,transaction_time
+                             FROM finance_transactions
+                             WHERE transaction_date>=? AND transaction_date<?
+                               AND transaction_type IN ('income','expense')
+                             ORDER BY transaction_date DESC,COALESCE(transaction_time,'') DESC,id DESC LIMIT 12''',
+                           (month_start, month_end))
+        recent_groups = []
+        recent_index = {}
+        for item in recent_rows:
+            key = (item.get('account_id'), item.get('to_account_id'), item.get('transaction_type'),
+                   round(float(item.get('amount_mad') or 0), 2), item.get('category'),
+                   re.sub(r'\s+', ' ', str(item.get('description') or '').strip()).casefold(),
+                   item.get('transaction_date'), item.get('transaction_time'))
+            if key not in recent_index:
+                recent_index[key] = {'item': item, 'count': 0, 'total': 0.0}
+                recent_groups.append(recent_index[key])
+            recent_index[key]['count'] += 1
+            recent_index[key]['total'] += float(item.get('amount_mad') or 0)
+        if recent_groups:
+            lines.extend(['', 'Recent transactions:'])
+            for group in recent_groups[:5]:
+                item = group['item']
+                sign = '+' if item.get('transaction_type') == 'income' else '−'
+                label = str(item.get('description') or item.get('category') or 'Transaction').strip()
+                count_suffix = f' · ×{group["count"]}' if group['count'] > 1 else ''
+                lines.append(f'• {sign}{group["total"]:.2f} DH · {label}{count_suffix}')
     lines.extend(['', 'These figures use records saved in XROB. Transfers are excluded from income and expense totals. Projections are estimates, not guarantees. 💗'])
     return '\n'.join(lines)
 
@@ -7475,6 +7590,7 @@ def _mikasa_app_status_context() -> dict[str, Any]:
         'recent_treadmill': data.get('recent_treadmill'),
         'weekly_coaching': _mikasa_coaching_snapshot(),
         'pending_progress': _mikasa_pending_progress_events(5),
+        'saved_memories': rows('SELECT category,content FROM mikasa_memory ORDER BY COALESCE(updated_at,created_at) DESC,id DESC LIMIT 5'),
         'today_meal': data.get('today_meal'),
         'next_meal': data.get('next_meal'),
         'home_plates_ready': int(home.get('plates') or 0),
@@ -7618,11 +7734,15 @@ def _is_mikasa_next_step_request(raw: str) -> bool:
     return low in {'what should i do next', 'what do i do next', 'what next', 'what is next', "what's next", 'next step', 'what can i do now', 'what should i focus on now', 'what is my next task'}
 
 
-def _mikasa_context_for_message(raw: str) -> dict[str, Any]:
+def _mikasa_context_for_message(raw: str, source: str = 'web') -> dict[str, Any]:
     """Give natural conversation replies a small, current snapshot from XROB."""
     low = re.sub(r'\s+', ' ', str(raw or '').strip().lower())
+    followup_input = low in {'why', 'why?', 'how', 'how?', 'how so', 'how so?', 'tell me more',
+                            'explain more', 'what do you mean', 'what about that', 'what about it',
+                            'and then', 'go on', 'can you explain', 'could you explain'}
     needs_context = (
-        low in ('hi', 'hello', 'hey', 'hello mikasa', 'hi mikasa', 'good morning', 'morning', 'gm',
+        followup_input
+        or low in ('hi', 'hello', 'hey', 'hello mikasa', 'hi mikasa', 'good morning', 'morning', 'gm',
                 'good afternoon', 'good evening', 'how are you', 'how are you mikasa', 'how are things')
         or any(term in low for term in (
             'motivate me', 'need motivation', 'give me motivation', 'i need a push',
@@ -7630,12 +7750,14 @@ def _mikasa_context_for_message(raw: str) -> dict[str, Any]:
             'i got it done', 'i made it', 'stressed', 'overwhelmed', 'tired', 'exhausted',
             'sad', 'down', 'anxious', 'lonely', 'burnt out', 'burned out',
             'what should i focus on', 'what should i do next', 'i am bored', "i'm bored", 'im bored', 'nothing to do', 'what can i do now',
-            'i feel tired', 'how am i doing',
+            'i feel tired', 'how am i doing', 'what about that', 'tell me more', 'explain more',
+            'why is that', 'how so', 'what do you mean', 'and then', 'what about it',
         ))
     )
     if not needs_context:
         return {}
     try:
+        saved_context = _mikasa_saved_context(raw, source) if callable(globals().get('_mikasa_saved_context')) else {}
         agenda = build_today_agenda()
         items = list(agenda.get('items') or [])
         next_item = next((item for item in items if isinstance(item, dict)
@@ -7657,6 +7779,9 @@ def _mikasa_context_for_message(raw: str) -> dict[str, Any]:
             'weight_progress': build_weight_progress(),
             'weekly_coaching': _mikasa_coaching_snapshot(),
             'pending_progress': _mikasa_pending_progress_events(3),
+            'recent_turns': saved_context.get('recent_turns', []),
+            'previous_turn': saved_context.get('previous_turn'),
+            'saved_memories': saved_context.get('saved_memories', []),
         }
     except Exception as exc:
         print(f'Mikasa conversation context warning: {exc}', flush=True)
@@ -7776,7 +7901,7 @@ def _mikasa_weight_progress_reply(raw: str) -> str | None:
     return f"{opening}\n\n• Latest: {current}\n• {comparison}{overall}{encouragement}\n\n{closing}"
 
 
-def _telegram_social_reply(raw: str) -> str | None:
+def _telegram_social_reply(raw: str, source: str = 'telegram') -> str | None:
     """Route English social messages and app-aware questions."""
     normalized = mikasa_persona.normalize_english_command(raw)
     low = re.sub(r'\s+', ' ', str(normalized or '').strip().lower()).rstrip('.!?')
@@ -7819,7 +7944,7 @@ def _telegram_social_reply(raw: str) -> str | None:
         return knowledge
     if _is_mikasa_next_step_request(normalized):
         return mikasa_persona.today_agenda_reply(build_today_agenda())
-    deterministic = mikasa_persona.social_reply(raw, _mikasa_context_for_message(raw))
+    deterministic = mikasa_persona.social_reply(raw, _mikasa_context_for_message(raw, source=source))
     return deterministic
 
 
@@ -7910,10 +8035,11 @@ async def _telegram_command_impl(text: str, source: str = 'telegram') -> str:
                                 'Non-English message', reply)
         return reply
 
-    if re.match(r'(?i)^(?:remember(?: that)?|save to memory(?: that)?|keep in mind(?: that)?|forget(?: that)?|remove from memory|delete memory)\s+', raw.strip()) or _normalize_telegram_command_text(raw) in {'/memory', '/memories', 'my memories', 'show my memories', 'show saved memories', 'list memories'}:
-        reply = 'I no longer keep a separate personal-memory list, love. 💗 I can use your saved XROB records—routines, meals, fitness, planner items and finances—whenever you ask.'
-        localized = await _mikasa_localize_for_delivery(reply)
-        _record_mikasa_conversation(source, raw, localized, 'memory_feature_retired')
+    memory_reply = _mikasa_handle_memory_command(raw) if callable(globals().get('_mikasa_handle_memory_command')) else None
+    if memory_reply is not None:
+        localized = await _mikasa_localize_for_delivery(memory_reply)
+        _record_mikasa_conversation(source, raw, localized, 'personal_memory')
+        _record_mikasa_activity(source, 'memory', 'personal_context', 'mikasa.memory', 'processed', raw, localized)
         return localized
 
     analysis_reply = _mikasa_analysis_reply(raw)
@@ -7940,7 +8066,7 @@ async def _telegram_command_impl(text: str, source: str = 'telegram') -> str:
 
     web_reply = await _mikasa_web_search_reply(raw)
     management = None if web_reply is not None else _telegram_manage_request(command_text)
-    social = None if web_reply is not None or management is not None else _telegram_social_reply(command_text)
+    social = None if web_reply is not None or management is not None else _telegram_social_reply(command_text, source=source)
     if web_reply is not None:
         reply = web_reply
         intent = 'web_search'
