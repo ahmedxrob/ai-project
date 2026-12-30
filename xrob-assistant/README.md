@@ -1,4 +1,4 @@
-# XROB Assistant 3.10.0
+# XROB Assistant 3.11.1
 
 A local-first Home Assistant add-on for planning, routines, meals, fitness, bills,
 financial tracking, home-energy monitoring, Telegram and the dedicated Mikasa assistant.
@@ -154,7 +154,7 @@ The release was checked for HTML structure, unique element IDs, one self-contain
 
 ## 3.11.0 Energy calibration, Finance clarity and Mikasa context
 
-- Energy adds a direction-aware voltage-derived battery percentage using the installation's selected calibration: discharging 24.0 V = 0% and 26.0 V = 100%; charging 25.0 V = 0% and 28.8 V = 100%. The estimate is separate from the inverter/BMS `battery_soc` value and is withheld if voltage is stale/unavailable or charge direction is ambiguous. It is an installation-specific voltage estimate, not a replacement for a calibrated BMS SOC sensor.
+- Energy adds a direction-aware voltage-derived battery percentage using the installation's selected calibration: discharging 24.0 V = 0% and 26.0 V = 100%; charging 25.0 V = 0% and 28.8 V = 100%. At that release, the estimate was displayed separately from the BMS value. In 3.11.1, the voltage-derived estimate becomes the only battery percentage used by XROB; the BMS SOC entity is no longer mapped or read.
 - Financial transaction history groups identical visible ledger entries into one row, with a count and expandable individual records. The underlying transactions are retained and remain individually editable/deletable where permitted. Ancillary notes do not split otherwise identical visible entries.
 - Rapid identical form submissions and Telegram quick entries trigger an explicit duplicate confirmation. Telegram confirmations expire after five minutes so an old pending prompt cannot accidentally approve a later transaction.
 - Finance transaction descriptions are suggested from previously used merchants/names while typing, and the previously used category is offered with the matching description.
@@ -168,3 +168,15 @@ The release was checked for HTML structure, unique element IDs, one self-contain
 The release was checked with isolated SQLite tests for both battery curves and boundary voltages, stale/standby/conflicting telemetry, duplicate transaction rejection and explicit override, merchant suggestions, finance summary output, saved-memory creation/list/removal, five-minute confirmation expiry, indexed month queries, Python compilation, JavaScript syntax, CSS parsing and ZIP integrity. Live Home Assistant voltage/current polarity, real Telegram delivery and production performance still need to be confirmed on the target installation.
 
 The frontend remains one self-contained `rootfs/www/index.html`; the installation ZIP excludes development-only files and `requirements-dev.txt`.
+
+
+## 3.11.1 — Calibrated battery percentage and Overview layout
+
+- XROB no longer maps, reads, displays, or falls back to the inverter/BMS `battery_soc` entity.
+- The displayed battery percentage is derived from the user's voltage calibration and a fresh confirmed direction: discharging 24.0–26.0 V; charging 25.0–28.8 V.
+- Standby, stale, unavailable, or conflicting direction telemetry leaves the estimate unavailable instead of guessing.
+- Existing energy history is migrated once: prior BMS percentages are archived in a legacy-only database column because historic samples do not retain source freshness timestamps. They are removed from active SOC history; future samples store only fresh XROB voltage-derived estimates. Other historical power/voltage/current records remain intact.
+- Battery runtime and reserve warnings use only the new estimate.
+- Mikasa's live energy message uses the same estimate and identifies it as estimated.
+- Overview is reorganized into a 50/50 desktop layout: Agenda on the left, Today's plate / Financial report / Your fitness stacked on the right, and Home Energy across the full width below. Tablet and mobile layouts collapse before becoming cramped.
+- No database records are deleted; no new production dependencies; frontend remains one `index.html`.
