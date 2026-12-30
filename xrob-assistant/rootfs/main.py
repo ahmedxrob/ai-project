@@ -1868,8 +1868,8 @@ def _apply_security_and_cache_headers(request: Request, response: Response) -> R
     response.headers.setdefault('Referrer-Policy', 'same-origin')
     response.headers.setdefault('X-Frame-Options', 'SAMEORIGIN')
     response.headers.setdefault('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
-    # Hash the exact inline application bundle served in index.html. This keeps
-    # the preferred single-file dashboard while avoiding unsafe-inline scripts.
+    # Hash every inline script served in index.html. This keeps the single-file
+    # dashboard self-contained while avoiding unsafe-inline scripts.
     script_sources = ["'self'"]
     if path in {'/', '/login'}:
         try:
