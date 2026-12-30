@@ -5575,6 +5575,14 @@ async def _mikasa_live_energy_reply() -> str:
         field: _energy_read_value(by_id, str(config.get(field) or ''), field)
         for field in ENERGY_SENSOR_FIELDS
     }
+    energy_now = datetime.now().astimezone()
+    readings['entities'] = config.copy()
+    readings['sensor_meta'] = {
+        field: _energy_sensor_freshness(by_id.get(str(config.get(field) or '')),
+                                        str(config.get(field) or ''), field, energy_now)
+        for field in ('battery_voltage', 'battery_current', 'battery_charging_power', 'battery_discharging_power')
+    }
+    battery_estimate = _energy_battery_voltage_soc_estimate(readings, energy_now)
 
     def power(value: float | None) -> str:
         if value is None:
@@ -5596,7 +5604,8 @@ async def _mikasa_live_energy_reply() -> str:
     charge = readings.get('battery_charging_power')
     discharge = readings.get('battery_discharging_power')
     signed = readings.get('battery_power')
-    soc = scalar(readings.get('battery_soc'), '%', 0)
+    soc_value = battery_estimate.get('percentage')
+    soc = f'{float(soc_value):.0f}%' if soc_value is not None else None
     voltage = scalar(readings.get('battery_voltage'), 'V', 2)
     current = scalar(readings.get('battery_current'), 'A', 1)
 
@@ -5630,13 +5639,34 @@ async def _mikasa_live_energy_reply() -> str:
     elif signed is not None:
         battery_power_text = f'{signed_power(signed)} · direction unknown'
 
+    estimated_direction = str(battery_estimate.get('direction') or 'unknown')
+    if estimated_direction in ('charging', 'discharging'):
+        battery_direction = estimated_direction
+        if current is not None:
+            battery_power_text = f"{estimated_direction} · direction confirmed by fresh battery current ({float(readings['battery_current']):+.2f} A)"
+        elif estimated_direction == 'charging' and charge is not None:
+            battery_power_text = f'charging · {power(charge)}'
+        elif estimated_direction == 'discharging' and discharge is not None:
+            battery_power_text = f'discharging · {power(discharge)}'
+    elif estimated_direction == 'standby':
+        battery_direction = 'idle'
+        battery_power_text = 'standby · fresh battery current is within the deadband'
+    elif estimated_direction == 'conflict':
+        battery_direction = 'unknown'
+        battery_power_text = 'direction unclear · fresh battery readings conflict'
+
     mapped_count = sum(readings.get(field) is not None for field in (
-        'pv_power', 'load_power', 'grid_power', 'battery_soc', 'battery_voltage',
+        'pv_power', 'load_power', 'grid_power', 'battery_voltage',
         'battery_current', 'battery_charging_power', 'battery_discharging_power', 'battery_power'))
     if mapped_count == 0:
         return "I opened the energy check, but Home Assistant hasn't returned any mapped readings yet. Check Settings → Energy & Solar, then tap Energy again. 💚"
 
-    battery_details = [part for part in (voltage, soc, current) if part]
+    battery_details = [part for part in (voltage, current) if part]
+    if soc:
+        direction_label = str(battery_estimate.get('direction') or 'confirmed').capitalize()
+        battery_details.insert(0, f'{soc} estimated · {direction_label} curve')
+    elif voltage:
+        battery_details.insert(0, 'percentage paused until direction is confirmed')
     battery_line = battery_power_text
     if battery_details:
         battery_line += ' · ' + ' · '.join(battery_details)
