@@ -1,5 +1,5 @@
 from __future__ import annotations
-import asyncio, base64, html, json, os, sqlite3, re, math, random, importlib.util, hashlib, shutil, ipaddress, calendar
+import asyncio, base64, html, json, os, sqlite3, re, math, random, importlib.util, hashlib, shutil, ipaddress, calendar, contextvars
 from contextlib import asynccontextmanager, contextmanager
 from html.parser import HTMLParser
 import threading
@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.9.21'
+APP_VERSION = '3.9.22'
 APP_RELEASE_CHANNEL = 'stable'
 SOLAR_ESTIMATOR_MODEL_VERSION = 'south-azimuth-interval-v3'
 SOLAR_ESTIMATOR_MIGRATION_NAME = 'solar_open_meteo_interval_end_v3'
@@ -37,6 +37,8 @@ MIKASA_GITHUB_RAW_URL = 'https://raw.githubusercontent.com/ahmedxrob/ai-project/
 MIKASA_GITHUB_RAW_HOST = 'raw.githubusercontent.com'
 MIKASA_PERSONA_MAX_BYTES = 1024 * 1024
 _MIKASA_UPDATE_LOCK = asyncio.Lock()
+_MIKASA_COMMAND_LOCK = asyncio.Lock()
+_MIKASA_ACTION_VERIFICATION: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar('xrob_mikasa_action_verification', default=None)
 _SOLAR_FORECAST_LOCK = asyncio.Lock()
 _MIKASA_WEB_SEARCH_CACHE: dict[str, tuple[float, list[dict[str, str]]]] = {}
 _MIKASA_WEB_SEARCH_CACHE_TTL = 180
@@ -2475,6 +2477,165 @@ def system_diagnostics():
     }
 
 
+@app.get('/api/system/integrations')
+async def system_integrations():
+    """Check connected services without exposing tokens, private data or raw URLs."""
+    import httpx
+
+    checked_at = datetime.now().astimezone().isoformat(timespec='seconds')
+    items: list[dict[str, Any]] = []
+
+    # Home Assistant Core: use the Supervisor proxy, never a user-supplied URL.
+    if not _ha_api_ready():
+        items.append({
+            'id': 'home_assistant', 'name': 'Home Assistant', 'status': 'not_configured',
+            'message': 'Supervisor API access is not available to this add-on.',
+            'latency_ms': None, 'checked_at': checked_at,
+        })
+    else:
+        started = clock.perf_counter()
+        try:
+            await _ha_core_request('GET', 'config')
+            items.append({
+                'id': 'home_assistant', 'name': 'Home Assistant', 'status': 'healthy',
+                'message': 'Home Assistant Core responded through the Supervisor API.',
+                'latency_ms': round((clock.perf_counter() - started) * 1000, 1),
+                'checked_at': checked_at,
+            })
+        except Exception as exc:
+            _LOGGER.warning('Home Assistant integration health check failed (%s).', type(exc).__name__)
+            items.append({
+                'id': 'home_assistant', 'name': 'Home Assistant', 'status': 'error',
+                'message': f'Home Assistant did not respond ({type(exc).__name__}). Check the add-on API permission and Home Assistant logs.',
+                'latency_ms': round((clock.perf_counter() - started) * 1000, 1),
+                'checked_at': checked_at,
+            })
+
+    # Telegram getMe verifies the token with Telegram but never returns it to the client.
+    if not TOKEN:
+        telegram_status = 'not_configured'
+        telegram_message = 'Add the Telegram bot token in the XROB add-on options.'
+        telegram_latency = None
+        bot_username = None
+    else:
+        started = clock.perf_counter()
+        telegram_status = 'error'
+        telegram_message = 'Telegram Bot API could not be reached.'
+        telegram_latency = None
+        bot_username = None
+        try:
+            async with httpx.AsyncClient(timeout=7.0) as client:
+                response = await client.get(f'https://api.telegram.org/bot{TOKEN}/getMe')
+            telegram_latency = round((clock.perf_counter() - started) * 1000, 1)
+            payload = response.json() if response.content else {}
+            if response.status_code == 200 and isinstance(payload, dict) and payload.get('ok') and isinstance(payload.get('result'), dict):
+                bot_username = str(payload['result'].get('username') or '')[:80] or None
+                if ALLOWED_CHAT:
+                    telegram_status = 'healthy'
+                    telegram_message = f'Telegram authenticated the bot{(" @" + bot_username) if bot_username else ""}.'
+                else:
+                    telegram_status = 'needs_setup'
+                    telegram_message = 'The bot token is valid, but the allowed chat ID is missing.'
+            else:
+                telegram_status = 'error'
+                telegram_message = 'Telegram rejected the bot token or returned an unsuccessful response.'
+        except Exception as exc:
+            telegram_latency = round((clock.perf_counter() - started) * 1000, 1)
+            telegram_status = 'error'
+            telegram_message = f'Telegram Bot API check failed ({type(exc).__name__}). Check network access and the bot token.'
+            _LOGGER.warning('Telegram integration health check failed (%s).', type(exc).__name__)
+
+    items.append({
+        'id': 'telegram_api', 'name': 'Telegram Bot API', 'status': telegram_status,
+        'message': telegram_message, 'latency_ms': telegram_latency,
+        'bot_username': bot_username, 'checked_at': checked_at,
+    })
+
+    # Telegram's long-poll worker is checked separately from token validity.
+    if not TOKEN or not ALLOWED_CHAT:
+        poller_status = 'not_configured'
+        poller_message = 'Configure both the bot token and allowed chat ID to enable message delivery.'
+        poller_age = None
+    else:
+        worker = dict((SYSTEM_RUNTIME.get('worker_health') or {}).get('telegram-poll') or {})
+        heartbeat_epoch = float(worker.get('last_heartbeat_epoch') or 0)
+        poller_age = max(0, int(clock.time() - heartbeat_epoch)) if heartbeat_epoch else None
+        task_status = str((SYSTEM_RUNTIME.get('background_tasks') or {}).get('telegram-poll') or 'unknown')
+        if task_status == 'running' and poller_age is not None and poller_age <= WORKER_STALE_AFTER_SECONDS:
+            poller_status = 'healthy'
+            poller_message = 'Telegram update polling is running and its heartbeat is current.'
+        elif task_status in ('recovering', 'running'):
+            poller_status = 'degraded'
+            poller_message = 'Telegram polling is recovering or its heartbeat is late.'
+        else:
+            poller_status = 'error'
+            poller_message = f'Telegram polling worker is {task_status}.'
+    items.append({
+        'id': 'telegram_poller', 'name': 'Telegram message worker', 'status': poller_status,
+        'message': poller_message, 'heartbeat_age_seconds': poller_age,
+        'checked_at': checked_at,
+    })
+
+    # Surface every supervised worker with the same stale-heartbeat rule as readiness.
+    workers: list[dict[str, Any]] = []
+    for name, task_status in sorted((SYSTEM_RUNTIME.get('background_tasks') or {}).items()):
+        details = dict((SYSTEM_RUNTIME.get('worker_health') or {}).get(name) or {})
+        heartbeat_epoch = float(details.get('last_heartbeat_epoch') or 0)
+        heartbeat_age = max(0, int(clock.time() - heartbeat_epoch)) if heartbeat_epoch else None
+        if task_status == 'running' and heartbeat_age is not None and heartbeat_age <= WORKER_STALE_AFTER_SECONDS:
+            status = 'healthy'
+        elif task_status == 'recovering' or task_status == 'running':
+            status = 'degraded'
+        else:
+            status = 'error'
+        workers.append({
+            'name': str(name), 'status': status, 'phase': str(details.get('phase') or task_status)[:80],
+            'heartbeat_age_seconds': heartbeat_age,
+            'restart_count': int(details.get('restart_count') or 0),
+            'last_success_at': details.get('last_success_at'),
+            'last_error': _redact_sensitive_text(str(details.get('last_error') or ''))[:240] or None,
+        })
+
+    statuses = [str(item.get('status') or '') for item in items]
+    if any(status == 'error' for status in statuses) or any(worker['status'] == 'error' for worker in workers):
+        overall = 'needs_attention'
+    elif any(status in ('degraded', 'needs_setup', 'not_configured') for status in statuses) or any(worker['status'] == 'degraded' for worker in workers):
+        overall = 'partial'
+    else:
+        overall = 'healthy'
+    return {
+        'status': overall, 'checked_at': checked_at, 'integrations': items,
+        'workers': workers, 'worker_stale_after_seconds': WORKER_STALE_AFTER_SECONDS,
+    }
+
+
+@app.post('/api/system/integrations/telegram-test')
+async def test_telegram_delivery():
+    """Send one explicit test message to the configured allowed chat."""
+    import httpx
+    if not TOKEN or not ALLOWED_CHAT:
+        raise HTTPException(409, 'Configure both the Telegram bot token and allowed chat ID first.')
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            response = await client.post(
+                f'https://api.telegram.org/bot{TOKEN}/sendMessage',
+                json={'chat_id': ALLOWED_CHAT, 'text': 'XROB integration test: Telegram message delivery is working.'},
+            )
+        payload = response.json() if response.content else {}
+        if response.status_code != 200 or not isinstance(payload, dict) or not payload.get('ok'):
+            _record_system_event('warning', 'telegram', 'Telegram test message was not delivered.', 'Telegram did not confirm message delivery.')
+            raise HTTPException(502, 'Telegram did not confirm delivery. Check the allowed chat ID and bot permissions.')
+        _record_system_event('info', 'telegram', 'Telegram test message delivered.', 'The user requested an end-to-end delivery test.')
+        message = payload.get('result') if isinstance(payload.get('result'), dict) else {}
+        return {'delivered': True, 'message_id': int(message.get('message_id') or 0), 'checked_at': datetime.now().astimezone().isoformat(timespec='seconds')}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        _LOGGER.warning('Telegram delivery test failed (%s).', type(exc).__name__)
+        _record_system_event('warning', 'telegram', 'Telegram test message failed.', type(exc).__name__)
+        raise HTTPException(502, f'Telegram delivery test failed ({type(exc).__name__}).') from None
+
+
 @app.get('/api/system/events')
 def system_events(limit: int = Query(30, ge=1, le=100)):
     with connect() as c:
@@ -4010,7 +4171,9 @@ async def mikasa_web_chat(payload: Payload):
         _LOGGER.warning('Mikasa web chat could not complete a local database operation (%s).', type(exc).__name__)
         raise HTTPException(503, 'Mikasa is temporarily waiting for the local database. Please retry your message.') from None
     reply = raw_reply[len(mikasa_persona.MIKASA_INTERNAL_PREFIX):].strip() if raw_reply.startswith(mikasa_persona.MIKASA_INTERNAL_PREFIX) else raw_reply
-    return {'message': message, 'reply': reply, 'language': language}
+    verification = _MIKASA_ACTION_VERIFICATION.get()
+    return {'message': message, 'reply': reply, 'language': language,
+            'action_verification': verification if verification and verification.get('status') != 'not_applicable' else None}
 
 
 @app.get('/api/{resource}')
@@ -11478,7 +11641,178 @@ class _DuckDuckGoResultParser(HTMLParser):
 
 
 
-async def telegram_command(text: str, source: str = 'telegram') -> str:
+def _mikasa_action_flow_context(raw: str) -> tuple[str, list[str]] | None:
+    low = _normalize_telegram_command_text(str(raw or ''))
+    flow = _telegram_get_flow()
+    if not flow or not isinstance(flow, dict):
+        return None
+    flow_name = str(flow.get('flow') or '')
+    step = str(flow.get('step') or '')
+    yes_values = {'yes', 'y', 'yeah', 'yea', 'yep', 'yup', 'confirm', 'save', 'delete', '/yes', '/confirm'}
+    if flow_name == 'delete_resource' and step == 'confirm' and low in yes_values:
+        resource = str((flow.get('data') or {}).get('resource') or '')
+        table = TABLES.get(resource, (None,))[0]
+        return (f'{resource}.delete', [table]) if table else None
+    if flow_name == 'delete_recipe' and step == 'delete_confirm' and low in yes_values:
+        return 'meal.delete', ['recipes', 'meal_plans', 'daily_meals', 'meal_ingredients']
+    if flow_name == 'choose_today_meal_confirm' and step == 'confirm' and low in yes_values:
+        return 'meal.select', ['recipes', 'daily_meals', 'meal_plans', 'meal_ingredients']
+    if flow_name == 'recipe' and step == 'confirm' and low in yes_values:
+        return 'meal.create', ['recipes', 'meal_ingredients']
+    if flow_name == 'finance_quick_entry' and step == 'amount':
+        return 'finance.create', ['finance_transactions', 'finance_accounts']
+    if flow_name == 'stock' and step == 'plates':
+        return 'meal.update_stock', ['recipes', 'meal_ingredients']
+    if flow_name == 'shopping' and step == 'item':
+        return 'shopping.create', ['shopping_items']
+    return None
+
+
+def _mikasa_action_tables_for(raw: str) -> list[str]:
+    """Map a recognised mutation intent or active guided action to business tables."""
+    flow_context = _mikasa_action_flow_context(raw)
+    if flow_context:
+        return flow_context[1]
+    event_type, operation = mikasa_persona._mikasa_activity_operation(raw, 'app_command')
+    if event_type != 'action':
+        return []
+    domain = str(operation or '').split('.', 1)[0]
+    domain_tables = {
+        'task': ['tasks'],
+        'routine': ['routines'],
+        'bill': ['bills', 'finance_transactions', 'finance_accounts'],
+        'event': ['events'],
+        'meal': ['recipes', 'meal_plans', 'daily_meals', 'meal_cook_reminders', 'shopping_items', 'meal_ingredients'],
+        'shopping': ['shopping_items', 'meal_ingredients'],
+        'document': ['documents'],
+        'weight': ['weights'],
+        'fitness': ['weights', 'workouts', 'workout_plan', 'treadmill'],
+        'finance': ['finance_accounts', 'finance_transactions', 'finance_recurring_transactions', 'bills'],
+    }
+    if domain in domain_tables:
+        return domain_tables[domain]
+    # Do not fingerprint every application table for an external/unknown action:
+    # a concurrent background job could otherwise make an unrelated HA action
+    # look like a verified database write. Such commands retain their execution
+    # result, but receive no local-data verification receipt.
+    return []
+
+
+def _mikasa_business_data_fingerprint(table_names: list[str]) -> dict[str, str]:
+    """Hash the selected saved records (excluding telemetry and large image blobs)."""
+    result: dict[str, str] = {}
+    if not table_names:
+        return result
+    with connect() as c:
+        existing = {str(row['name']) for row in c.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        for table in sorted(set(table_names)):
+            if table not in existing or not re.fullmatch(r'[a-z][a-z0-9_]*', table):
+                continue
+            columns = [str(row['name']) for row in c.execute(f'PRAGMA table_info("{table}")').fetchall()]
+            selected = [name for name in columns if not any(token in name.casefold() for token in ('photo_data', 'image_data', 'avatar_data'))]
+            if not selected:
+                continue
+            projection = ','.join('"' + name.replace('"', '""') + '"' for name in selected)
+            digest = hashlib.sha256()
+            digest.update(table.encode('utf-8'))
+            for row in c.execute(f'SELECT {projection} FROM "{table}" ORDER BY rowid'):
+                values = []
+                for value in tuple(row):
+                    if isinstance(value, bytes):
+                        values.append({'bytes_sha256': hashlib.sha256(value).hexdigest(), 'length': len(value)})
+                    else:
+                        values.append(value)
+                digest.update(json.dumps(values, ensure_ascii=False, sort_keys=True, default=str, separators=(',', ':')).encode('utf-8'))
+                digest.update(b'\n')
+            result[table] = digest.hexdigest()
+    return result
+
+
+def _mikasa_action_reply_state(reply: str) -> str:
+    low = str(reply or '').casefold()
+    if any(marker in low for marker in ('reply yes to confirm', 'reply yes to delete', 'should i remove', 'please reply yes', 'confirm this deletion')):
+        return 'confirmation_required'
+    if re.search(r"\b(?:couldn't|could not|cannot|can't|failed|not found|wasn't able|was not able|haven't changed|has not been changed|nothing has been changed|nothing was saved|no longer due)\b", low):
+        return 'not_completed'
+    if re.search(r'\b(?:which one|which task|which routine|which bill|which item|please include|please use|tell me the|choose a|give the|enter a valid)\b', low):
+        return 'needs_input'
+    if re.search(r'\b(?:already completed|already done|already paid|already on the list|already scheduled|already marked)\b', low):
+        return 'already_satisfied'
+    return 'claims_success' if re.search(r'(?:✅|\b(?:added|updated|saved|completed|marked|moved|rescheduled|paid|deleted|removed|created|recorded|logged|all set)\b)', low) else 'needs_input'
+
+
+def _update_mikasa_action_records(source: str, raw: str, reply: str, operation: str, outcome: str) -> None:
+    """Keep chat history and the activity ledger aligned with the verified receipt."""
+    try:
+        with connect() as c:
+            conversation = c.execute(
+                'SELECT id FROM mikasa_conversation_log WHERE source=? AND user_text=? ORDER BY id DESC LIMIT 1',
+                (source, raw[:1200]),
+            ).fetchone()
+            if conversation:
+                c.execute('UPDATE mikasa_conversation_log SET reply_text=? WHERE id=?', (reply[:8000], int(conversation['id'])))
+            activity = c.execute(
+                'SELECT id FROM mikasa_activity_log WHERE source=? AND user_text=? ORDER BY id DESC LIMIT 1',
+                (source[:20], raw[:1200]),
+            ).fetchone()
+            if activity:
+                c.execute(
+                    "UPDATE mikasa_activity_log SET event_type='action',intent='verified_action',operation=?,outcome=?,response_text=?,error_type=? WHERE id=?",
+                    (operation[:80], outcome[:32], reply[:4000], 'Unverified write' if outcome == 'not_verified' else '', int(activity['id'])),
+                )
+    except Exception as exc:
+        _LOGGER.warning('Mikasa action receipt could not be saved (%s).', type(exc).__name__)
+
+
+def _verify_mikasa_action(source: str, raw: str, reply: str, before: dict[str, str] | None,
+                          after: dict[str, str] | None, operation_override: str | None = None) -> tuple[str, str, dict[str, Any]]:
+    flow_context = _mikasa_action_flow_context(raw)
+    if operation_override:
+        operation = operation_override
+        event_type = 'action'
+    elif flow_context:
+        operation = flow_context[0]
+        event_type = 'action'
+    else:
+        event_type, operation = mikasa_persona._mikasa_activity_operation(raw, 'app_command')
+    if event_type != 'action':
+        return reply, operation, {'status': 'not_applicable'}
+    state = _mikasa_action_reply_state(reply)
+    changed = sorted(table for table, digest in (after or {}).items() if (before or {}).get(table) != digest) if before is not None and after is not None else []
+    verification_available = before is not None and after is not None
+    if state == 'confirmation_required':
+        outcome = 'confirmation_required'
+    elif state == 'not_completed':
+        outcome = 'not_completed'
+    elif state == 'needs_input':
+        outcome = 'needs_input'
+    elif state == 'already_satisfied':
+        outcome = 'already_satisfied'
+    elif not verification_available:
+        outcome = 'verification_unavailable'
+        if state == 'claims_success':
+            reply = "I couldn't verify a saved change in XROB, so I won't tell you it was completed. Please check the relevant item in the app before relying on it."
+    elif changed:
+        outcome = 'verified'
+    else:
+        outcome = 'not_verified'
+        reply = "I couldn't verify a saved change in XROB, so I won't tell you it was completed. Please check the relevant item in the app before relying on it."
+    resource_names = {
+        'tasks': 'Tasks', 'routines': 'Routines', 'bills': 'Bills', 'finance_transactions': 'Financial transactions',
+        'finance_accounts': 'Financial accounts', 'events': 'Planner events', 'recipes': 'Meals',
+        'meal_plans': 'Meal plans', 'daily_meals': 'Meal records', 'meal_cook_reminders': 'Meal reminders',
+        'shopping_items': 'Shopping list', 'meal_ingredients': 'Kitchen inventory', 'documents': 'Documents',
+        'weights': 'Weight records', 'workouts': 'Workouts', 'workout_plan': 'Workout plans', 'treadmill': 'Treadmill records',
+        'finance_recurring_transactions': 'Recurring finances',
+    }
+    labels = [resource_names.get(table, table.replace('_', ' ').title()) for table in changed]
+    receipt = {'status': outcome, 'operation': operation, 'verified_resources': labels,
+               'verified_at': datetime.now().astimezone().isoformat(timespec='seconds')}
+    _update_mikasa_action_records(source, raw, reply, operation, outcome)
+    return reply, operation, receipt
+
+
+async def _telegram_command_locked(text: str, source: str = 'telegram') -> str:
     # Device naming is a deterministic local security command handled before the persona router.
     raw = str(text or '').strip()
     name_match = re.fullmatch(r'/name_device(?:@[A-Za-z0-9_]+)?\s+(?:(\d{1,8})\s+)?(.+)', raw, flags=re.I)
@@ -11515,8 +11849,28 @@ async def telegram_command(text: str, source: str = 'telegram') -> str:
         raise
 
 
-
-
+async def telegram_command(text: str, source: str = 'telegram') -> str:
+    async with _MIKASA_COMMAND_LOCK:
+        _MIKASA_ACTION_VERIFICATION.set(None)
+        raw = str(text or '').strip()
+        flow_context = _mikasa_action_flow_context(raw)
+        try:
+            tables = flow_context[1] if flow_context else _mikasa_action_tables_for(raw)
+            before = _mikasa_business_data_fingerprint(tables) if tables else None
+        except Exception as exc:
+            tables = flow_context[1] if flow_context else _mikasa_action_tables_for(raw)
+            before = None
+            _LOGGER.warning('Mikasa pre-action verification snapshot unavailable (%s).', type(exc).__name__)
+        reply = await _telegram_command_locked(text, source=source)
+        if tables:
+            try:
+                after = _mikasa_business_data_fingerprint(tables)
+            except Exception as exc:
+                after = None
+                _LOGGER.warning('Mikasa post-action verification snapshot unavailable (%s).', type(exc).__name__)
+            reply, operation, receipt = _verify_mikasa_action(source, raw, reply, before, after, operation_override=flow_context[0] if flow_context else None)
+            _MIKASA_ACTION_VERIFICATION.set(receipt)
+        return reply
 
 
 @app.get('/api/productivity/weekly')
