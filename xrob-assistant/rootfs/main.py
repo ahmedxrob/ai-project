@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.9.20'
+APP_VERSION = '3.9.21'
 APP_RELEASE_CHANNEL = 'stable'
 SOLAR_ESTIMATOR_MODEL_VERSION = 'south-azimuth-interval-v3'
 SOLAR_ESTIMATOR_MIGRATION_NAME = 'solar_open_meteo_interval_end_v3'
@@ -40,15 +40,103 @@ _MIKASA_UPDATE_LOCK = asyncio.Lock()
 _SOLAR_FORECAST_LOCK = asyncio.Lock()
 _MIKASA_WEB_SEARCH_CACHE: dict[str, tuple[float, list[dict[str, str]]]] = {}
 _MIKASA_WEB_SEARCH_CACHE_TTL = 180
-_DATABASE_BACKUP_LOCK = threading.Lock()
+_DATABASE_BACKUP_LOCK = threading.RLock()
+_DATABASE_CONNECTION_CONDITION = threading.Condition(threading.Lock())
+_DATABASE_ACTIVE_CONNECTIONS = 0
+_DATABASE_MAINTENANCE_ACTIVE = False
+_DATABASE_MAINTENANCE_OWNER: int | None = None
 _MANUAL_BACKUP_LOCK = threading.Lock()
 _LAST_MANUAL_BACKUP_AT = 0.0
 MANUAL_BACKUP_COOLDOWN_SECONDS = 60
 DATABASE_BACKUP_RETENTION = max(3, min(60, int(os.getenv('XROB_BACKUP_RETENTION', '3') or '3')))
 AUTO_BACKUPS_ENABLED = os.getenv('XROB_AUTO_BACKUPS', 'true').strip().lower() in ('1','true','yes','on')
-LOGIN_USERNAME = os.getenv('XROB_LOGIN_USERNAME', '').strip()
-LOGIN_PASSWORD = os.getenv('XROB_LOGIN_PASSWORD', '')
-AUTH_ENABLED = bool(LOGIN_USERNAME and LOGIN_PASSWORD)
+_CONFIG_LOGIN_USERNAME = os.getenv('XROB_LOGIN_USERNAME', '').strip()
+_CONFIG_LOGIN_PASSWORD = os.getenv('XROB_LOGIN_PASSWORD', '')
+_BOOTSTRAP_LOGIN_ITERATIONS = 310_000
+_BOOTSTRAP_LOGIN_SALT: bytes | None = None
+_BOOTSTRAP_LOGIN_HASH: bytes | None = None
+_GENERATED_LOGIN = False
+AUTH_CONFIGURATION_ERROR = ''
+
+
+def _load_or_create_bootstrap_login() -> tuple[str, bytes, bytes]:
+    # Load a protected first-run login verifier and create it once when needed.
+    # Only a PBKDF2 verifier and salt persist; the plaintext is shown once.
+    credential_path = DATA / '.xrob_login_credentials.json'
+    if credential_path.is_symlink():
+        raise RuntimeError('The XROB bootstrap credential file must not be a symbolic link.')
+    if credential_path.is_file():
+        try:
+            os.chmod(credential_path, 0o600)
+            stored = json.loads(credential_path.read_text(encoding='utf-8'))
+            username = str(stored.get('username') or '')
+            iterations = int(stored.get('iterations') or 0)
+            salt = base64.urlsafe_b64decode(str(stored.get('salt') or '').encode('ascii'))
+            password_hash = base64.urlsafe_b64decode(str(stored.get('password_hash') or '').encode('ascii'))
+            if (not username or len(username) > 80 or not 200_000 <= iterations <= 1_000_000
+                    or len(salt) != 16 or len(password_hash) != 32):
+                raise ValueError('invalid credential metadata')
+            global _BOOTSTRAP_LOGIN_ITERATIONS
+            _BOOTSTRAP_LOGIN_ITERATIONS = iterations
+            return username, salt, password_hash
+        except Exception as exc:
+            raise RuntimeError(
+                'The saved XROB bootstrap login verifier is unreadable. Set both login_username and '
+                'login_password in the add-on configuration to recover access safely.'
+            ) from exc
+
+    username = 'admin'
+    password = secrets.token_urlsafe(24)
+    salt = secrets.token_bytes(16)
+    password_hash = hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt, _BOOTSTRAP_LOGIN_ITERATIONS)
+    payload = {
+        'username': username,
+        'iterations': _BOOTSTRAP_LOGIN_ITERATIONS,
+        'salt': base64.urlsafe_b64encode(salt).decode('ascii'),
+        'password_hash': base64.urlsafe_b64encode(password_hash).decode('ascii'),
+    }
+    temporary = DATA / f'.xrob_login_credentials.{uuid.uuid4().hex}.tmp'
+    fd = os.open(str(temporary), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            json.dump(payload, handle, separators=(',', ':'))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, credential_path)
+        try:
+            directory_fd = os.open(str(DATA), os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        except OSError:
+            pass
+    finally:
+        temporary.unlink(missing_ok=True)
+    print(
+        '\n' + '=' * 68 + '\n'
+        'XROB FIRST-RUN LOGIN CREATED\n'
+        f'Username: {username}\nPassword: {password}\n'
+        'Save this password now. It is shown only once. You can replace it by '
+        'setting both login_username and login_password in the add-on options.\n'
+        + '=' * 68,
+        flush=True,
+    )
+    return username, salt, password_hash
+
+
+if bool(_CONFIG_LOGIN_USERNAME) != bool(_CONFIG_LOGIN_PASSWORD):
+    LOGIN_USERNAME = _CONFIG_LOGIN_USERNAME
+    LOGIN_PASSWORD = _CONFIG_LOGIN_PASSWORD
+    AUTH_CONFIGURATION_ERROR = 'Set both login_username and login_password, or clear both to use the generated first-run login.'
+elif _CONFIG_LOGIN_USERNAME and _CONFIG_LOGIN_PASSWORD:
+    LOGIN_USERNAME = _CONFIG_LOGIN_USERNAME
+    LOGIN_PASSWORD = _CONFIG_LOGIN_PASSWORD
+else:
+    LOGIN_USERNAME, _BOOTSTRAP_LOGIN_SALT, _BOOTSTRAP_LOGIN_HASH = _load_or_create_bootstrap_login()
+    LOGIN_PASSWORD = ''
+    _GENERATED_LOGIN = True
+AUTH_ENABLED = True
 SESSION_COOKIE_NAME = 'xrob_session'
 SESSION_MAX_AGE_SECONDS = 12 * 60 * 60
 _AUTH_ATTEMPTS: dict[str, list[float]] = {}
@@ -541,34 +629,67 @@ SQLITE_BUSY_TIMEOUT_MS = 30000
 
 
 @contextmanager
-def connect():
-    """Open one short-lived SQLite connection and always release it safely.
-
-    Connection setup itself belongs inside the protected block: a PRAGMA can
-    fail when the database file or storage is temporarily unavailable. Keeping
-    setup under try/finally prevents a partially initialized connection from
-    leaking, which is especially important while Mikasa and background workers
-    access the same WAL database.
-    """
-    c = sqlite3.connect(DB, timeout=SQLITE_BUSY_TIMEOUT_MS / 1000)
+def _database_maintenance():
+    """Pause new DB connections and wait for existing ones before file replacement."""
+    global _DATABASE_MAINTENANCE_ACTIVE, _DATABASE_MAINTENANCE_OWNER
+    owner = threading.get_ident()
+    with _DATABASE_CONNECTION_CONDITION:
+        while _DATABASE_MAINTENANCE_ACTIVE:
+            _DATABASE_CONNECTION_CONDITION.wait()
+        _DATABASE_MAINTENANCE_ACTIVE = True
+        _DATABASE_MAINTENANCE_OWNER = owner
+        while _DATABASE_ACTIVE_CONNECTIONS:
+            _DATABASE_CONNECTION_CONDITION.wait()
     try:
+        yield
+    finally:
+        with _DATABASE_CONNECTION_CONDITION:
+            _DATABASE_MAINTENANCE_OWNER = None
+            _DATABASE_MAINTENANCE_ACTIVE = False
+            _DATABASE_CONNECTION_CONDITION.notify_all()
+
+
+@contextmanager
+def connect():
+    """Open a short-lived SQLite connection with safe restore coordination.
+
+    Ordinary requests may use independent SQLite connections concurrently. A
+    restore temporarily blocks new connections and waits for current ones to
+    finish, preventing writes to an orphaned database inode or stale WAL file.
+    """
+    global _DATABASE_ACTIVE_CONNECTIONS
+    owner = threading.get_ident()
+    with _DATABASE_CONNECTION_CONDITION:
+        while _DATABASE_MAINTENANCE_ACTIVE and _DATABASE_MAINTENANCE_OWNER != owner:
+            _DATABASE_CONNECTION_CONDITION.wait()
+        _DATABASE_ACTIVE_CONNECTIONS += 1
+    c = None
+    try:
+        c = sqlite3.connect(DB, timeout=SQLITE_BUSY_TIMEOUT_MS / 1000)
         c.row_factory = sqlite3.Row
         c.execute('PRAGMA foreign_keys=ON')
         c.execute(f'PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}')
         c.execute('PRAGMA synchronous=NORMAL')
         c.execute('PRAGMA temp_store=MEMORY')
         c.execute('PRAGMA cache_size=-4000')
-        yield c
-        c.commit()
-    except Exception:
         try:
-            if c.in_transaction:
-                c.rollback()
-        except sqlite3.Error:
-            _LOGGER.warning('SQLite rollback failed while handling a database error.')
-        raise
+            yield c
+            c.commit()
+        except Exception:
+            try:
+                if c.in_transaction:
+                    c.rollback()
+            except sqlite3.Error:
+                _LOGGER.warning('SQLite rollback failed while handling a database error.')
+            raise
     finally:
-        c.close()
+        if c is not None:
+            c.close()
+        with _DATABASE_CONNECTION_CONDITION:
+            _DATABASE_ACTIVE_CONNECTIONS -= 1
+            if _DATABASE_ACTIVE_CONNECTIONS <= 0:
+                _DATABASE_ACTIVE_CONNECTIONS = 0
+                _DATABASE_CONNECTION_CONDITION.notify_all()
 
 def _migrate_legacy_bill_series(c: sqlite3.Connection) -> None:
     """Give each bill an identity and safely connect obvious legacy recurrence rows.
@@ -884,7 +1005,8 @@ def _session_secret() -> bytes:
 
 def _credential_fingerprint() -> str:
     # A non-reversible fingerprint lets credential changes revoke every saved session.
-    return hmac.new(_session_secret(), (LOGIN_USERNAME + ':' + LOGIN_PASSWORD).encode('utf-8'), hashlib.sha256).hexdigest()
+    credential_material = _BOOTSTRAP_LOGIN_HASH.hex() if _GENERATED_LOGIN and _BOOTSTRAP_LOGIN_HASH else LOGIN_PASSWORD
+    return hmac.new(_session_secret(), (LOGIN_USERNAME + ':' + credential_material).encode('utf-8'), hashlib.sha256).hexdigest()
 
 
 def _issue_auth_session(device_id: int | None = None, now: int | None = None) -> str:
@@ -1789,8 +1911,8 @@ async def system_health_loop() -> None:
 
 @asynccontextmanager
 async def lifespan(app):
-    if bool(LOGIN_USERNAME) != bool(LOGIN_PASSWORD):
-        raise RuntimeError('Login is only enabled when both login_username and login_password are configured.')
+    if AUTH_CONFIGURATION_ERROR:
+        raise RuntimeError(AUTH_CONFIGURATION_ERROR)
     init_db()
     _retire_legacy_mikasa_runtime_file()
     # The first daily snapshot is created after migrations, then verified through a temporary restore.
@@ -1865,7 +1987,7 @@ def _apply_security_and_cache_headers(request: Request, response: Response) -> R
     """Apply the same browser protections to normal and authentication-gate responses."""
     path = request.url.path
     response.headers.setdefault('X-Content-Type-Options', 'nosniff')
-    response.headers.setdefault('Referrer-Policy', 'same-origin')
+    response.headers['Referrer-Policy'] = 'no-referrer' if path.startswith('/api/routines/nfc/iphone/scan/') else response.headers.get('Referrer-Policy', 'same-origin')
     response.headers.setdefault('X-Frame-Options', 'SAMEORIGIN')
     response.headers.setdefault('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
     # Hash every inline script served in index.html. This keeps the single-file
@@ -1893,14 +2015,40 @@ def _apply_security_and_cache_headers(request: Request, response: Response) -> R
     return response
 
 
+def _request_has_same_origin(request: Request) -> bool:
+    """Require browser write requests to originate from this exact host."""
+    fetch_site = str(request.headers.get('sec-fetch-site') or '').strip().lower()
+    if fetch_site and fetch_site != 'same-origin':
+        return False
+    expected_host = str(request.headers.get('host') or '').strip().lower()
+    origin = str(request.headers.get('origin') or '').strip()
+    referer = str(request.headers.get('referer') or '').strip()
+    candidate = origin or referer
+    if candidate:
+        try:
+            parsed = urlparse(candidate)
+            return parsed.scheme in {'http', 'https'} and bool(parsed.netloc) and parsed.netloc.lower() == expected_host
+        except Exception:
+            return False
+    return fetch_site == 'same-origin'
+
+
 @app.middleware('http')
 async def add_security_and_cache_headers(request, call_next):
     request_id = uuid.uuid4().hex[:16]
     request.state.request_id = request_id
     SYSTEM_RUNTIME['request_count'] = int(SYSTEM_RUNTIME.get('request_count') or 0) + 1
     SYSTEM_RUNTIME['last_request_at'] = datetime.now().astimezone().isoformat(timespec='seconds')
+    path = request.url.path
+    if request.method.upper() in {'POST', 'PUT', 'PATCH', 'DELETE'} and path.startswith('/api/'):
+        # The iPhone Shortcuts endpoint is protected by its own high-entropy
+        # XROB NFC token and may not send browser Origin/Fetch-Metadata headers.
+        if path != '/api/routines/nfc/iphone/complete' and not _request_has_same_origin(request):
+            response = JSONResponse({'detail': 'Cross-site request rejected. Reload XROB and try again.'}, status_code=403)
+            response = _apply_security_and_cache_headers(request, response)
+            response.headers['X-Request-ID'] = request_id
+            return response
     if AUTH_ENABLED:
-        path = request.url.path
         # Only the logo and PWA manifest are intentionally public static assets.
         # Do not let /static/index.html bypass the dashboard login page.
         public_static = path in {'/static/xrob-logo.png', '/static/manifest.webmanifest'}
@@ -1950,15 +2098,19 @@ async def auth_login(payload: Payload, request: Request, response: Response, bac
     username = str(payload.data.get('username') or '')
     password = str(payload.data.get('password') or '')
     valid_user = hmac.compare_digest(username.encode(), LOGIN_USERNAME.encode())
-    valid_password = hmac.compare_digest(password.encode(), LOGIN_PASSWORD.encode())
+    if _GENERATED_LOGIN and _BOOTSTRAP_LOGIN_SALT and _BOOTSTRAP_LOGIN_HASH:
+        submitted_hash = hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), _BOOTSTRAP_LOGIN_SALT, _BOOTSTRAP_LOGIN_ITERATIONS)
+        valid_password = hmac.compare_digest(submitted_hash, _BOOTSTRAP_LOGIN_HASH)
+    else:
+        valid_password = hmac.compare_digest(password.encode(), LOGIN_PASSWORD.encode())
     if not (valid_user and valid_password):
         _record_auth_failure(client_key)
         _record_system_event('warning', 'authentication', 'Failed login attempt.', f'Client: {client_key}')
         raise HTTPException(401, 'The username or password is incorrect.')
     _AUTH_ATTEMPTS.pop(client_key, None)
     device = _register_auth_device(payload.data, request)
-    response.set_cookie(SESSION_COOKIE_NAME, _issue_auth_session(device['device_id']), max_age=SESSION_MAX_AGE_SECONDS, httponly=True, secure=(request.url.scheme == 'https'), samesite='strict', path='/')
-    response.set_cookie(_DEVICE_COOKIE_NAME, device['device_key'], max_age=365*24*60*60, httponly=True, secure=(request.url.scheme == 'https'), samesite='strict', path='/')
+    response.set_cookie(SESSION_COOKIE_NAME, _issue_auth_session(device['device_id']), max_age=SESSION_MAX_AGE_SECONDS, httponly=True, secure=(request.url.scheme == 'https' or str(request.headers.get('x-forwarded-proto') or '').split(',')[0].strip().lower() == 'https'), samesite='strict', path='/')
+    response.set_cookie(_DEVICE_COOKIE_NAME, device['device_key'], max_age=365*24*60*60, httponly=True, secure=(request.url.scheme == 'https' or str(request.headers.get('x-forwarded-proto') or '').split(',')[0].strip().lower() == 'https'), samesite='strict', path='/')
     _record_system_event('info', 'authentication', 'Successful login.',
                          f'Client: {client_key}; device_id={device["device_id"]}; MAC={device["mac_address"] or "unavailable"}; browser={device["browser_label"]}')
     if device['is_new']:
@@ -2310,6 +2462,7 @@ def system_diagnostics():
         'resource_monitor': dict(SYSTEM_RUNTIME.get('resource_health') or {}),
         'telegram_configured': bool(TOKEN and ALLOWED_CHAT),
         'authentication_enabled': AUTH_ENABLED,
+        'authentication_mode': 'generated-first-run' if _GENERATED_LOGIN else 'configured',
         'automatic_backups_enabled': AUTO_BACKUPS_ENABLED,
         'backup_retention': DATABASE_BACKUP_RETENTION,
         'last_backup_verification': SYSTEM_RUNTIME.get('last_backup_verification'),
@@ -2342,6 +2495,157 @@ def verify_latest_database_backup():
         _record_system_event('error', 'backup', f'Restore drill failed for {backup.name}.', f'{type(exc).__name__}: {exc}')
         _LOGGER.exception('Restore drill failed for %s', backup.name)
         raise HTTPException(500, 'Backup restore verification failed. The original database was not changed.')
+
+
+
+
+def _resolve_database_backup(filename: str) -> Path:
+    """Resolve only a retained regular backup basename; never accept paths."""
+    safe_name = str(filename or '').strip()
+    if not re.fullmatch(r'xrob_assistant-\d{8}-\d{6}-\d{6}\.db', safe_name):
+        raise HTTPException(404, 'Backup not found.')
+    for candidate in _database_backup_files():
+        if candidate.name == safe_name and not candidate.is_symlink() and candidate.is_file():
+            return candidate
+    raise HTTPException(404, 'Backup not found or no longer retained.')
+
+
+@app.get('/api/system/backups')
+def list_database_backups():
+    records = []
+    for backup in _database_backup_files():
+        try:
+            stat = backup.stat()
+            records.append({
+                'filename': backup.name,
+                'size_bytes': int(stat.st_size),
+                'modified_at': datetime.fromtimestamp(stat.st_mtime).astimezone().isoformat(timespec='seconds'),
+                'latest': not records,
+            })
+        except OSError:
+            continue
+    return {'backups': records, 'retention': DATABASE_BACKUP_RETENTION,
+            'automatic_backups_enabled': AUTO_BACKUPS_ENABLED}
+
+
+@app.get('/api/system/backups/{filename}/download')
+def download_database_backup(filename: str):
+    backup = _resolve_database_backup(filename)
+    return FileResponse(
+        backup, media_type='application/vnd.sqlite3', filename=backup.name,
+        headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'},
+    )
+
+
+@app.post('/api/system/backups/{filename}/verify')
+def verify_database_backup(filename: str):
+    backup = _resolve_database_backup(filename)
+    try:
+        result = _verify_database_backup(backup)
+        _record_system_event('info', 'backup', f'Restore drill passed for {backup.name}.', json.dumps(result))
+        return {'filename': backup.name, **result}
+    except Exception as exc:
+        _record_system_event('error', 'backup', f'Restore drill failed for {backup.name}.', f'{type(exc).__name__}: {exc}')
+        _LOGGER.exception('Restore drill failed for %s', backup.name)
+        raise HTTPException(500, 'Backup restore verification failed. The original database was not changed.')
+
+
+@app.post('/api/system/backups/{filename}/restore')
+def restore_database_backup(filename: str):
+    """Safely restore one retained snapshot after creating a fresh safety copy."""
+    selected = _resolve_database_backup(filename)
+    stamp = datetime.now().astimezone().strftime('%Y%m%d-%H%M%S-%f')
+    staged = DATA / f'.xrob-restore-stage-{stamp}.db'
+    previous = DATA / f'.xrob-pre-restore-{stamp}.db'
+    safety_backup: Path | None = None
+    restored_check: dict[str, Any] = {}
+    try:
+        with _DATABASE_BACKUP_LOCK, _database_maintenance():
+            # Re-resolve and stage the chosen file while retention and normal
+            # SQLite clients are paused, so it cannot disappear mid-restore.
+            selected = _resolve_database_backup(filename)
+            selected_check = _verify_database_backup(selected)
+            source = sqlite3.connect(str(selected), timeout=30)
+            target = sqlite3.connect(str(staged), timeout=30)
+            try:
+                source.execute('PRAGMA busy_timeout=30000')
+                target.execute('PRAGMA busy_timeout=30000')
+                source.backup(target, pages=256, sleep=0.05)
+                target.commit()
+                integrity = target.execute('PRAGMA quick_check').fetchone()
+                if not integrity or str(integrity[0]).lower() != 'ok':
+                    raise RuntimeError('The staged restore copy failed SQLite integrity verification.')
+            finally:
+                target.close()
+                source.close()
+            os.chmod(staged, 0o600)
+
+            # Preserve the currently running database before any replacement.
+            # The backup is independently restore-tested and uses the same
+            # retention policy as normal manual/automatic snapshots.
+            safety_backup = _create_database_backup(force=True)
+            if safety_backup is None:
+                raise RuntimeError('Could not create a verified pre-restore safety backup.')
+
+            # All normal application connections are blocked by the maintenance
+            # lock at this point. Checkpoint and close SQLite before file replace.
+            live = sqlite3.connect(str(DB), timeout=30)
+            try:
+                live.execute('PRAGMA busy_timeout=30000')
+                checkpoint = live.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
+                if checkpoint and int(checkpoint[0]) != 0:
+                    raise RuntimeError('The active database is busy; try the restore again.')
+            finally:
+                live.close()
+            Path(str(DB) + '-wal').unlink(missing_ok=True)
+            Path(str(DB) + '-shm').unlink(missing_ok=True)
+
+            if DB.is_symlink():
+                raise RuntimeError('The active database path is a symbolic link; restore was refused.')
+            os.replace(DB, previous)
+            try:
+                os.replace(staged, DB)
+                os.chmod(DB, 0o600)
+                _enable_database_wal()
+                init_db()  # Apply any schema migrations from a pre-upgrade snapshot.
+                restored_check = _verify_database_backup(DB)
+                _record_system_event(
+                    'warning', 'backup', f'Restored database from {selected.name}.',
+                    f'Safety copy: {safety_backup.name}; integrity: {restored_check.get("integrity")}; '
+                    f'tables: {restored_check.get("tables_verified")}.',
+                )
+            except Exception:
+                # Roll back to the untouched pre-restore database if promotion,
+                # WAL setup, migrations or post-restore verification fail.
+                try:
+                    Path(str(DB) + '-wal').unlink(missing_ok=True)
+                    Path(str(DB) + '-shm').unlink(missing_ok=True)
+                    if DB.exists():
+                        DB.unlink()
+                    os.replace(previous, DB)
+                    _enable_database_wal()
+                except Exception:
+                    _LOGGER.exception('CRITICAL: automatic rollback after restore failed; safety copy is %s', safety_backup.name)
+                raise
+            try:
+                previous.unlink(missing_ok=True)
+            except OSError:
+                _LOGGER.warning('Could not remove temporary pre-restore database %s; the verified safety backup remains.', previous.name)
+        return {
+            'restored': True, 'filename': selected.name,
+            'safety_backup': safety_backup.name,
+            'tables_verified': int(restored_check.get('tables_verified') or selected_check.get('tables_verified') or 0),
+            'integrity': 'ok',
+            'message': 'Database restored. A verified safety backup of the previous database was retained.',
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        _LOGGER.exception('Database restore failed for %s', filename)
+        _record_system_event('error', 'backup', f'Database restore failed for {filename}.', f'{type(exc).__name__}: {exc}')
+        raise HTTPException(500, 'Restore failed. XROB attempted to return to the previous database; check App Info → System health & backups before continuing.')
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 @app.post('/api/system/backup')
