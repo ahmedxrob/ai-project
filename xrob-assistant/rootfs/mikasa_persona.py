@@ -5389,7 +5389,7 @@ def _mikasa_activity_operation(raw: str, intent: str) -> tuple[str, str]:
             ('delete', r'^(?:delete|remove|erase)'),
             ('update', r'^(?:edit|update|change|modify)'),
             ('complete', r'^(?:task\s+done|done|complete|finished|paid|bought|eaten|skip|undo)'),
-            ('create', r'^(?:add|create|new|log|record|weight|treadmill|workout|task\s+[^ ]|event\s+[^ ]|routine\s+[^ ]|bill\s+[^ ]|document\s+[^ ]|recipe\s+[^ ]|shopping\s+[^ ])'),
+            ('create', r'^(?:add|create|new|log|record|expense|income|transfer|spent|earned|weight|treadmill|workout|task\s+[^ ]|event\s+[^ ]|routine\s+[^ ]|bill\s+[^ ]|document\s+[^ ]|recipe\s+[^ ]|shopping\s+[^ ])'),
         )
         verb = next((name for name, pattern in verbs if re.search(pattern, low)), 'query')
         command = verb
@@ -5412,6 +5412,7 @@ def _mikasa_activity_operation(raw: str, intent: str) -> tuple[str, str]:
         ('meal', ('meal', 'recipe', 'food')),
         ('shopping', ('shopping', 'buy', 'bought')),
         ('document', ('document', 'passport', 'expiry')),
+        ('finance', ('finance', 'expense', 'income', 'transfer', 'budget', 'transaction', 'spend', 'spent', 'earned')),
     )
     domain = next((name for name, terms in domains if any(term in low for term in terms)), 'general')
     if intent == 'unhandled':
