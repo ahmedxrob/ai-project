@@ -3,6 +3,7 @@ import asyncio, base64, html, json, os, sqlite3, re, math, random, importlib.uti
 from contextlib import asynccontextmanager, contextmanager
 from html.parser import HTMLParser
 import threading
+import unicodedata
 import time as clock
 import secrets, hmac, logging, tempfile, traceback, uuid
 from logging.handlers import RotatingFileHandler
@@ -17,7 +18,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.9.22'
+APP_VERSION = '3.11.0'
 APP_RELEASE_CHANNEL = 'stable'
 SOLAR_ESTIMATOR_MODEL_VERSION = 'south-azimuth-interval-v3'
 SOLAR_ESTIMATOR_MIGRATION_NAME = 'solar_open_meteo_interval_end_v3'
@@ -324,7 +325,9 @@ mikasa_persona = _load_mikasa_persona_module()
 
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, title TEXT NOT NULL, start_at TEXT NOT NULL, end_at TEXT, category TEXT DEFAULT 'personal', notes TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS idx_events_start_at ON events(start_at,id);
 CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY, title TEXT NOT NULL, due_date TEXT, due_time TEXT, priority TEXT DEFAULT 'normal', status TEXT DEFAULT 'open', completed_at TEXT, category TEXT DEFAULT 'general', notes TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS idx_tasks_status_due ON tasks(status,due_date,due_time,id);
 CREATE TABLE IF NOT EXISTS weights (id INTEGER PRIMARY KEY, date TEXT NOT NULL, kg REAL NOT NULL, notes TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS workouts (id INTEGER PRIMARY KEY, date TEXT NOT NULL, name TEXT NOT NULL, duration_min INTEGER DEFAULT 0, notes TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS workout_plan (id INTEGER PRIMARY KEY, weekday TEXT NOT NULL, name TEXT NOT NULL, notes TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
@@ -333,6 +336,7 @@ CREATE TABLE IF NOT EXISTS treadmill (id INTEGER PRIMARY KEY, date TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS bills (id INTEGER PRIMARY KEY, name TEXT NOT NULL, amount_mad REAL DEFAULT 0, due_date TEXT NOT NULL, recurrence TEXT DEFAULT 'none', reminder_days INTEGER DEFAULT 3, status TEXT DEFAULT 'unpaid', paid_at TEXT, notes TEXT DEFAULT '', recurrence_day INTEGER, series_id INTEGER, show_in_finance INTEGER NOT NULL DEFAULT 1, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS documents (id INTEGER PRIMARY KEY, name TEXT NOT NULL, expiry_date TEXT NOT NULL, reminder_days INTEGER DEFAULT 30, reference TEXT DEFAULT '', notes TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS routines (id INTEGER PRIMARY KEY, name TEXT NOT NULL, interval_days INTEGER DEFAULT 1, last_done TEXT, next_due TEXT, category TEXT DEFAULT 'personal', notes TEXT DEFAULT '', routine_time TEXT DEFAULT '10:00', routine_late_time TEXT DEFAULT NULL, routine_rollover_after_late INTEGER NOT NULL DEFAULT 0, keep_schedule_on_late INTEGER NOT NULL DEFAULT 0, routine_group TEXT NOT NULL DEFAULT 'personal', ha_notification_message TEXT NOT NULL DEFAULT '', ha_notify_telegram INTEGER NOT NULL DEFAULT 1, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS idx_routines_due_group ON routines(next_due,routine_group,id);
 CREATE TABLE IF NOT EXISTS routine_logs (id INTEGER PRIMARY KEY, routine_id INTEGER NOT NULL, completed_at TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'manual', FOREIGN KEY(routine_id) REFERENCES routines(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS notification_log (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, item_id INTEGER NOT NULL, reminder_date TEXT NOT NULL, UNIQUE(kind,item_id,reminder_date));
 CREATE TABLE IF NOT EXISTS app_migrations (name TEXT PRIMARY KEY, applied_at TEXT DEFAULT CURRENT_TIMESTAMP);
@@ -407,6 +411,7 @@ CREATE TABLE IF NOT EXISTS mikasa_conversation_log (
  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_mikasa_conversation_created ON mikasa_conversation_log(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_mikasa_conversation_source_id ON mikasa_conversation_log(source,id DESC);
 CREATE TABLE IF NOT EXISTS mikasa_activity_log (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  source TEXT NOT NULL DEFAULT 'telegram',
@@ -540,6 +545,8 @@ CREATE TABLE IF NOT EXISTS finance_transactions (
 );
 CREATE INDEX IF NOT EXISTS idx_finance_transactions_date ON finance_transactions(transaction_date DESC,id DESC);
 CREATE INDEX IF NOT EXISTS idx_finance_transactions_account ON finance_transactions(account_id,transaction_date DESC);
+CREATE INDEX IF NOT EXISTS idx_finance_transactions_recent_identity ON finance_transactions(account_id,transaction_date,transaction_type,amount_mad,created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_finance_transactions_type_date ON finance_transactions(transaction_type,transaction_date DESC,id DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_finance_transactions_bill ON finance_transactions(related_bill_id) WHERE related_bill_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS finance_recurring_transactions (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -673,7 +680,8 @@ def connect():
         c.execute(f'PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}')
         c.execute('PRAGMA synchronous=NORMAL')
         c.execute('PRAGMA temp_store=MEMORY')
-        c.execute('PRAGMA cache_size=-4000')
+        c.execute('PRAGMA cache_size=-8000')
+        c.execute('PRAGMA mmap_size=67108864')
         try:
             yield c
             c.commit()
@@ -1605,6 +1613,8 @@ def init_db():
             if not has_treadmill:
                 c.execute("INSERT INTO routines(name,interval_days,last_done,next_due,category,routine_time,routine_late_time) VALUES(?,1,NULL,?,'fitness','10:00',NULL)", ('Treadmill check', date.today().isoformat()))
             c.execute("INSERT INTO app_migrations(name) VALUES('seed_treadmill_check_routine_v1')")
+    with connect() as c:
+        c.execute('PRAGMA optimize')
     _configure_mikasa_variant_selector()
 
 def rows(sql, params=()):
@@ -4022,6 +4032,27 @@ def clear_mikasa_history(payload: Payload):
     }
 
 
+
+
+@app.get('/api/mikasa/memories')
+def list_mikasa_memories(limit: int = Query(40, ge=1, le=100)):
+    return rows('SELECT id,category,content,source,created_at,updated_at FROM mikasa_memory ORDER BY COALESCE(updated_at,created_at) DESC,id DESC LIMIT ?', (limit,))
+
+
+@app.post('/api/mikasa/memories')
+def create_mikasa_memory(payload: Payload):
+    item = _mikasa_store_memory(str(payload.data.get('content') or ''), str(payload.data.get('category') or 'context'), 'web-panel')
+    return item
+
+
+@app.delete('/api/mikasa/memories/{item_id}')
+def delete_mikasa_memory(item_id: int):
+    with connect() as c:
+        cur = c.execute('DELETE FROM mikasa_memory WHERE id=?', (item_id,))
+    if not cur.rowcount:
+        raise HTTPException(404, 'Saved memory not found.')
+    return {'deleted': True, 'id': item_id}
+
 @app.get('/api/mikasa/conversations')
 def list_mikasa_conversations(limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0, le=1000)):
     items = rows('SELECT id,source,user_text,reply_text,intent,created_at FROM mikasa_conversation_log ORDER BY id DESC LIMIT ? OFFSET ?', (limit, offset))
@@ -4052,8 +4083,81 @@ def _record_mikasa_conversation(source: str, user_text: str, reply_text: str, in
         print(f'Mikasa conversation log warning: {type(exc).__name__}', flush=True)
 
 
-# Legacy mikasa_memory table is intentionally retained for database compatibility only.
-# Mikasa no longer stores, retrieves, or exposes a separate personal-memory list.
+
+
+def _mikasa_normalize_memory(value: str) -> str:
+    text = unicodedata.normalize('NFKC', str(value or '')).casefold()
+    return re.sub(r'\s+', ' ', re.sub(r'[^\w\s-]', ' ', text, flags=re.UNICODE)).strip()
+
+
+def _mikasa_store_memory(content: str, category: str = 'context', source: str = 'user') -> dict[str, Any]:
+    clean = re.sub(r'\s+', ' ', str(content or '')).strip()[:300]
+    normalized = _mikasa_normalize_memory(clean)
+    if len(normalized) < 3:
+        raise HTTPException(400, 'Add a little more detail to save as a memory.')
+    safe_category = re.sub(r'[^a-z0-9 _-]', '', str(category or 'context').casefold()).strip()[:32] or 'context'
+    with connect() as c:
+        c.execute('''INSERT INTO mikasa_memory(category,content,normalized_content,source,updated_at)
+                     VALUES(?,?,?,?,CURRENT_TIMESTAMP)
+                     ON CONFLICT(normalized_content) DO UPDATE SET content=excluded.content,category=excluded.category,source=excluded.source,updated_at=CURRENT_TIMESTAMP''',
+                  (safe_category, clean, normalized, str(source or 'user')[:40]))
+        row = c.execute('SELECT id,category,content,source,created_at,updated_at FROM mikasa_memory WHERE normalized_content=?', (normalized,)).fetchone()
+    return dict(row) if row else {}
+
+
+def _mikasa_handle_memory_command(raw: str) -> str | None:
+    text_value = str(raw or '').strip()
+    low = _normalize_telegram_command_text(text_value)
+    list_commands = {'/memory','/memories','my memories','show my memories','show saved memories','list memories',
+                     'what do you remember','what do you remember about me','do you remember anything about me',
+                     'what did i ask you to remember','what have i asked you to remember'}
+    if low in list_commands:
+        items = rows('SELECT id,category,content,created_at FROM mikasa_memory ORDER BY COALESCE(updated_at,created_at) DESC,id DESC LIMIT 12')
+        if not items:
+            return "I don't have any saved personal notes yet. Tell me “remember that …” or add one in my Memory panel. 💗"
+        return 'Here are the things you explicitly asked me to remember, love:\n' + '\n'.join(
+            f"• {item['content']}" for item in items
+        ) + '\n\nYou can ask me to forget any one of them, or manage them in the Mikasa Memory panel. 💗'
+
+    remember = re.match(r'(?is)^(?:remember(?: that)?|save to memory(?: that)?|keep in mind(?: that)?)\s+(.+)$', text_value)
+    if remember:
+        item = _mikasa_store_memory(remember.group(1), 'context', 'user-command')
+        return f"I'll keep this in mind: “{item['content']}” 💗"
+
+    forget = re.match(r'(?is)^(?:forget(?: that)?|forget|remove from memory|delete memory)\s+(.+)$', text_value)
+    if forget:
+        phrase = _mikasa_normalize_memory(forget.group(1))
+        if not phrase:
+            return 'Tell me which saved note you want me to forget, love.'
+        candidates = rows('SELECT id,content,normalized_content FROM mikasa_memory ORDER BY id DESC LIMIT 100')
+        matches = [item for item in candidates if phrase == item['normalized_content'] or phrase in item['normalized_content']]
+        if len(matches) == 1:
+            with connect() as c:
+                c.execute('DELETE FROM mikasa_memory WHERE id=?', (int(matches[0]['id']),))
+            return f"Done, love. I removed “{matches[0]['content']}” from saved memory. 💗"
+        if len(matches) > 1:
+            preview = '\n'.join(f"• {item['content']}" for item in matches[:5])
+            return f"I found more than one matching note. Which exact one should I forget?\n{preview}"
+        return "I couldn't find a saved note matching that. Nothing was deleted. 💗"
+    return None
+
+
+def _mikasa_saved_context(raw: str, source: str = 'web') -> dict[str, Any]:
+    """Return a few recent turns and explicitly saved notes relevant to this message."""
+    safe_source = str(source or 'web')[:40]
+    recent = rows('SELECT user_text,reply_text,intent,created_at FROM mikasa_conversation_log WHERE source=? ORDER BY id DESC LIMIT 4', (safe_source,))
+    words = {word for word in re.findall(r'[a-z0-9]{3,}', _mikasa_normalize_memory(raw))
+             if word not in {'the','and','for','you','your','that','this','with','what','when','where','how','why','about','please','mikasa'}}
+    memories = rows('SELECT id,category,content,normalized_content FROM mikasa_memory ORDER BY COALESCE(updated_at,created_at) DESC,id DESC LIMIT 60')
+    scored = []
+    for item in memories:
+        tokens = set(re.findall(r'[a-z0-9]{3,}', str(item.get('normalized_content') or '')))
+        score = len(words & tokens)
+        if score:
+            scored.append((score, item))
+    scored.sort(key=lambda entry: (-entry[0], -int(entry[1].get('id') or 0)))
+    return {'recent_turns': recent, 'saved_memories': [item for _score, item in scored[:3]],
+            'previous_turn': recent[0] if recent else None}
 
 def _record_mikasa_progress_event(event_type: str, event_key: str, title: str,
                                   details: dict[str, Any] | None = None,
@@ -7089,6 +7193,48 @@ def _validate_finance_transaction(data: dict, existing: dict | None = None) -> d
             'transaction_date': day, 'notes': str(merged.get('notes') or '')[:1000]}
 
 
+
+
+def _finance_recent_duplicate(c: sqlite3.Connection, data: dict[str, Any], exclude_id: int | None = None):
+    """Find an exact user-entered duplicate created in the last two minutes.
+
+    This guards rapid double-submits only. Older same-day purchases remain valid;
+    the UI can still group exact matching ledger rows without deleting records.
+    """
+    sql = '''SELECT id,description,amount_mad,transaction_type,transaction_date,created_at
+             FROM finance_transactions
+             WHERE account_id=? AND COALESCE(to_account_id,0)=COALESCE(?,0)
+               AND transaction_type=? AND ROUND(amount_mad,2)=ROUND(?,2)
+               AND lower(trim(category))=lower(trim(?))
+               AND lower(trim(description))=lower(trim(?))
+               AND transaction_date=?
+               AND related_bill_id IS NULL AND recurring_template_id IS NULL
+               AND created_at>=datetime('now','-2 minutes')
+    '''
+    params = [data['account_id'], data.get('to_account_id'), data['transaction_type'],
+              data['amount_mad'], data['category'], data['description'], data['transaction_date']]
+    if exclude_id is not None:
+        sql += ' AND id<>?'
+        params.append(int(exclude_id))
+    sql += ' ORDER BY id DESC LIMIT 1'
+    return c.execute(sql, tuple(params)).fetchone()
+
+
+@app.get('/api/finance/merchant-suggestions')
+def finance_merchant_suggestions(transaction_type: str = 'expense', q: str = '', limit: int = Query(16, ge=1, le=40)):
+    kind = str(transaction_type or '').lower().strip()
+    if kind not in ('income', 'expense'):
+        return []
+    needle = str(q or '').strip()[:60].casefold()
+    like = '%' + needle.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
+    return rows('''SELECT description,category,transaction_type,MAX(transaction_date) AS last_used,COUNT(*) AS use_count
+                  FROM finance_transactions
+                  WHERE transaction_type=? AND related_bill_id IS NULL
+                    AND (?='' OR lower(description) LIKE ? ESCAPE '\\')
+                  GROUP BY lower(trim(description)),category,transaction_type
+                  ORDER BY last_used DESC,use_count DESC,description COLLATE NOCASE
+                  LIMIT ?''', (kind, needle, like, limit))
+
 @app.get('/api/finance/transactions')
 def finance_transactions(month: str | None = None, start_date: str | None = None, end_date: str | None = None):
     month_key = _finance_month(month) if month else None
@@ -7108,8 +7254,11 @@ def finance_transactions(month: str | None = None, start_date: str | None = None
         sql += ' WHERE t.transaction_date BETWEEN ? AND ?'
         params = (start, end)
     elif month_key:
-        sql += ' WHERE substr(t.transaction_date,1,7)=?'
-        params = (month_key,)
+        month_start = f'{month_key}-01'
+        month_date = datetime.strptime(month_key, '%Y-%m').date()
+        month_end = (month_date.replace(day=28) + timedelta(days=4)).replace(day=1).isoformat()
+        sql += ' WHERE t.transaction_date>=? AND t.transaction_date<?'
+        params = (month_start, month_end)
     sql += ' ORDER BY t.transaction_date DESC,t.id DESC LIMIT 1000'
     return [_finance_transaction_dict(row) for row in rows(sql, params)]
 
@@ -7136,8 +7285,11 @@ def export_finance_transactions(month: str | None = None, start_date: str | None
         sql += ' WHERE t.transaction_date BETWEEN ? AND ?'
         params = (start, end)
     elif month_key:
-        sql += ' WHERE substr(t.transaction_date,1,7)=?'
-        params = (month_key,)
+        month_start = f'{month_key}-01'
+        month_date = datetime.strptime(month_key, '%Y-%m').date()
+        month_end = (month_date.replace(day=28) + timedelta(days=4)).replace(day=1).isoformat()
+        sql += ' WHERE t.transaction_date>=? AND t.transaction_date<?'
+        params = (month_start, month_end)
     sql += ' ORDER BY t.transaction_date DESC,t.id DESC'
     with connect() as c:
         records = c.execute(sql, params).fetchall()
@@ -7163,11 +7315,19 @@ def export_finance_transactions(month: str | None = None, start_date: str | None
 
 @app.post('/api/finance/transactions')
 def create_finance_transaction(payload: Payload):
+    allow_duplicate = bool(payload.data.get('allow_duplicate', False))
     data = _validate_finance_transaction(payload.data)
     with connect() as c:
         for account_id in (data['account_id'], data.get('to_account_id')):
             if account_id is not None and not c.execute('SELECT 1 FROM finance_accounts WHERE id=? AND archived=0', (account_id,)).fetchone():
                 raise HTTPException(404, 'Selected financial account is unavailable.')
+        duplicate = _finance_recent_duplicate(c, data)
+        if duplicate and not allow_duplicate:
+            raise HTTPException(409, detail={
+                'code': 'possible_duplicate',
+                'message': f"A matching {data['transaction_type']} for {data['amount_mad']:.2f} DH at {data['description']} was just saved. Save another copy anyway?",
+                'existing_id': int(duplicate['id']),
+            })
         cur = c.execute('''INSERT INTO finance_transactions(account_id,to_account_id,transaction_type,amount_mad,category,description,transaction_date,notes)
                            VALUES(?,?,?,?,?,?,?,?)''', tuple(data[key] for key in ('account_id','to_account_id','transaction_type','amount_mad','category','description','transaction_date','notes')))
         item = c.execute('''SELECT t.*,a.name AS account_name,ta.name AS to_account_name
@@ -8427,6 +8587,90 @@ def _energy_sensor_freshness(item: dict[str, Any] | None, entity_id: str, kind: 
             'updated_at': str(updated_at), 'age_seconds': age, 'max_age_seconds': limit}
 
 
+def _energy_battery_voltage_soc_estimate(readings: dict[str, Any], now: datetime | None = None) -> dict[str, Any]:
+    """Estimate battery percentage from the user's charge/discharge voltage curves.
+
+    This is deliberately separate from the inverter/BMS battery_soc sensor. It
+    requires fresh voltage and a confirmed direction; standby/ambiguous telemetry
+    returns no percentage rather than guessing which curve applies.
+    """
+    values = readings if isinstance(readings, dict) else {}
+    meta = values.get('sensor_meta') if isinstance(values.get('sensor_meta'), dict) else {}
+    entities = values.get('entities') if isinstance(values.get('entities'), dict) else {}
+
+    def fresh(field: str) -> bool:
+        return bool(entities.get(field)) and str((meta.get(field) or {}).get('status') or '') == 'fresh'
+
+    def number(field: str) -> float | None:
+        value = values.get(field)
+        try:
+            result = float(value)
+            return result if math.isfinite(result) else None
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    voltage = number('battery_voltage')
+    if voltage is None or voltage <= 0 or not fresh('battery_voltage'):
+        state = str((meta.get('battery_voltage') or {}).get('status') or 'unavailable')
+        return {'percentage': None, 'direction': 'unknown', 'voltage_v': voltage,
+                'status': state, 'source': 'voltage_curve',
+                'note': 'A fresh battery-voltage reading is required for this estimate.'}
+
+    charge_mapped = bool(entities.get('battery_charging_power'))
+    discharge_mapped = bool(entities.get('battery_discharging_power'))
+    charge = number('battery_charging_power')
+    discharge = number('battery_discharging_power')
+    charge_fresh = charge_mapped and charge is not None and fresh('battery_charging_power')
+    discharge_fresh = discharge_mapped and discharge is not None and fresh('battery_discharging_power')
+    charge_active = bool(charge_fresh and charge > 5)
+    discharge_active = bool(discharge_fresh and discharge > 5)
+
+    current = number('battery_current')
+    current_fresh = current is not None and fresh('battery_current')
+    deadband_a = max(0.05, 5.0 / voltage)
+    current_direction = ('discharging' if current > deadband_a else
+                         'charging' if current < -deadband_a else 'standby') if current_fresh else 'unknown'
+
+    direction = 'unknown'
+    if charge_active and discharge_active:
+        direction = 'conflict'
+    elif charge_active and current_direction == 'discharging':
+        direction = 'conflict'
+    elif discharge_active and current_direction == 'charging':
+        direction = 'conflict'
+    elif (charge_active or discharge_active) and current_direction == 'standby':
+        direction = 'conflict'
+    elif charge_active:
+        direction = 'charging'
+    elif discharge_active:
+        direction = 'discharging'
+    elif current_direction in ('charging', 'discharging', 'standby'):
+        direction = current_direction
+    elif (charge_mapped or discharge_mapped) and charge_fresh and discharge_fresh:
+        direction = 'standby'
+
+    if direction == 'discharging':
+        percentage = max(0.0, min(100.0, ((voltage - 24.0) / 2.0) * 100.0))
+        note = 'Discharging curve · 24.0 V = 0% · 26.0 V = 100%'
+        status = 'estimated'
+    elif direction == 'charging':
+        percentage = max(0.0, min(100.0, ((voltage - 25.0) / 3.8) * 100.0))
+        note = 'Charging curve · 25.0 V = 0% · 28.8 V = 100%'
+        status = 'estimated'
+    else:
+        percentage = None
+        note = ('Charge/discharge signals conflict; estimate paused.' if direction == 'conflict'
+                else 'Battery direction is not confirmed; estimate paused.' if direction == 'unknown'
+                else 'Battery is in standby; the voltage curve is not selected.')
+        status = direction
+
+    return {'percentage': round(percentage, 1) if percentage is not None else None,
+            'direction': direction, 'voltage_v': round(voltage, 2), 'status': status,
+            'source': 'user_voltage_calibration', 'note': note,
+            'calibration': {'discharging': {'empty_v': 24.0, 'full_v': 26.0},
+                            'charging': {'empty_v': 25.0, 'full_v': 28.8}}}
+
+
 async def _ha_read_all_states() -> list[dict[str, Any]]:
     value = await _ha_core_request('GET', 'states')
     return value if isinstance(value, list) else []
@@ -9412,6 +9656,7 @@ async def home_assistant_energy_dashboard():
                                             str(config.get(field) or ''), field, freshness_now)
             for field in ENERGY_SENSOR_FIELDS
         }
+        readings['battery_voltage_soc_estimate'] = _energy_battery_voltage_soc_estimate(readings, freshness_now)
         await _capture_energy_sample(states=states, force=False)
         days = _energy_daily_history(14)
         today_iso = datetime.now().astimezone().date().isoformat()
