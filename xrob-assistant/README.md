@@ -1,4 +1,4 @@
-# XROB Assistant 3.9.20
+# XROB Assistant 3.9.21
 
 A local-first Home Assistant add-on for planning, routines, meals, fitness, bills,
 financial tracking, home-energy monitoring, Telegram and the dedicated Mikasa assistant.
@@ -7,7 +7,7 @@ financial tracking, home-energy monitoring, Telegram and the dedicated Mikasa as
 
 1. Copy this add-on folder into your Home Assistant add-ons directory.
 2. Refresh the local add-on store and install **XROB Assistant**.
-3. Configure the login credentials, timezone and optional Telegram settings.
+3. Configure login credentials, timezone and optional Telegram settings. If both login fields are left blank, save the generated first-run password from the add-on log.
 4. Start the add-on and open its web interface on port `8090`.
 
 ## Data and backups
@@ -103,9 +103,23 @@ The add-on port, production dependencies, raw measured energy records and existi
 
 The single `<style>` block preserves this exact order: foundation, workspaces, experience, layout overrides (including the five ordered continuation segments), design tokens, then shared components. Section comments inside `index.html` identify the original source section for easier maintenance.
 
-### Development checks
+### Release packaging
 
-Install `requirements-dev.txt`, install the matching Playwright Chromium browser, then run `pytest -q`. Update reviewed screenshot baselines with `UPDATE_VISUAL=1 pytest -q tests/visual/test_visual_regression.py`. The visual suite uses static demo data and does not connect to Home Assistant or write to application databases.
+The installation ZIP contains only the application, static assets and production runtime dependencies. Developer-only test tools and browser automation are intentionally kept out of the add-on package; the running add-on does not need a development requirements file.
 
 
 The logo and web-app manifest remain separate static assets; HTML, CSS and JavaScript are all contained in `index.html`.
+
+
+## 3.9.21 security, backup recovery and Planner readability
+
+- Authentication is always enabled. If both login fields are blank on first run, XROB creates an `admin` login with a cryptographically random password, prints it once to the add-on log, and stores only a salted PBKDF2-HMAC-SHA256 verifier (`310,000` iterations) in `/config/.xrob_login_credentials.json` with restrictive file permissions. Set both `login_username` and `login_password` in add-on options to use your own credentials. Setting only one is rejected at startup.
+- Browser write requests now require same-origin Fetch Metadata or matching Origin/Referer host headers. The iPhone NFC completion API remains separately protected by its high-entropy NFC token. Signed NFC GET links now use `no-referrer` to reduce capability leakage.
+- Adds a Backup Library in App Info: list retained snapshots, download any snapshot, verify any snapshot, and restore a selected snapshot. Restore validates the source, creates and verifies a fresh safety backup, serializes SQLite connections during file replacement, applies schema migrations, verifies the restored database, and rolls back to the previous database if promotion or verification fails. A restore rewinds database-backed records (including recognized-device/session records) to the selected snapshot date; XROB refreshes afterward and may ask you to sign in again.
+- Planner month/day surfaces, day numbers, weekday labels and event pills now use readable contrast with distinct event, task, routine, fitness, meal, bill, care, document and finance colors. Today and selected dates have separate high-contrast treatments.
+- No new production Python dependencies, no new external frontend assets, and no split frontend files. All dashboard HTML, CSS and JavaScript remain in `rootfs/www/index.html`.
+
+### First-run login note
+
+If `login_username` and `login_password` are both empty, open the add-on log immediately after first startup and save the one-time generated password. The first-run password is not written back into add-on options. You can set your own values in the add-on configuration at any time; changing credentials revokes existing sessions.
+
