@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.11.0'
+APP_VERSION = '3.11.1'
 APP_RELEASE_CHANNEL = 'stable'
 SOLAR_ESTIMATOR_MODEL_VERSION = 'south-azimuth-interval-v3'
 SOLAR_ESTIMATOR_MIGRATION_NAME = 'solar_open_meteo_interval_end_v3'
@@ -1485,6 +1485,23 @@ def init_db():
         for column in ('pv_valid', 'load_valid', 'grid_valid', 'pv_sensor_id', 'load_sensor_id', 'grid_sensor_id'):
             if column not in energy_columns:
                 c.execute(f'ALTER TABLE ha_energy_samples ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0')
+        # Historical samples do not store each source sensor's original freshness
+        # timestamp, so old BMS percentages cannot safely be reconstructed as the
+        # new calibrated estimate. Archive them for traceability, then clear the
+        # active SOC history; only fresh, direction-confirmed samples repopulate it.
+        if 'battery_soc_bms_legacy_pct' not in energy_columns:
+            c.execute('ALTER TABLE ha_energy_samples ADD COLUMN battery_soc_bms_legacy_pct REAL')
+            energy_columns.add('battery_soc_bms_legacy_pct')
+        battery_curve_migration = c.execute(
+            "SELECT 1 FROM app_migrations WHERE name='battery_voltage_soc_curve_v2'"
+        ).fetchone()
+        if not battery_curve_migration:
+            c.execute('''UPDATE ha_energy_samples
+                         SET battery_soc_bms_legacy_pct=COALESCE(battery_soc_bms_legacy_pct,battery_soc_pct),
+                             battery_soc_pct=NULL
+                         WHERE battery_soc_pct IS NOT NULL OR battery_soc_bms_legacy_pct IS NOT NULL''')
+            c.execute("DELETE FROM telegram_state WHERE key='setting:energy_battery_soc_sensor'")
+            c.execute("INSERT INTO app_migrations(name) VALUES('battery_voltage_soc_curve_v2')")
         routine_columns = {r['name'] for r in c.execute('PRAGMA table_info(routines)').fetchall()}
         if 'nfc_tag_id' not in routine_columns:
             c.execute("ALTER TABLE routines ADD COLUMN nfc_tag_id TEXT NOT NULL DEFAULT ''")
@@ -8248,7 +8265,7 @@ async def _ha_core_request(method: str, path: str, json_body: dict | None = None
 
 
 ENERGY_SENSOR_FIELDS = (
-    'pv_power', 'load_power', 'grid_power', 'battery_soc',
+    'pv_power', 'load_power', 'grid_power',
     'battery_voltage', 'battery_current', 'battery_charging_power', 'battery_discharging_power',
     'battery_power', 'pv_energy_today', 'load_energy_today', 'pv_forecast_today', 'total_energy',
 )
@@ -8256,7 +8273,6 @@ ENERGY_SENSOR_LABELS = {
     'pv_power': 'Solar / PV power',
     'load_power': 'House / load power',
     'grid_power': 'Grid power',
-    'battery_soc': 'Battery state of charge',
     'battery_voltage': 'Battery voltage',
     'battery_current': 'Battery current',
     'battery_charging_power': 'Battery charging power',
@@ -8346,7 +8362,6 @@ def _detect_energy_sensors(candidates: list[dict[str, Any]]) -> dict[str, str]:
         'pv_power': 'sensor.pv_power',
         'load_power': 'sensor.load_power',
         'grid_power': 'sensor.grid_power',
-        'battery_soc': 'sensor.battery_soc',
         'battery_charging_power': 'sensor.battery_charging',
         'battery_discharging_power': 'sensor.battery_discharging',
         'battery_power': 'sensor.battery_power',
@@ -8379,10 +8394,6 @@ def _detect_energy_sensors(candidates: list[dict[str, Any]]) -> dict[str, str]:
                 if field == 'battery_power' and 'battery' in label and 'power' in label:
                     score += 8
                 if field == 'load_power' and 'power' in label: score += 1
-            elif field == 'battery_soc':
-                if unit not in ('%', 'percent') and dc != 'battery': continue
-                if 'battery' in label and any(token in label for token in ('soc', 'charge', 'level', 'capacity', 'percent')): score += 10
-                elif 'battery' in label: score += 4
             elif field == 'battery_voltage':
                 if unit != 'v' and dc != 'voltage': continue
                 if 'battery' in label and 'voltage' in label: score += 10
@@ -8522,10 +8533,6 @@ def _energy_read_value(states_by_id: dict[str, dict[str, Any]], entity_id: str, 
         if unit == 'kw': return value * 1000
         if unit == 'mw': return value * 1_000_000
         return None
-    if kind == 'battery_soc':
-        if unit in ('%', 'percent'):
-            return max(0.0, min(100.0, value))
-        return None
     if kind == 'battery_voltage':
         if unit == 'v': return value
         if unit == 'mv': return value / 1000
@@ -8545,7 +8552,7 @@ def _energy_read_value(states_by_id: dict[str, dict[str, Any]], entity_id: str, 
 ENERGY_SENSOR_FRESHNESS_SECONDS = {
     'pv_power': 600, 'load_power': 600, 'grid_power': 600,
     'battery_charging_power': 600, 'battery_discharging_power': 600, 'battery_power': 600,
-    'battery_soc': 1800, 'battery_voltage': 1800, 'battery_current': 1800,
+    'battery_voltage': 1800, 'battery_current': 1800,
     'pv_energy_today': 86400, 'load_energy_today': 86400,
     'pv_forecast_today': 86400, 'total_energy': 86400,
 }
@@ -8590,9 +8597,9 @@ def _energy_sensor_freshness(item: dict[str, Any] | None, entity_id: str, kind: 
 def _energy_battery_voltage_soc_estimate(readings: dict[str, Any], now: datetime | None = None) -> dict[str, Any]:
     """Estimate battery percentage from the user's charge/discharge voltage curves.
 
-    This is deliberately separate from the inverter/BMS battery_soc sensor. It
-    requires fresh voltage and a confirmed direction; standby/ambiguous telemetry
-    returns no percentage rather than guessing which curve applies.
+    This is XROB's sole battery-percentage source. It does not read or fall back
+    to an inverter/BMS SOC value. Fresh voltage and confirmed direction are required;
+    standby or ambiguous telemetry returns no percentage rather than guessing.
     """
     values = readings if isinstance(readings, dict) else {}
     meta = values.get('sensor_meta') if isinstance(values.get('sensor_meta'), dict) else {}
@@ -8690,6 +8697,14 @@ async def _capture_energy_sample(states: list[dict[str, Any]] | None = None, for
     by_id = {str(item.get('entity_id')): item for item in states if item.get('entity_id')}
     readings = {field: _energy_read_value(by_id, str(config.get(field) or ''), field) for field in ENERGY_SENSOR_FIELDS}
     now = datetime.now().astimezone()
+    readings['entities'] = config.copy()
+    readings['sensor_meta'] = {
+        field: _energy_sensor_freshness(by_id.get(str(config.get(field) or '')),
+                                        str(config.get(field) or ''), field, now)
+        for field in ('battery_voltage', 'battery_current', 'battery_charging_power', 'battery_discharging_power')
+    }
+    battery_estimate = _energy_battery_voltage_soc_estimate(readings, now)
+    readings['battery_soc_estimate_pct'] = battery_estimate.get('percentage')
     stamp = now.isoformat(timespec='seconds')
     previous = one('SELECT * FROM ha_energy_samples ORDER BY sampled_at DESC,id DESC LIMIT 1')
     if previous and not force:
@@ -8731,7 +8746,7 @@ async def _capture_energy_sample(states: list[dict[str, Any]] | None = None, for
                     else: grid_delta = increment
         except (TypeError, ValueError, OverflowError):
             pass
-    if not any(readings.get(key) is not None for key in ('pv_power', 'load_power', 'grid_power', 'battery_soc', 'battery_voltage', 'battery_current')):
+    if not any(readings.get(key) is not None for key in ('pv_power', 'load_power', 'grid_power', 'battery_voltage', 'battery_current', 'battery_charging_power', 'battery_discharging_power')):
         return None
     with connect() as c:
         c.execute('''INSERT OR REPLACE INTO ha_energy_samples
@@ -8740,7 +8755,7 @@ async def _capture_energy_sample(states: list[dict[str, Any]] | None = None, for
              pv_sensor_id,load_sensor_id,grid_sensor_id)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', (
                 stamp, readings.get('pv_power'), readings.get('load_power'), readings.get('grid_power'),
-                readings.get('battery_soc'), readings.get('battery_voltage'), readings.get('battery_current'),
+                readings.get('battery_soc_estimate_pct'), readings.get('battery_voltage'), readings.get('battery_current'),
                 round(pv_delta, 6), round(load_delta, 6), round(grid_delta, 6),
                 int(readings.get('pv_power') is not None), int(readings.get('load_power') is not None),
                 int(readings.get('grid_power') is not None),
@@ -9657,6 +9672,7 @@ async def home_assistant_energy_dashboard():
             for field in ENERGY_SENSOR_FIELDS
         }
         readings['battery_voltage_soc_estimate'] = _energy_battery_voltage_soc_estimate(readings, freshness_now)
+        readings['battery_soc_estimate_pct'] = readings['battery_voltage_soc_estimate'].get('percentage')
         await _capture_energy_sample(states=states, force=False)
         days = _energy_daily_history(14)
         today_iso = datetime.now().astimezone().date().isoformat()
@@ -9706,7 +9722,7 @@ async def home_assistant_energy_dashboard():
         trend_pct = ((avg_pv - prev_pv) / prev_pv * 100) if avg_pv is not None and prev_pv and prev_pv > 0 else None
         battery_runtime = None
         minimum_soc = float(saved.get('battery_min_soc_pct') or 0)
-        current_soc = readings.get('battery_soc')
+        current_soc = readings.get('battery_soc_estimate_pct')
         load_power = readings.get('load_power')
         usable_range = max(1.0, 100.0 - minimum_soc)
         remaining_fraction = max(0.0, min(1.0, (float(current_soc) - minimum_soc) / usable_range)) if current_soc is not None else 0.0
@@ -9720,8 +9736,9 @@ async def home_assistant_energy_dashboard():
             insights.append({'kind': 'setup', 'title': 'Connect your solar sensor', 'text': 'Choose a live PV power sensor for measured production, and keep forecast sensors in the separate estimated forecast field.'})
         elif samples_today < 3 and readings.get('pv_power') is not None:
             insights.append({'kind': 'info', 'title': 'Learning your solar pattern', 'text': 'XROB is collecting readings. Daily kWh estimates become more useful after several days of regular samples.'})
-        if readings.get('battery_soc') is not None and readings['battery_soc'] <= float(saved.get('battery_min_soc_pct') or 0) + 5:
-            insights.append({'kind': 'warning', 'title': 'Battery is nearing its reserve', 'text': f"Battery is at {readings['battery_soc']:.0f}%, close to your {float(saved.get('battery_min_soc_pct') or 0):g}% reserve. Consider reducing non-essential loads."})
+        if current_soc is not None and current_soc <= float(saved.get('battery_min_soc_pct') or 0) + 5:
+            curve_name = str((readings.get('battery_voltage_soc_estimate') or {}).get('direction') or 'confirmed').capitalize()
+            insights.append({'kind': 'warning', 'title': 'Battery is nearing its reserve', 'text': f"Battery is estimated at {current_soc:.0f}% using the {curve_name.lower()} voltage curve, close to your {float(saved.get('battery_min_soc_pct') or 0):g}% reserve. Consider reducing non-essential loads."})
         if trend_pct is not None and len(pv_days) >= 3 and len(previous_days) >= 3:
             direction = 'up' if trend_pct >= 5 else 'down' if trend_pct <= -5 else 'steady'
             insights.append({'kind': 'trend', 'title': f'Solar production is {direction}', 'text': f"The recent 7-day sampled average is {abs(trend_pct):.1f}% {'higher' if trend_pct >= 0 else 'lower'} than the previous 7 sampled days."})
