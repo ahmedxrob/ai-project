@@ -27,7 +27,7 @@ libraries or additional runtime dependencies are required.
 
 ## Runtime
 
-The add-on supports `amd64` and `aarch64`. The web dashboard is served locally by the add-on. The HTML page shell loads ordered local CSS modules and a small reusable JavaScript UI kit; the existing application controller remains bundled with the page to preserve its established runtime behavior.
+The add-on supports `amd64` and `aarch64`. The web dashboard is served locally by the add-on. The frontend is intentionally delivered as one self-contained `rootfs/www/index.html` file: all HTML, CSS, the reusable UI kit and the application JavaScript are embedded in it. No external stylesheet or JavaScript files are required. The logo and web-app manifest remain separate static assets.
 
 
 ## 3.9.15 visual and energy-flow update
@@ -91,39 +91,21 @@ The add-on port, production dependencies, raw measured energy records and existi
 
 ## 3.9.20 frontend architecture and Mikasa voice refresh
 
-- Moves the existing CSS out of `index.html` into ordered stylesheet modules. The
-  historical rule order is preserved to avoid changing the established layouts while
-  creating a clear migration path away from legacy overrides.
+- Keeps the complete frontend in one `rootfs/www/index.html` file. The ten ordered CSS sections are embedded in one `<style>` block, and the reusable UI kit is embedded before the main application script. No external CSS or JavaScript files are loaded.
+- Preserves the historical CSS cascade order while grouping the foundation, workspace, experience, legacy layout, design-token and reusable-component rules in clearly labelled sections.
 - Adds shared design tokens for spacing, card geometry, controls, surfaces and motion.
-- Adds a dependency-free `XrobUI` component kit with reusable cards, stats and empty
-  states. Overview/Fitness/Energy stats, Financials stats and meal recipe cards now use
-  the shared renderers.
-- Adds dedicated visual regression snapshots and Playwright tests for desktop, tablet
-  and mobile component layouts. Tests are development-only; production dependencies
-  and the add-on runtime remain unchanged.
-- Refreshes Mikasa's persona and common reply libraries: shorter, more conversational
-  messages, more varied openings, occasional low-pressure flirting, fewer repetitive
-  pet names/emojis, and context-sensitive warmth. Factual records, action confirmations,
-  privacy boundaries and English-only behavior remain unchanged.
+- Adds a dependency-free `XrobUI` component kit with reusable cards, stats and empty states. Overview/Fitness/Energy stats, Financials stats and meal recipe cards use the shared renderers.
+- Adds dedicated visual regression snapshots and Playwright tests for desktop, tablet and mobile component layouts. Tests are development-only and are not loaded by the running dashboard.
+- Refreshes Mikasa's persona and common reply libraries: shorter, more conversational messages, more varied openings, occasional low-pressure flirting, fewer repetitive pet names/emojis, and context-sensitive warmth. Factual records, action confirmations, privacy boundaries and English-only behavior remain unchanged.
 - Bumps the bundled Mikasa persona to 12.5.0 and persona engine to 1.5.0.
 
-### Frontend module order
+### Embedded CSS order
 
-1. `rootfs/www/css/00-foundation.css`
-2. `rootfs/www/css/10-workspaces.css`
-3. `rootfs/www/css/20-experience.css`
-4. `rootfs/www/css/30-layout-overrides.css`
-5. `rootfs/www/css/31-layout-overrides-continued.css`
-6. `rootfs/www/css/32-layout-overrides-continued.css`
-7. `rootfs/www/css/33-layout-overrides-continued.css`
-8. `rootfs/www/css/34-layout-overrides-final.css`
-9. `rootfs/www/css/40-design-tokens.css`
-10. `rootfs/www/css/50-components.css`
-
-The historical override layer is split into five ordered files to keep each module smaller
-without changing the established CSS cascade. New components should use the design tokens
-and `XrobUI` instead of appending another global override.
+The single `<style>` block preserves this exact order: foundation, workspaces, experience, layout overrides (including the five ordered continuation segments), design tokens, then shared components. Section comments inside `index.html` identify the original source section for easier maintenance.
 
 ### Development checks
 
 Install `requirements-dev.txt`, install the matching Playwright Chromium browser, then run `pytest -q`. Update reviewed screenshot baselines with `UPDATE_VISUAL=1 pytest -q tests/visual/test_visual_regression.py`. The visual suite uses static demo data and does not connect to Home Assistant or write to application databases.
+
+
+The logo and web-app manifest remain separate static assets; HTML, CSS and JavaScript are all contained in `index.html`.
