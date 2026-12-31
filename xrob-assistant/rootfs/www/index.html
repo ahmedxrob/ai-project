@@ -1508,7 +1508,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 
 
 /* English-only Mikasa workspace and app settings */
-.heat-cell.level-0,.heat-legend .level-0{background:#b94743!important}
+.heat-cell.level-0,.heat-legend .level-0{background:#252e2a!important}
 .settings-page-intro{max-width:760px;margin-bottom:18px}
 .settings-section-title{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}
 .settings-section-title h3{margin:0}.settings-section-title p{margin:5px 0 0}
@@ -13725,7 +13725,7 @@ body[data-active-page="mikasa"] #app-shell > .sidebar #nav button[data-page="mik
 
 
 /* ========================================================================
-   XROB ASSISTANT 3.12.1 — OVERVIEW EXPERIENCE SYSTEM
+   XROB ASSISTANT 3.12.2 — OVERVIEW EXPERIENCE SYSTEM
    Presentation-only normalization across existing workspaces.
    Keeps the one-file frontend and all existing page-specific identities.
    ======================================================================== */
@@ -13976,6 +13976,14 @@ body {
 }
 #main-content .page button:disabled { cursor: not-allowed; opacity: .52; filter: saturate(.65); }
 
+
+/* Hourly solar charts expose exact values on hover, focus and touch selection. */
+#main-content #overview .solar-v3-chart .solar-hour-bar[data-solar-hour-index]{appearance:none;border:0;padding:0;background:transparent;font:inherit;cursor:pointer;outline-offset:3px}
+#main-content #overview .solar-v3-chart .solar-hour-bar[data-solar-hour-index]:focus-visible{outline:2px solid rgba(238,202,133,.85);border-radius:6px}
+#main-content #overview .solar-v3-hour-detail{margin:8px 0 0;padding:7px 9px;border:1px solid rgba(221,188,120,.16);border-radius:8px;background:rgba(221,188,120,.045);color:#c8d2c9;font-size:9px;line-height:1.45;min-height:28px}
+#main-content #energy .energy-forecast-hour-detail{position:sticky;top:0;z-index:2;margin:0 0 6px;padding:8px 9px;border-bottom:1px solid rgba(125,165,139,.18);border-radius:8px;background:rgba(12,22,17,.97);color:#c8d2c9;font-size:10px;line-height:1.45}
+#main-content #energy .solar-hour-row[aria-pressed="true"]{background:rgba(105,180,133,.11);outline:1px solid rgba(115,186,142,.35)}
+
 /* Long data, tables, tabs and settings should never force their parent wider. */
 #main-content .page :is(.table-wrap, .table-scroll, .data-table-wrap, .finance-table-wrap) {
   min-width: 0;
@@ -14147,98 +14155,49 @@ body {
 .energy-live-item.voltage-soc-estimate{grid-column:1/-1;align-items:center;gap:12px}.energy-live-item.voltage-soc-estimate>span{background:rgba(62,190,130,.14);color:var(--green,#55c98b)}.energy-voltage-soc-copy{display:grid;gap:5px;min-width:0;flex:1}.energy-voltage-soc-top{display:flex;align-items:baseline;justify-content:space-between;gap:12px}.energy-voltage-soc-top small{color:var(--muted);font-size:11px}.energy-voltage-soc-top b{font-size:18px;font-variant-numeric:tabular-nums}.energy-voltage-soc-track{height:7px;overflow:hidden;border-radius:99px;background:var(--line,rgba(150,170,160,.18))}.energy-voltage-soc-track i{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,#d5aa5d,#63c98d);transition:width .45s ease}.energy-voltage-soc-estimate small{color:var(--muted);font-size:10px;line-height:1.4}.finance-duplicate-details{margin-top:8px;border-top:1px solid var(--line);padding-top:7px}.finance-duplicate-details summary{cursor:pointer;color:var(--muted);font-size:10px;list-style-position:inside}.finance-duplicate-entry{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 0;border-bottom:1px solid var(--line);font-size:11px}.finance-duplicate-entry:last-child{border-bottom:0}.finance-duplicate-entry>span{min-width:0;overflow-wrap:anywhere}.finance-duplicate-entry-actions{display:flex;gap:5px;flex-shrink:0}.finance-duplicate-count{display:inline-flex;align-items:center;padding:2px 7px;border-radius:999px;background:rgba(105,160,210,.12);color:var(--muted);font-size:10px;white-space:nowrap}.mikasa-memory-panel{display:grid;gap:10px}.mikasa-memory-form{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}.mikasa-memory-form input{min-width:0}.mikasa-memory-list{display:grid;gap:7px}.mikasa-memory-row{display:flex;align-items:flex-start;justify-content:space-between;gap:9px;padding:9px 10px;border:1px solid var(--line);border-radius:11px;background:var(--surface-soft,rgba(120,140,130,.04))}.mikasa-memory-row p{margin:0;min-width:0;font-size:12px;line-height:1.5;overflow-wrap:anywhere}.mikasa-memory-row small{display:block;color:var(--muted);font-size:10px;margin-top:4px}.mikasa-memory-row button{flex-shrink:0}.mikasa-memory-note{margin:0;color:var(--muted);font-size:10px;line-height:1.5}@media(max-width:520px){.energy-voltage-soc-top b{font-size:16px}.mikasa-memory-form{grid-template-columns:minmax(0,1fr)}.mikasa-memory-form button{width:100%}}
 </style>
 
-<style id="xrob-3-11-1-overview-final">
-/* XROB 3.12.1 — Overview layout: half-width agenda + vertically stacked snapshots. */
-#main-content #overview .ovx-content-grid {
-  display:grid!important;
-  grid-template-columns:minmax(0,1fr) minmax(0,1fr)!important;
-  grid-template-areas:"agenda snapshots" "energy energy"!important;
-  align-items:stretch!important;
-  gap:clamp(14px,1.35vw,20px)!important;
-  min-width:0!important;
-}
-#main-content #overview .ovx-stack-agenda {
-  grid-area:agenda!important; display:flex!important; flex-direction:column!important;
-  min-width:0!important; min-height:0!important; height:100%!important; align-self:stretch!important;
-}
-#main-content #overview .ovx-agenda-card {
-  display:flex!important; flex:1 1 auto!important; flex-direction:column!important;
-  width:100%!important; height:100%!important; min-height:440px!important;
-  min-width:0!important; align-self:stretch!important;
-}
-#main-content #overview .ovx-agenda {
-  display:grid!important; grid-template-columns:minmax(0,1fr)!important;
-  align-content:start!important; align-items:start!important; gap:10px!important;
-  min-width:0!important; min-height:0!important; max-height:720px!important;
-  overflow-y:auto!important; overflow-x:hidden!important; padding:2px 3px 3px 0!important;
-}
-#main-content #overview .ovx-stack-snapshots {
-  grid-area:snapshots!important; display:flex!important; flex-direction:column!important;
-  justify-content:stretch!important; align-items:stretch!important;
-  min-width:0!important; min-height:0!important; gap:clamp(11px,1vw,15px)!important;
-}
-#main-content #overview .ovx-stack-snapshots > .ovx-card {
-  display:flex!important; flex:1 1 auto!important; flex-direction:column!important;
-  width:100%!important; height:auto!important; min-height:132px!important;
-  min-width:0!important; align-self:stretch!important;
-}
-#main-content #overview .ovx-stack-insights {
-  grid-area:energy!important; grid-column:1/-1!important; width:100%!important;
-  min-width:0!important; align-self:stretch!important;
-}
-#main-content #overview .ovx-card {
-  border-radius:18px!important; border-width:1px!important;
-  box-shadow:0 8px 26px rgba(0,0,0,.12)!important;
-  transition:transform .2s ease,border-color .2s ease,box-shadow .2s ease!important;
-}
-#main-content #overview .ovx-card-head {display:grid!important;grid-template-columns:minmax(0,1fr) auto auto!important;align-items:start!important;gap:10px!important;padding-bottom:12px!important;min-width:0!important}
-#main-content #overview .ovx-card-head > div:first-child {grid-column:1;grid-row:1;min-width:0!important}
-#main-content #overview .ovx-card-head > .ovx-card-symbol {grid-column:2;grid-row:1;align-self:start!important}
-#main-content #overview .ovx-card-head > .ovx-link {grid-column:3;grid-row:1;align-self:start!important}
-#main-content #overview .ovx-card-kicker {font-size:9px!important; letter-spacing:.13em!important; line-height:1.35!important}
-#main-content #overview .ovx-card-head h3,
-#main-content #overview .ovx-energy-hub-heading-row h3 {font-size:clamp(15px,1.05vw,17px)!important; line-height:1.3!important; letter-spacing:-.02em!important}
-#main-content #overview .ovx-card-head p,
-#main-content #overview .ovx-energy-hub-heading-row p {font-size:11px!important; line-height:1.5!important; max-width:54ch!important}
-#main-content #overview .ovx-card-head,
-#main-content #overview .ovx-energy-hub-heading-row {min-width:0!important}
-#main-content #overview .ovx-card-head > div,
-#main-content #overview .ovx-energy-hub-heading-row > div {min-width:0!important}
-#main-content #overview :is(.ovx-meal-content,.ovx-finance-content,.ovx-fitness-content,.ovx-agenda-entry-copy) {min-width:0!important; overflow-wrap:anywhere}
-#main-content #overview .ovx-link {min-height:32px!important; padding:6px 9px!important; border-radius:10px!important; font-size:10px!important; white-space:nowrap!important}
-#main-content #overview .ovx-agenda-entry {border-radius:12px!important; padding:10px 11px!important; gap:9px!important}
-#main-content #overview .ovx-agenda-entry-copy b {font-size:12px!important; line-height:1.35!important}
-#main-content #overview .ovx-agenda-entry-copy small {font-size:10px!important; line-height:1.45!important}
-#main-content #overview .ovx-skeleton-state {border-radius:13px!important; min-height:78px!important}
-#main-content #overview .ovx-dashboard-intro {gap:12px!important; margin-bottom:clamp(13px,1.4vw,20px)!important}
-#main-content #overview .ovx-dashboard-intro-copy p {font-size:12px!important; line-height:1.55!important; max-width:62ch!important}
-#main-content #overview .ovx-dashboard-action {min-height:38px!important; border-radius:12px!important}
-@media (hover:hover) and (prefers-reduced-motion:no-preference) {
-  #main-content #overview .ovx-card:hover {transform:translateY(-2px)!important; border-color:rgba(100,190,145,.28)!important; box-shadow:0 13px 32px rgba(0,0,0,.17)!important}
-}
-@media (min-width:761px) and (max-width:979px) {
-  #main-content #overview .ovx-content-grid {grid-template-columns:minmax(0,1fr)!important;grid-template-areas:"agenda" "snapshots" "energy"!important;gap:13px!important}
-  #main-content #overview .ovx-agenda-card {min-height:300px!important;height:auto!important}
-  #main-content #overview .ovx-agenda {max-height:440px!important}
-  #main-content #overview .ovx-stack-snapshots {display:flex!important;flex-direction:column!important;gap:11px!important}
-  #main-content #overview .ovx-stack-snapshots > .ovx-card {min-height:0!important;width:100%!important}
-}
-@media (max-width:760px) {
-  #main-content #overview .ovx-content-grid {grid-template-columns:minmax(0,1fr)!important;grid-template-areas:"agenda" "snapshots" "energy"!important;gap:11px!important}
-  #main-content #overview .ovx-agenda-card {min-height:0!important;height:auto!important}
-  #main-content #overview .ovx-agenda {max-height:420px!important;overflow-y:auto!important}
-  #main-content #overview .ovx-stack-snapshots {display:flex!important;flex-direction:column!important;gap:10px!important}
-  #main-content #overview .ovx-stack-snapshots > .ovx-card {min-height:0!important;height:auto!important}
-  #main-content #overview .ovx-card {border-radius:15px!important}
-  #main-content #overview .ovx-card-head {grid-template-columns:minmax(0,1fr) auto auto!important;gap:7px!important;padding-bottom:9px!important}
-  #main-content #overview .ovx-card-head h3 {font-size:15px!important}
-  #main-content #overview .ovx-card-head p {font-size:10px!important}
-  #main-content #overview .ovx-link {min-height:30px!important;padding:5px 7px!important}
-  #main-content #overview .ovx-dashboard-intro {align-items:flex-start!important}
-}
-@media (prefers-reduced-motion:reduce) {
-  #main-content #overview .ovx-card {transition:none!important;animation:none!important}
-}
+<style id="xrob-3-12-2-overview-final">
+/* Balanced desktop overview: one compact agenda row, then three evenly-sized snapshots. */
+#main-content #overview .ovx-content-grid{display:grid!important;grid-template-columns:minmax(0,1fr)!important;grid-template-areas:"agenda" "snapshots" "energy"!important;align-items:start!important;gap:clamp(12px,1.2vw,18px)!important;min-width:0!important}
+#main-content #overview .ovx-stack-agenda{grid-area:agenda!important;display:block!important;width:100%!important;height:auto!important;min-width:0!important;align-self:start!important}
+#main-content #overview .ovx-agenda-card{display:flex!important;flex-direction:column!important;width:100%!important;height:auto!important;min-height:0!important;align-self:start!important}
+#main-content #overview .ovx-agenda{display:grid!important;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr))!important;align-content:start!important;align-items:start!important;gap:10px!important;min-width:0!important;min-height:0!important;max-height:min(38vh,360px)!important;overflow-y:auto!important;overflow-x:hidden!important;padding:2px 3px 3px 0!important}
+#main-content #overview .ovx-agenda-clear{grid-column:1/-1!important;min-height:84px!important;align-content:center}
+#main-content #overview .ovx-stack-snapshots{grid-area:snapshots!important;display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr))!important;align-items:stretch!important;gap:clamp(12px,1.2vw,18px)!important;min-width:0!important}
+#main-content #overview .ovx-stack-snapshots>.ovx-card{display:flex!important;flex-direction:column!important;align-self:stretch!important;width:100%!important;height:100%!important;min-width:0!important;min-height:0!important}
+#main-content #overview .ovx-stack-insights{grid-area:energy!important;grid-column:1/-1!important;width:100%!important;min-width:0!important;align-self:stretch!important}
+#main-content #overview .ovx-card{border-radius:18px!important;border-width:1px!important;box-shadow:0 8px 26px rgba(0,0,0,.12)!important;transition:transform .2s ease,border-color .2s ease,box-shadow .2s ease!important}
+#main-content #overview .ovx-card-head{display:grid!important;grid-template-columns:minmax(0,1fr) auto auto!important;align-items:start!important;gap:10px!important;padding-bottom:12px!important;min-width:0!important}
+#main-content #overview .ovx-card-head>div:first-child{grid-column:1;grid-row:1;min-width:0!important}
+#main-content #overview .ovx-card-head>.ovx-card-symbol{grid-column:2;grid-row:1;align-self:start!important}
+#main-content #overview .ovx-card-head>.ovx-link{grid-column:3;grid-row:1;align-self:start!important}
+#main-content #overview .ovx-card-kicker{font-size:9px!important;letter-spacing:.13em!important;line-height:1.35!important}
+#main-content #overview .ovx-card-head h3,#main-content #overview .ovx-energy-hub-heading-row h3{font-size:clamp(15px,1.05vw,17px)!important;line-height:1.3!important;letter-spacing:-.02em!important}
+#main-content #overview .ovx-card-head p,#main-content #overview .ovx-energy-hub-heading-row p{font-size:11px!important;line-height:1.5!important;max-width:54ch!important}
+#main-content #overview .ovx-card-head,#main-content #overview .ovx-energy-hub-heading-row{min-width:0!important}
+#main-content #overview .ovx-card-head>div,#main-content #overview .ovx-energy-hub-heading-row>div{min-width:0!important}
+#main-content #overview :is(.ovx-meal-content,.ovx-finance-content,.ovx-fitness-content,.ovx-agenda-entry-copy){min-width:0!important;overflow-wrap:anywhere}
+#main-content #overview .ovx-link{min-height:32px!important;padding:6px 9px!important;border-radius:10px!important;font-size:10px!important;white-space:nowrap!important}
+#main-content #overview .ovx-agenda-entry{border-radius:12px!important;padding:10px 11px!important;gap:9px!important}
+#main-content #overview .ovx-agenda-entry-copy b{font-size:12px!important;line-height:1.35!important}
+#main-content #overview .ovx-agenda-entry-copy small{font-size:10px!important;line-height:1.45!important}
+#main-content #overview .ovx-skeleton-state{border-radius:13px!important;min-height:70px!important}
+#main-content #overview .ovx-dashboard-intro{gap:12px!important;margin-bottom:clamp(13px,1.4vw,20px)!important}
+#main-content #overview .ovx-dashboard-intro-copy p{font-size:12px!important;line-height:1.55!important;max-width:62ch!important}
+#main-content #overview .ovx-dashboard-action{min-height:38px!important;border-radius:12px!important}
+@media (min-width:761px) and (max-width:1100px){#main-content #overview .ovx-stack-snapshots{grid-template-columns:repeat(2,minmax(0,1fr))!important}#main-content #overview .ovx-stack-snapshots>.ovx-fitness-card{grid-column:1/-1!important}}
+@media(max-width:760px){#main-content #overview .ovx-content-grid{grid-template-columns:minmax(0,1fr)!important;grid-template-areas:"agenda" "snapshots" "energy"!important;gap:11px!important}#main-content #overview .ovx-stack-snapshots{grid-template-columns:minmax(0,1fr)!important;gap:10px!important}#main-content #overview .ovx-stack-snapshots>.ovx-card{min-height:0!important;height:auto!important}#main-content #overview .ovx-agenda{grid-template-columns:minmax(0,1fr)!important;max-height:min(42vh,320px)!important}#main-content #overview .ovx-card{border-radius:15px!important}}
+@media(hover:hover) and (prefers-reduced-motion:no-preference){#main-content #overview .ovx-card:hover{transform:translateY(-2px)!important;border-color:rgba(100,190,145,.28)!important;box-shadow:0 13px 32px rgba(0,0,0,.17)!important}}
+@media(prefers-reduced-motion:reduce){#main-content #overview .ovx-card{transition:none!important;animation:none!important}}
+/* Explicit empty-state geometry: never show a tall, empty solar plot. */
+.today-solar-empty-state{min-height:104px;display:grid;align-content:center;justify-items:center;gap:7px;padding:18px 16px;margin:10px 0;border:1px dashed var(--line,rgba(150,170,160,.25));border-radius:12px;background:rgba(255,255,255,.018);text-align:center}
+.today-solar-empty-state b{font-size:13px;color:var(--text,#e7eee9)}
+.today-solar-empty-state span{max-width:58ch;color:var(--muted,#9aa99e);font-size:11px;line-height:1.5}
+@media(max-width:600px){.today-solar-empty-state{min-height:88px;padding:13px 11px}.today-solar-empty-state b{font-size:12px}}
+/* Make the battery capacity status legible as evidence, not false precision. */
+#energy-battery-estimator .battery-estimator-metrics>div{min-width:0}
+#energy-battery-estimator .battery-estimator-metrics b{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+#energy-battery-estimator .battery-estimator-metrics span{line-height:1.45}
+#energy-battery-estimator[data-capacity-status="unverified"] #battery-estimator-capacity,#energy-battery-estimator[data-capacity-status="unverified"] #battery-estimator-remaining{color:#e6c486}
 </style>
 
 <style id="xrob-3-12-1-battery-and-chart-ux">
@@ -14309,7 +14268,7 @@ body {
 <div id="boot-error" class="boot-error" role="alert" hidden><div><strong>Dashboard connection problem</strong><span id="boot-error-message">The app has not finished starting.</span></div><button id="boot-retry" type="button">Retry connection</button></div>
 <noscript><div class="boot-error">JavaScript is required to use XROB Assistant. Enable JavaScript and reload this page.</div></noscript>
 <h1 id="page-title" class="sr-only">Overview</h1>
-<section class="page active ovx-page" id="overview" data-overview-version="3.12.1">
+<section class="page active ovx-page" id="overview" data-overview-version="3.12.2">
  <div class="ovx-dashboard-intro">
   <div class="ovx-dashboard-intro-copy"><span class="ovx-dashboard-eyebrow">TODAY AT A GLANCE</span><p>One clear view of today, your priorities and your home energy.</p></div>
   <button type="button" class="ovx-dashboard-action" data-go="calendar"><span aria-hidden="true">＋</span> Plan your day</button>
@@ -14460,11 +14419,11 @@ body {
   </div>
   <article class="panel battery-estimator-panel" id="energy-battery-estimator" aria-labelledby="battery-estimator-title">
    <div class="panel-head"><div><span class="energy-panel-kicker">03 · ADAPTIVE BATTERY MODEL</span><h3 id="battery-estimator-title">Battery estimator</h3><p class="muted">Learns from fresh inverter readings and keeps a daily record of charge, discharge and capacity evidence.</p></div><span class="tag" id="battery-estimator-status">Collecting baseline</span></div>
-   <div class="battery-estimator-primary"><div class="battery-estimator-soc"><div><small>Estimated state of charge</small><strong id="battery-estimator-soc">—</strong></div><div class="battery-estimator-progress" role="progressbar" aria-label="Estimated battery state of charge" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="battery-estimator-progress-fill"></i></div><small id="battery-estimator-confidence">Waiting for a fresh voltage anchor</small></div><div class="battery-estimator-note" id="battery-estimator-note" aria-live="polite">The estimator starts from a fresh direction-aware voltage point, then integrates signed current between samples. Map current or signed battery power for self-learning.</div></div>
+   <div class="battery-estimator-primary"><div class="battery-estimator-soc"><div><small>Estimated state of charge</small><strong id="battery-estimator-soc">—</strong></div><div class="battery-estimator-progress" role="progressbar" aria-label="Estimated battery state of charge" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="battery-estimator-progress-fill"></i></div><small id="battery-estimator-confidence">Waiting for a fresh voltage anchor</small></div><div class="battery-estimator-note" id="battery-estimator-note" aria-live="polite">Your reported two-year-old GEL bank may have lost capacity. XROB will not assume the old 3.0 kWh figure is still available. SOC waits for a low-current anchor; usable kWh and runtime wait for two reserve-safe measured cycles.</div></div>
    <div class="battery-estimator-metrics">
-    <div><small>Usable capacity estimate</small><b id="battery-estimator-capacity">—</b><span>Above configured reserve</span></div>
-    <div><small>Energy remaining</small><b id="battery-estimator-remaining">—</b><span>Estimated above reserve</span></div>
-    <div><small>Learned bank capacity</small><b id="battery-estimator-ah">—</b><span>Compared with rated Ah</span></div>
+    <div><small>Measured usable capacity</small><b id="battery-estimator-capacity">Not measured</b><span id="battery-estimator-capacity-hint">Rated-new reference is not used</span></div>
+    <div><small>Measured energy remaining</small><b id="battery-estimator-remaining">Withheld</b><span>Shown only after capacity validation</span></div>
+    <div><small>Measured bank capacity</small><b id="battery-estimator-ah">Not measured</b><span id="battery-estimator-ah-hint">Rated 250 Ah · unverified</span></div>
     <div><small>Learning evidence</small><b id="battery-estimator-cycles">—</b><span id="battery-estimator-calibrations">No full calibration cycle yet</span></div>
    </div>
    <div class="battery-estimator-footer"><span id="battery-estimator-updated">Sampling automatically about every five minutes · daily learning summary</span><a class="secondary battery-estimator-download" href="/api/energy/battery-estimator/report" download="xrob-battery-estimator-learning-report.json">↓ Battery learning report</a></div>
@@ -14610,15 +14569,15 @@ body {
 </details><article class="panel energy-sensor-panel"><div class="panel-head"><div><h3>🔌 Home Assistant sensors</h3><p class="muted">Auto-detect suggests numeric Home Assistant sensors. Review the units and entity names before saving.</p></div><div class="action-group"><button class="mini-btn" id="energy-auto-detect" type="button">Auto-detect</button><button class="primary" id="energy-save-sensors" type="button">Save energy setup</button></div></div><div id="energy-sensor-status" class="muted" aria-live="polite">Loading sensor list…</div><div class="energy-sensor-grid" id="energy-sensor-grid"></div>
  <div class="settings-section-title"><div><h3>☀️ Solar array &amp; forecast</h3><p class="muted">These values shape tomorrow's estimated hourly kW and kWh.</p></div></div>
  <div class="energy-solar-setup-grid"><label>PV array capacity (kWp)<input id="energy-pv-capacity" type="number" min="0.1" max="100" step="0.01" value="2.32"><small>Your 4 × 580 W array = 2.32 kWp.</small></label><label>Panel tilt (degrees)<input id="energy-pv-tilt" type="number" min="0" max="90" step="1" value="25"><small>0° flat · 90° vertical.</small></label><label>Panel azimuth (degrees)<input id="energy-pv-azimuth" type="number" min="0" max="360" step="1" value="180"><small>180° south · 90° east · 270° west.</small></label><label>System performance ratio<input id="energy-pv-pr" type="number" min="0.3" max="1" step="0.01" value="0.78"><small>Accounts for inverter/wiring/heat losses.</small></label><label>Location name<input id="energy-location-name" maxlength="80" value="Oujda, Morocco"></label><label>Latitude<input id="energy-location-lat" type="number" min="-90" max="90" step="0.0001" value="34.68"></label><label>Longitude<input id="energy-location-lon" type="number" min="-180" max="180" step="0.0001" value="-1.91"></label></div>
- <div class="energy-capacity-field battery-bank-config"><label for="energy-battery-voltage">Nominal bank voltage (V)<input id="energy-battery-voltage" type="number" min="12" max="48" step="12" value="24"></label><label for="energy-battery-ah">Rated bank capacity (Ah)<input id="energy-battery-ah" type="number" min="20" max="2000" step="1" value="250"></label><label for="energy-battery-capacity">Usable capacity above reserve (kWh)<input id="energy-battery-capacity" type="number" min="0.1" max="100" step="0.1" value="3.0"></label><label for="energy-battery-min-soc">Minimum reserve (%)<input id="energy-battery-min-soc" type="number" min="0" max="95" step="1" value="50"></label><small class="muted">Starting bank: 24 V / 250 Ah GEL (about 6 kWh nominal). The 3.0 kWh usable value reflects a 50% reserve. XROB only replaces this baseline after a qualifying battery cycle; do not deliberately deep-discharge GEL batteries to calibrate it.</small></div><p class="energy-sensor-help">PV forecasts use Open-Meteo hourly solar irradiance and cloud cover. Sensor readings and forecast calibration are stored locally in <code>/config/xrob_assistant.db</code>. Confirm the panel capacity, direction and tilt for accurate estimates.</p></article></div>
+ <div class="energy-capacity-field battery-bank-config"><label for="energy-battery-voltage">Nominal bank voltage (V)<input id="energy-battery-voltage" type="number" min="12" max="48" step="12" value="24"></label><label for="energy-battery-ah">Rated bank capacity (Ah)<input id="energy-battery-ah" type="number" min="20" max="2000" step="1" value="250"></label><label for="energy-battery-capacity">Rated-new usable reference (kWh)<input id="energy-battery-capacity" type="number" min="0.1" max="100" step="0.1" value="3.0"></label><label for="energy-battery-min-soc">Minimum reserve (%)<input id="energy-battery-min-soc" type="number" min="0" max="95" step="1" value="50"></label><small class="muted">Starting bank: 24 V / 250 Ah GEL (about 6 kWh rated-new nominal). This kWh value is only a new-battery reference, not your current usable capacity. Your GEL bank is reported as approximately two years old and weakened, so XROB withholds live usable-energy and runtime estimates until two reserve-safe cycles measure it. Do not deliberately deep-discharge the bank.</small></div><p class="energy-sensor-help">PV forecasts use Open-Meteo hourly solar irradiance and cloud cover. Sensor readings and forecast calibration are stored locally in <code>/config/xrob_assistant.db</code>. Confirm the panel capacity, direction and tilt for accurate estimates.</p></article></div>
 </details>
 <details class="settings-category-accordion" data-settings-category="iphone-nfc">
  <summary class="settings-category-heading"><span class="settings-category-index">06</span><div><p class="eyebrow">IPHONE AUTOMATIONS</p><h3>iPhone NFC shortcuts</h3><p class="muted">Connect physical NFC stickers to routines using Apple's native Shortcuts automation.</p></div><span class="settings-chevron">⌄</span></summary>
  <div class="settings-category-content"><article class="panel iphone-nfc-settings-panel"><div class="panel-head"><div><h3>📱 iPhone NFC setup</h3><p class="muted">One routine, one sticker, one URL. No token, headers or JSON to configure in Shortcuts.</p></div><span class="tag" id="iphone-nfc-settings-status">Loading…</span></div><div class="iphone-nfc-steps"><b>Set up each sticker once</b><ol><li>In <b>Routines</b>, edit a routine, enter a short NFC label and save.</li><li>On that routine card, tap <b>📱 Copy scan URL</b>.</li><li>On iPhone, open <b>Shortcuts → Automation → NFC</b>, scan the sticker, add <b>Get Contents of URL</b> and paste the copied URL. Leave the method as <b>GET</b>.</li></ol><p class="muted">Save the automation and turn off <b>Ask Before Running</b> when iOS offers it. Repeat for each routine sticker. That's it—scanning the sticker completes the linked routine. Manual Done buttons still work.</p></div><div class="settings-save-row"><span class="muted">Each scan URL is signed for one routine. Rotating the security key invalidates previously copied URLs.</span><button class="mini-btn danger-btn" id="iphone-nfc-rotate" type="button">Rotate NFC links</button></div></article></div>
 </details>
 </section><section class="page app-about-page" id="app-info">
- <div class="section-head about-heading"><div><p class="eyebrow">XROB ASSISTANT · RELEASE 3.12.1</p><h2>App guide &amp; help</h2><p class="muted">What each area does, what it stores and how its automation works. Open only the section you need.</p></div><button class="secondary" data-go="settings" type="button">← Back to Settings</button></div>
- <article class="panel about-hero"><div class="about-logo"><img src="/static/xrob-logo.png" alt="XROB Assistant"/></div><div class="about-hero-copy"><span class="tag good">Version 3.12.1</span><h3>XROB Assistant</h3><p>A local-first personal manager for your schedule, routines, meals, fitness, bills, finances and home energy. Mikasa connects the sections through validated actions.</p><div class="about-feature-pills"><span>Local SQLite data</span><span>Telegram companion</span><span>Home Assistant integration</span><span>iPhone Shortcuts NFC</span></div></div></article>
+ <div class="section-head about-heading"><div><p class="eyebrow">XROB ASSISTANT · RELEASE 3.12.2</p><h2>App guide &amp; help</h2><p class="muted">What each area does, what it stores and how its automation works. Open only the section you need.</p></div><button class="secondary" data-go="settings" type="button">← Back to Settings</button></div>
+ <article class="panel about-hero"><div class="about-logo"><img src="/static/xrob-logo.png" alt="XROB Assistant"/></div><div class="about-hero-copy"><span class="tag good">Version 3.12.2</span><h3>XROB Assistant</h3><p>A local-first personal manager for your schedule, routines, meals, fitness, bills, finances and home energy. Mikasa connects the sections through validated actions.</p><div class="about-feature-pills"><span>Local SQLite data</span><span>Telegram companion</span><span>Home Assistant integration</span><span>iPhone Shortcuts NFC</span></div></div></article>
  <details class="settings-category-accordion about-guide-section"><summary class="settings-category-heading"><span class="settings-category-index">01</span><div><p class="eyebrow">START HERE</p><h3>🏠 Overview</h3><p class="muted">Your daily dashboard and at-a-glance cards.</p></div><span class="settings-chevron">⌄</span></summary><div class="settings-category-content"><p><b>What it does:</b> Combines today's agenda, plate, financial snapshot, fitness, tomorrow's solar forecast and daily progress.</p><p><b>How it works:</b> It refreshes from the XROB API and shows previously loaded values if one optional data source is temporarily unavailable. The agenda is the single place for due planner items and meal-preparation reminders, including the Snooze and Tomorrow actions.</p><p><b>Logic:</b> Financial week runs Thursday through Wednesday. The full transaction history is kept in Financials, where two entries are visible at a time and older entries are available by scrolling.</p></div></details>
  <details class="settings-category-accordion about-guide-section"><summary class="settings-category-heading"><span class="settings-category-index">02</span><div><p class="eyebrow">SCHEDULING</p><h3>📅 Planner</h3><p class="muted">Events, tasks, appointments and productivity reviews.</p></div><span class="settings-chevron">⌄</span></summary><div class="settings-category-content"><p><b>What it does:</b> Shows a calendar, selected-day agenda, tasks and productivity check-ins.</p><p><b>How it works:</b> Events use start/end times; tasks have due dates and completion status. The weekly productivity review and evening recap are previews of locally calculated summaries. Scheduled Telegram delivery is optional in Settings.</p><p><b>Logic:</b> A completed task stays in history; overdue tasks remain visible until completed or rescheduled.</p></div></details>
  <details class="settings-category-accordion about-guide-section"><summary class="settings-category-heading"><span class="settings-category-index">03</span><div><p class="eyebrow">HABITS</p><h3>↻ Routines</h3><p class="muted">Repeatable habits, schedules and optional NFC checks.</p></div><span class="settings-chevron">⌄</span></summary><div class="settings-category-content"><p><b>What it does:</b> Tracks recurring personal routines and routines managed by Mikasa, with completion history and optional reminders.</p><p><b>How it works:</b> Each routine has an interval, next due date and optional late reminder. “Keep scheduled day” preserves the original cycle when completed late. “Tomorrow” changes only the next due date; “Skip this time” advances to the next scheduled occurrence without marking it done.</p><p><b>iPhone NFC:</b> Add a short NFC label, save the routine and tap <b>Copy scan URL</b>. Create an iPhone Shortcuts NFC automation, add <b>Get Contents of URL</b> and paste the single copied URL; leave the method as GET. This does not use Home Assistant tag events.</p></div></details>
@@ -14695,7 +14654,7 @@ body {
   });
 })(window);
 </script>
-<script id="xrob-app-bundle" data-version="3.12.1">
+<script id="xrob-app-bundle" data-version="3.12.2">
 /* XROB Assistant 3.0.6 · premium dashboard, finance analysis and responsive components */
 
 if (location.pathname === '/login') {
@@ -14753,7 +14712,7 @@ if (location.pathname === '/login') {
   };
   window.__xrobBootTimer = window.setTimeout(() => {
     if (!window.__xrobAppReady) {
-      show('The dashboard JavaScript did not finish loading. Refresh the page; if this continues, check the XROB add-on log and confirm that /api/health reports version 3.12.1.');
+      show('The dashboard JavaScript did not finish loading. Refresh the page; if this continues, check the XROB add-on log and confirm that /api/health reports version 3.12.2.');
     } else if (status && status.textContent === 'Connecting…') {
       show('The dashboard loaded, but the API did not respond within 12 seconds. Check the XROB add-on log, then retry.');
     }
@@ -15098,7 +15057,7 @@ async function loadFinance(){
   const cashBalance=accountCashTotal!==null?accountCashTotal:Number(overview.cash_balance_mad||0);
   const income=Number(overview.income_mad||0),expense=Number(overview.expense_mad||0),net=Number(overview.net_mad||0);
   const period=financeWeekLabel(start,lastDay);
-  $('#finance-stats').innerHTML=financeStat('Cash balance',money(cashBalance),'Matches active cash accounts')+financeStat('Income this week',money(income),`${period} · ${overview.transaction_count} entries`,'income')+financeStat('Expenses this week',money(expense),'Recorded spending','expense')+financeStat('Net cash flow',money(net),net>=0?'Positive weekly cash flow':'Negative weekly cash flow',net>=0?'income':'expense');
+  $('#finance-stats').innerHTML=financeStat('Cash balance',money(cashBalance),'Matches active cash accounts')+financeStat('Income this week',money(income),`${period} · ${Number(overview.transaction_count??transactions.length)} entries`,'income')+financeStat('Expenses this week',money(expense),'Recorded spending','expense')+financeStat('Net cash flow',money(net),net>=0?'Positive weekly cash flow':'Negative weekly cash flow',net>=0?'income':'expense');
   renderFinanceTransactions(transactions||[]);renderFinanceAnalysis();renderFinanceBills(overview.bills_due||[],overview);renderFinanceRecurring(recurring||[]);
   const label=$('#finance-week-label');if(label)label.textContent=period;
   status.textContent=`Updated · ${period} · ${Number(overview.bills_due_count||0)} bills due · ${Number(overview.active_recurring_count||0)} active automatic entries${warnings.length?` · Partial data: ${warnings.join(', ')}`:''}`;
@@ -15450,14 +15409,15 @@ function renderOverviewEnergy(data){
  const generating=hours.filter(item=>finite(item.predicted_kw)&&Number(item.predicted_kw)>.005);
  const firstGenerating=generating[0]?.time||'—';
  const lastGenerating=generating[generating.length-1]?.time||'—';
- const bars=hours.map(item=>{
+ const bars=hours.map((item,index)=>{
   const kw=finite(item.predicted_kw)?Math.max(0,Number(item.predicted_kw)):0;
   const kwh=finite(item.predicted_kwh)?Math.max(0,Number(item.predicted_kwh)):kw;
   const cloudCover=finite(item.cloud_cover_pct)?`${Math.round(Number(item.cloud_cover_pct))}% cloud`:'Cloud data unavailable';
   const time=String(item.time||'').slice(0,5);
   const height=kw>0?Math.max(4,kw/maximum*100):2;
   const visibleLabel=['00:00','06:00','12:00','18:00'].includes(time);
-  return `<span class="solar-hour-bar ${kw>.005?'has-output':''}" title="${esc(time)} · ${kw.toFixed(2)} kW · ${kwh.toFixed(2)} kWh · ${esc(cloudCover)}"><i style="height:${height.toFixed(1)}%"></i>${visibleLabel?`<small>${esc(time.slice(0,2))}</small>`:'<small aria-hidden="true"></small>'}</span>`;
+  const label=`${time} · ${kw.toFixed(2)} kW · ${kwh.toFixed(2)} kWh · ${cloudCover}`;
+  return `<button type="button" class="solar-hour-bar ${kw>.005?'has-output':''}" data-solar-hour-index="${index}" aria-label="${esc(label)}" aria-pressed="false" title="${esc(label)}"><i style="height:${height.toFixed(1)}%"></i>${visibleLabel?`<small>${esc(time.slice(0,2))}</small>`:'<small aria-hidden="true"></small>'}</button>`;
  }).join('');
  const samples=Number(data.forecast_learning_samples||0);
  const calibrated=Number(data.forecast_calibrated_bands||0);
@@ -15484,6 +15444,7 @@ function renderOverviewEnergy(data){
    <div class="solar-forecast-section-head"><div><b>Hourly production</b><small>Expected power through the day</small></div><span>${hours.length?`${hours.length} h`:'No hourly data'}</span></div>
    ${hours.length?`<div class="solar-forecast-bars">${bars}</div>`:`<div class="solar-forecast-no-hours">Hourly forecast details are not available for this update.</div>`}
    <div class="solar-forecast-chart-legend"><span><i></i> Forecast</span><span>Peak ${peak} · ${peakTime}</span></div>
+   ${hours.length?'<p class="solar-v3-hour-detail" id="solar-v3-hour-detail" aria-live="polite">Select or hover an hour to inspect its exact expected power, energy and cloud cover.</p>':''}
   </section>
   <footer class="solar-v3-footer">
    <div class="solar-v3-array"><span>PV array</span><b>${capacityKw===null?'Not configured':`${capacityKw.toFixed(2)} kWp`}</b><div class="solar-forecast-rating-track" aria-label="Peak is ${capacityShare===null?'not available':`${Math.round(capacityShare)} percent of array rating`}"><i style="width:${capacityShare===null?0:capacityShare.toFixed(1)}%"></i></div><small>${capacityShare===null?'Peak share unavailable':`${Math.round(capacityShare)}% of array rating`}</small></div>
@@ -15492,6 +15453,9 @@ function renderOverviewEnergy(data){
   <div class="solar-v3-bottom"><span>${esc(source)} · Updated ${esc(updated)}</span><button type="button" class="solar-outlook-open" data-go="energy">Full forecast &amp; history <span aria-hidden="true">↗</span></button></div>
   ${data.forecast_error?`<p class="solar-forecast-stale-note" role="status">Last refresh failed: ${esc(data.forecast_error)}. Showing the most recently saved estimate.</p>`:''}
  </article>`;
+ const forecastBars=host.querySelectorAll('[data-solar-hour-index]'),forecastDetail=host.querySelector('#solar-v3-hour-detail');
+ const inspectForecastHour=bar=>{const item=hours[Number(bar?.dataset?.solarHourIndex)];if(!item||!forecastDetail)return;const kw=finite(item.predicted_kw)?Math.max(0,Number(item.predicted_kw)):0;const kwh=finite(item.predicted_kwh)?Math.max(0,Number(item.predicted_kwh)):kw;const cloud=finite(item.cloud_cover_pct)?`${Math.round(Number(item.cloud_cover_pct))}%`:'unavailable';forecastDetail.textContent=`${String(item.time||'').slice(0,5)} · Expected ${kw.toFixed(2)} kW / ${kwh.toFixed(2)} kWh · Cloud cover ${cloud}.`;forecastBars.forEach(node=>node.setAttribute('aria-pressed',String(node===bar)))};
+ forecastBars.forEach(bar=>{bar.addEventListener('pointerenter',()=>inspectForecastHour(bar));bar.addEventListener('focus',()=>inspectForecastHour(bar));bar.addEventListener('click',()=>inspectForecastHour(bar));bar.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();inspectForecastHour(bar)}})});
 }
 function renderTodayAgenda(agenda){
  const host=$('#today-agenda');if(!host)return;
@@ -16062,27 +16026,30 @@ function renderBatteryEstimatorCard(data){
  const finite=value=>value!==null&&value!==undefined&&value!==''&&Number.isFinite(Number(value));
  const fmt=(value,digits=1,suffix='')=>finite(value)?`${Number(value).toFixed(digits)}${suffix}`:'—';
  const soc=finite(model.soc_pct)?Math.max(0,Math.min(100,Number(model.soc_pct))):null;
+ const capacityVerified=Boolean(model.capacity_verified||model.capacity_source==='measured_cycles');
  const status=$('#battery-estimator-status'),socEl=$('#battery-estimator-soc'),fill=$('#battery-estimator-progress-fill'),bar=fill?.parentElement;
- if(status){const labels={learning:'Learning',learning_capacity:'Learning capacity',capacity_updated:'Capacity updated',sensor_conflict:'Sensor conflict',rebaselining:'Re-baselining',voltage_anchor_only:'Voltage only',waiting_for_anchor:'Waiting for anchor'};status.textContent=labels[model.status]||'Collecting baseline';status.className=`tag ${model.status==='sensor_conflict'?'warn':model.status==='capacity_updated'?'good':''}`}
+ if(status){const labels={learning:'Learning',learning_capacity:'Learning capacity',capacity_updated:'Capacity updated',sensor_conflict:'Sensor conflict',rebaselining:'Re-baselining',voltage_anchor_only:'Voltage only',waiting_for_anchor:'Waiting for safe anchor'};status.textContent=labels[model.status]||'Collecting baseline';status.className=`tag ${model.status==='sensor_conflict'?'warn':model.status==='capacity_updated'?'good':model.status==='waiting_for_anchor'?'warn':''}`}
  if(socEl)socEl.textContent=soc===null?'—':`${soc.toFixed(1)}%`;
  if(fill)fill.style.width=`${soc??0}%`;
- if(bar){bar.setAttribute('aria-valuenow',String(soc??0));bar.setAttribute('aria-valuetext',soc===null?'No SOC estimate':`${soc.toFixed(1)} percent estimated charge`)}
- const confidence=$('#battery-estimator-confidence');if(confidence)confidence.textContent=soc===null?'Waiting for a fresh voltage anchor':`${fmt(model.confidence_pct,0,'%')} data coverage confidence · not a guaranteed accuracy rating · ${String(model.direction||'unknown')}`;
- const note=$('#battery-estimator-note');if(note)note.textContent=String(model.status_note||'The estimator starts from a fresh direction-aware voltage point, then integrates signed current between samples. Map current or signed battery power for self-learning.');
- const capacity=$('#battery-estimator-capacity');if(capacity)capacity.textContent=fmt(model.estimated_usable_kwh,2,' kWh');
- const remaining=$('#battery-estimator-remaining');if(remaining)remaining.textContent=fmt(model.remaining_usable_kwh,2,' kWh');
- const ah=$('#battery-estimator-ah');if(ah)ah.textContent=`${fmt(model.learned_capacity_ah,1)} / ${fmt(model.nominal_capacity_ah,1)} Ah`;
+ if(bar){bar.setAttribute('aria-valuenow',String(soc??0));bar.setAttribute('aria-valuetext',soc===null?'No validated SOC anchor':`${soc.toFixed(1)} percent estimated charge`)}
+ const confidence=$('#battery-estimator-confidence');if(confidence)confidence.textContent=soc===null?'Waiting for a fresh, direction-confirmed low-current anchor · loaded voltage is not used as SOC':`${fmt(model.confidence_pct,0,'%')} data coverage confidence · not a guaranteed accuracy rating · ${String(model.direction||'unknown')}`;
+ const note=$('#battery-estimator-note');if(note)note.textContent=String(model.status_note||'The estimator waits for a low-current anchor and integrates signed current after that.');
+ const capacity=$('#battery-estimator-capacity');if(capacity)capacity.textContent=capacityVerified&&finite(model.estimated_usable_kwh)?fmt(model.estimated_usable_kwh,2,' kWh'):'Not measured';
+ const capacityHint=$('#battery-estimator-capacity-hint');if(capacityHint)capacityHint.textContent=capacityVerified?'Measured from two reserve-safe cycles':`Rated-new reference only · ${fmt(model.rated_reference_usable_kwh??model.configured_usable_kwh,2,' kWh')} not assumed`;
+ const remaining=$('#battery-estimator-remaining');if(remaining)remaining.textContent=capacityVerified&&finite(model.remaining_usable_kwh)?fmt(model.remaining_usable_kwh,2,' kWh'):'Withheld';
+ const ah=$('#battery-estimator-ah');if(ah)ah.textContent=capacityVerified&&finite(model.learned_capacity_ah)?`${fmt(model.learned_capacity_ah,1)} Ah`:'Not measured';
+ const ahHint=$('#battery-estimator-ah-hint');if(ahHint)ahHint.textContent=capacityVerified?`Rated reference ${fmt(model.nominal_capacity_ah,0,' Ah')} · ${fmt(model.capacity_confidence_pct,0,'%')} evidence`:`Rated ${fmt(model.nominal_capacity_ah,0,' Ah')} · current capacity unverified`;
  const cycles=$('#battery-estimator-cycles');if(cycles)cycles.textContent=fmt(model.full_cycles_equivalent,2);
- const calibrations=$('#battery-estimator-calibrations');if(calibrations)calibrations.textContent=`${Math.max(0,Number(model.calibration_count||0))} qualifying capacity calibration(s)`;
- const updated=$('#battery-estimator-updated');if(updated){const samples=Number(model.total_samples||0),last=model.last_sampled_at?formatDateTime(model.last_sampled_at):'not sampled yet';updated.textContent=`${samples.toLocaleString('en-GB')} samples retained · latest ${last} · updates on each accepted sample and rolls up daily`}
- root.dataset.modelStatus=String(model.status||'waiting');
+ const calibrations=$('#battery-estimator-calibrations');if(calibrations)calibrations.textContent=`${Math.max(0,Number(model.calibration_count||0))} / 2 required measured cycles`;
+ const updated=$('#battery-estimator-updated');if(updated){const samples=Number(model.total_samples||0),last=model.last_sampled_at?formatDateTime(model.last_sampled_at):'not sampled yet';updated.textContent=`${samples.toLocaleString('en-GB')} current-model samples · latest ${last} · updates on accepted readings`}
+ root.dataset.modelStatus=String(model.status||'waiting');root.dataset.capacityStatus=capacityVerified?'measured':'unverified';
 }
 
 function renderEnergyDashboard(data){energyDashboardCache=data;const status=$('#energy-connection-status');if(status){status.textContent=data.connected?'● Home Assistant connected':'● Home Assistant unavailable';status.className=`tag ${data.connected?'good':'warn'}`}const stats=$('#energy-stats'),readings=data.readings||{},todayData=data.today||{};if(stats)stats.innerHTML=stat('Solar power now',energyFormatPower(readings.pv_power),readings.entities?.pv_power||'PV sensor not mapped')+stat('Solar generated today',energyFormatKwh(todayData.pv_kwh),todayData.pv_sensor_entity?`${todayData.pv_source} · ${todayData.pv_sensor_entity}`:todayData.pv_sensor_warning||todayData.pv_source||'Waiting for PV samples')+stat('Solar forecast today',energyFormatKwh(todayData.pv_forecast_kwh),todayData.pv_forecast_entity?`Estimated · ${todayData.pv_forecast_entity}`:todayData.pv_forecast_warning||'Optional Home Assistant forecast sensor')+stat('House load now',energyFormatPower(readings.load_power),readings.entities?.load_power||'Load sensor not mapped')+stat('House consumption today',energyFormatKwh(todayData.load_kwh),todayData.load_sensor_entity?`${todayData.load_source} · ${todayData.load_sensor_entity}`:todayData.load_sensor_warning||todayData.load_source||'Waiting for load samples')+stat('Total energy',energyFormatKwh(readings.total_energy),readings.entities?.total_energy||'Optional lifetime meter');
  const flow=$('#energy-flow-diagram');if(flow)flow.innerHTML=energyFlowMarkup(data,false);renderOverviewLiveEnergy(data);bindEnergyHistoryInteractions(document);const flowUpdated=$('#energy-flow-updated');if(flowUpdated)flowUpdated.textContent=data.last_sampled_at?`Live readings · sample ${formatDateTime(data.last_sampled_at)}`:'Live readings · sample pending';
  const mapped=readings.entities||data.effective_config||data.config||{};const required=[['pv_power','PV power'],['load_power','House load']];const missing=required.filter(([field])=>!mapped[field]);const health=$('#energy-sensor-health');if(health){const estimateReady=Boolean(mapped.battery_voltage)&&(Boolean(mapped.battery_current)||Boolean(mapped.battery_charging_power)||Boolean(mapped.battery_discharging_power)||Boolean(mapped.battery_power));const optionalNote=estimateReady?' Battery SOC uses signed-current integration with voltage anchoring; sensor conflicts pause learning.':' Battery SOC needs fresh voltage plus signed current or a battery power sensor.';health.className=`energy-sensor-health ${missing.length?'warn':'good'}`;health.textContent=missing.length?`Setup incomplete · map ${missing.map(([,label])=>label).join(', ')} in Settings.`:`Core sensors connected · PV and house load.${optionalNote}`}const live=$('#energy-live-readings');if(live){const entries=[['V','Battery voltage',readings.battery_voltage==null?'—':`${Number(readings.battery_voltage).toFixed(2)} V`],['A','Battery current',readings.battery_current==null?'—':`${Number(readings.battery_current).toFixed(2)} A`]];const curveEstimate=readings.battery_voltage_soc_estimate||{},model=data.battery_estimator||{},pct=model.soc_pct!==null&&model.soc_pct!==undefined&&Number.isFinite(Number(model.soc_pct))?Math.max(0,Math.min(100,Number(model.soc_pct))):null;const dirLabel=model.direction==='charging'?'Charging':model.direction==='discharging'?'Discharging':model.direction==='standby'?'Standby':model.direction==='conflict'?'Sensor conflict':'Direction unavailable';const curveText=curveEstimate.percentage!==null&&curveEstimate.percentage!==undefined?` · voltage curve ${Number(curveEstimate.percentage).toFixed(1)}%`:'';const batteryMarkup=`<div class="energy-live-item voltage-soc-estimate"><span>%</span><div class="energy-voltage-soc-copy"><div class="energy-voltage-soc-top"><small>Battery level · learned SOC</small><b>${pct===null?'—':`${pct.toFixed(1)}%`}</b></div><div class="energy-voltage-soc-track" role="progressbar" aria-label="Learned battery state of charge" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct===null?'':pct}"><i style="width:${pct===null?0:pct}%"></i></div><small>${esc(dirLabel)} · ${esc(model.status_note||'Waiting for fresh readings.')}${curveText}${curveEstimate.voltage_v!==null&&curveEstimate.voltage_v!==undefined?` · ${Number(curveEstimate.voltage_v).toFixed(2)} V`:''}</small></div></div>`;live.innerHTML=entries.map(([icon,label,value])=>`<div class="energy-live-item"><span>${icon}</span><div><small>${label}</small><b>${value}</b></div></div>`).join('')+batteryMarkup}
  renderBatteryEstimatorCard(data);
- const runtime=$('#energy-runtime-hint');if(runtime){const remaining=data.battery_estimator?.remaining_usable_kwh;runtime.textContent=data.battery_runtime_hours!=null?`Estimated runtime until ${Number(data.battery_min_soc_pct??50).toFixed(0)}% reserve: about ${Number(data.battery_runtime_hours).toFixed(1)} hours at the current load. ${remaining!==null&&remaining!==undefined?`Estimated energy above reserve: ${Number(remaining).toFixed(2)} kWh. `:''}Approximate only.`:'Battery runtime estimate appears when battery charge, house load and usable capacity are configured.'}
+ const runtime=$('#energy-runtime-hint');if(runtime){const model=data.battery_estimator||{},remaining=model.remaining_usable_kwh;runtime.textContent=data.battery_runtime_hours!=null?`Estimated runtime until ${Number(data.battery_min_soc_pct??50).toFixed(0)}% reserve: about ${Number(data.battery_runtime_hours).toFixed(1)} hours at the current load. ${remaining!==null&&remaining!==undefined?`Measured energy above reserve: ${Number(remaining).toFixed(2)} kWh. `:''}Approximate only.`:model.capacity_verified?'Runtime is unavailable until a fresh SOC anchor and house-load reading are available.':'Runtime is intentionally withheld: this GEL bank is reported as weakened, and current usable capacity has not yet been measured across two reserve-safe cycles. The rated-new 3.0 kWh reference is not assumed.'}
  const insight=$('#energy-insights');if(insight){const items=Array.isArray(data.insights)?data.insights:[];insight.innerHTML=items.map(item=>`<div class="energy-insight ${esc(item.kind||'info')}"><b>${item.kind==='warning'?'⚠️':item.kind==='trend'?'📈':item.kind==='setup'?'🔧':'💡'} ${esc(item.title||'Energy insight')}</b><p>${esc(item.text||'')}</p></div>`).join('')||'<div class="energy-empty">No insights yet.</div>'}
  const analysis=data.analysis||{},baseline=$('#energy-baseline');if(baseline)baseline.innerHTML=`<div><small>7-day average solar</small><b>${analysis.average_pv_kwh==null?'—':energyFormatKwh(analysis.average_pv_kwh)}</b></div><div><small>7-day average use</small><b>${analysis.average_load_kwh==null?'—':energyFormatKwh(analysis.average_load_kwh)}</b></div><div><small>Solar trend vs prior week</small><b>${analysis.pv_trend_percent==null?'Building history':`${analysis.pv_trend_percent>0?'+':''}${analysis.pv_trend_percent.toFixed(1)}%`}</b></div>`;
  const history=Array.isArray(data.days)?data.days:[],chart=$('#energy-day-chart');if(chart){const max=Math.max(0.25,...history.flatMap(item=>[Number(item.pv_samples||0)>=2?Number(item.pv_kwh||0):0,Number(item.load_samples||0)>=2?Number(item.load_kwh||0):0]));chart.innerHTML=history.map((item,index)=>{const pv=Number(item.pv_kwh||0),load=Number(item.load_kwh||0),pvSeen=Number(item.pv_samples||0)>=2,loadSeen=Number(item.load_samples||0)>=2,pvH=pvSeen?Math.max(0,Math.min(100,pv/max*100)):0,loadH=loadSeen?Math.max(0,Math.min(100,load/max*100)):0,d=new Date(item.day+'T12:00:00'),label=d.toLocaleDateString('en-GB',{weekday:'short'}),date=d.getDate(),tip=`${item.day} · Solar ${pvSeen?pv.toFixed(2)+' kWh':'no PV samples'} · House use ${loadSeen?load.toFixed(2)+' kWh':'no load samples'} · ${Number(item.pv_samples||0)} PV samples · ${Number(item.load_samples||0)} load samples`;return `<div class="energy-day-column" data-day-index="${index}" role="button" tabindex="0" aria-label="${esc(tip)}" title="${esc(tip)}"><div class="energy-day-values"><small>${pvSeen?pv.toFixed(2):'—'}</small><small>${loadSeen?load.toFixed(2):'—'}</small></div><div class="energy-day-track"><i class="energy-day-pv" style="height:${pvH}%"></i><i class="energy-day-load" style="height:${loadH}%"></i></div><b>${label}</b><small>${date}</small></div>`}).join('')||'<div class="energy-empty">No energy history yet.</div>';const detail=$('#energy-day-detail');const inspect=column=>{const item=history[Number(column?.dataset?.dayIndex)];if(!item||!detail)return;const pvSamples=Number(item.pv_samples||0),loadSamples=Number(item.load_samples||0);detail.textContent=`${item.day} · Solar ${pvSamples>=2?energyFormatKwh(item.pv_kwh):'unavailable'} (${pvSamples} samples) · House use ${loadSamples>=2?energyFormatKwh(item.load_kwh):'unavailable'} (${loadSamples} samples).`};chart.querySelectorAll('.energy-day-column').forEach(column=>{column.addEventListener('focus',()=>inspect(column));column.addEventListener('pointerenter',()=>inspect(column))});chart.onclick=event=>{const column=event.target.closest('.energy-day-column');if(column)inspect(column)};chart.onkeydown=event=>{const column=event.target.closest('.energy-day-column');if(column&&(event.key==='Enter'||event.key===' ')){event.preventDefault();inspect(column)}}}
@@ -16099,7 +16066,13 @@ function renderEnergyForecast(data){
  const samples=Math.max(0,Math.floor(numeric(data.learning_samples)));
  if(summary)summary.innerHTML=`<div class="solar-forecast-total"><span>Expected solar tomorrow</span><strong>${Math.max(0,numeric(data.expected_kwh)).toFixed(1)} <small>kWh</small></strong><small>${esc(data.date||'Tomorrow')}</small></div><div class="solar-forecast-metric"><span>☀️ Peak expected power</span><b>${peak}</b><small>${esc(data.peak_time||'No peak')}</small></div><div class="solar-forecast-metric"><span>🧠 Personal learning</span><b>${samples} h</b><small>${esc(data.learning_status||'Building baseline')}</small></div>`;
  const hours=Array.isArray(data.hours)?data.hours:[],max=Math.max(.1,...hours.map(hour=>Math.max(0,numeric(hour?.predicted_kw??hour?.predicted_kwh))));
- if(list)list.innerHTML=hours.map(hour=>{const kw=Math.max(0,numeric(hour?.predicted_kw??hour?.predicted_kwh)),cloud=finite(hour?.cloud_cover_pct)?`${Math.round(Math.max(0,Math.min(100,numeric(hour.cloud_cover_pct))))}%`:'—',temp=finite(hour?.temperature_c)?`${Math.round(numeric(hour.temperature_c))}°`:'';const width=Math.max(0,Math.min(100,kw/max*100)),energy=Math.max(0,numeric(hour?.predicted_kwh));const tip=`${hour?.time||'—'} · Expected ${kw.toFixed(2)} kW / ${energy.toFixed(2)} kWh · Cloud ${cloud} · Temperature ${temp||'—'}`;return `<div class="solar-hour-row" tabindex="0" role="group" aria-label="${esc(tip)}" title="${esc(tip)}"><time>${esc(hour?.time||'—')}</time><div class="solar-hour-bar-wrap"><i class="solar-hour-bar" style="width:${width}%"></i></div><b>${kw.toFixed(2)} kW</b><span class="solar-hour-cloud">☁ ${cloud}</span><small>${temp||'—'} · ${energy.toFixed(2)} kWh</small></div>`}).join('')||'<div class="energy-empty">No hourly forecast rows for tomorrow.</div>';
+ if(list){
+  const rows=hours.map((hour,index)=>{const kw=Math.max(0,numeric(hour?.predicted_kw??hour?.predicted_kwh)),cloud=finite(hour?.cloud_cover_pct)?`${Math.round(Math.max(0,Math.min(100,numeric(hour.cloud_cover_pct))))}%`:'—',temp=finite(hour?.temperature_c)?`${Math.round(numeric(hour.temperature_c))}°`:'';const width=Math.max(0,Math.min(100,kw/max*100)),energy=Math.max(0,numeric(hour?.predicted_kwh));const tip=`${hour?.time||'—'} · Expected ${kw.toFixed(2)} kW / ${energy.toFixed(2)} kWh · Cloud ${cloud} · Temperature ${temp||'—'}`;return `<div class="solar-hour-row" data-energy-forecast-hour="${index}" tabindex="0" role="button" aria-pressed="false" aria-label="${esc(tip)}" title="${esc(tip)}"><time>${esc(hour?.time||'—')}</time><div class="solar-hour-bar-wrap"><i class="solar-hour-bar" style="width:${width}%"></i></div><b>${kw.toFixed(2)} kW</b><span class="solar-hour-cloud">☁ ${cloud}</span><small>${temp||'—'} · ${energy.toFixed(2)} kWh</small></div>`}).join('');
+  list.innerHTML=hours.length?`<p class="energy-forecast-hour-detail" id="energy-forecast-hour-detail" aria-live="polite">Select or hover an hour to inspect the exact forecast.</p>${rows}`:'<div class="energy-empty">No hourly forecast rows for tomorrow.</div>';
+  const forecastRows=list.querySelectorAll('[data-energy-forecast-hour]'),detail=list.querySelector('#energy-forecast-hour-detail');
+  const inspectHour=row=>{const hour=hours[Number(row?.dataset?.energyForecastHour)];if(!hour||!detail)return;const kw=Math.max(0,numeric(hour.predicted_kw??hour.predicted_kwh)),energy=Math.max(0,numeric(hour.predicted_kwh)),cloud=finite(hour.cloud_cover_pct)?`${Math.round(Math.max(0,Math.min(100,numeric(hour.cloud_cover_pct))))}%`:'unavailable',temp=finite(hour.temperature_c)?`${Math.round(numeric(hour.temperature_c))}°C`:'unavailable';detail.textContent=`${hour.time||'—'} · ${kw.toFixed(2)} kW · ${energy.toFixed(2)} kWh · Cloud ${cloud} · Temperature ${temp}.`;forecastRows.forEach(item=>item.setAttribute('aria-pressed',String(item===row)))};
+  forecastRows.forEach(row=>{row.addEventListener('pointerenter',()=>inspectHour(row));row.addEventListener('focus',()=>inspectHour(row));row.addEventListener('click',()=>inspectHour(row));row.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();inspectHour(row)}})});
+ }
  if(note)note.textContent=`${data.learning_status||'Calibration pending'} · ${error}. Each completed hour is compared with sampled inverter PV energy. The correction is updated gradually by cloud-cover band; this is statistical calibration, not guaranteed or autonomous AI accuracy.`;
  const verification=$('#energy-forecast-verification');
  if(verification){const days=Array.isArray(data.recent_verification)?data.recent_verification:[],verified=Math.max(0,Math.floor(numeric(data.verified_hours)));verification.innerHTML=days.length?`<div class="solar-verification-head"><div><b>📈 Forecast vs actual</b><small>${verified} verified hourly readings · only near-complete hours with enough PV readings are included</small></div><span class="tag">${finite(data.mean_absolute_error_pct)?`MAE ${Math.max(0,numeric(data.mean_absolute_error_pct)).toFixed(1)}%`:'MAE pending'}</span></div><div class="solar-verification-list">${days.map(day=>{const predicted=Math.max(0,numeric(day.predicted_kwh)),actual=Math.max(0,numeric(day.actual_kwh)),errorPct=Math.max(0,numeric(day.error_percent)),count=Math.max(0,Math.floor(numeric(day.hours)));return `<div class="solar-verification-row"><b>${esc(formatDate(day.date))}</b><span>Forecast <strong>${predicted.toFixed(2)} kWh</strong></span><span>Actual <strong>${actual.toFixed(2)} kWh</strong></span><small>${errorPct.toFixed(1)}% error · ${count} h</small></div>`}).join('')}</div>`:`<div class="solar-verification-head"><div><b>📈 Forecast vs actual</b><small>Waiting for completed hours with enough valid PV samples.</small></div><span class="tag">${verified} verified hours</span></div>`}
@@ -16117,6 +16090,9 @@ function renderTodaySolar(data){
  const hourBar=(value,kind)=>value==null?`<i class="${kind} missing" aria-hidden="true"></i>`:`<i class="${kind}" style="height:${Math.max(0,Number(value)/max*100)}%"></i>`;
  const forecastLabel=estimatedRows.length?`${estimateTotal.toFixed(2)} kWh`:'Not available';
  const measuredLabel=actualRows.length?`${actualTotal.toFixed(2)} kWh`:'Waiting for readings';
+ if(!estimatedRows.length&&!actualRows.length){
+  el.innerHTML=`<div class="today-solar-summary"><div><span>Estimated today</span><b>Not available</b></div><div><span>Measured today</span><b>Waiting for readings</b></div><div><span>Hours with readings</span><b>0 / 24</b></div></div><div class="today-solar-empty-state"><b>Solar chart is collecting its first readings</b><span>Hourly bars appear as measured PV samples and forecast values arrive. No-data hours are not treated as zero production.</span></div><small class="muted">Check PV sensor mapping and forecast availability in Energy setup.</small>`;return;
+ }
  el.innerHTML=`<div class="today-solar-summary"><div><span>Estimated today</span><b>${forecastLabel}</b></div><div><span>Measured today</span><b>${measuredLabel}</b></div><div><span>Hours with readings</span><b>${actualRows.length} / 24</b></div></div><div class="today-solar-legend"><span>Estimated</span><span>Measured</span><span class="missing-key">No data</span></div><div class="today-solar-bars" role="group" aria-label="24 hourly columns. Select an hour to inspect estimated and measured solar energy.">${hours.map((h,index)=>{const label=`${String(h.hour).padStart(2,'0')}:00 · Estimated ${fmt(h.estimated_kwh)} · Measured ${fmt(h.actual_kwh)}`;return `<div class="today-solar-hour" data-hour-index="${index}" tabindex="0" role="button" aria-pressed="false" aria-label="${esc(label)}" title="${esc(label)}">${hourBar(h.estimated_kwh,'estimate')}${hourBar(h.actual_kwh,'actual')}<span class="today-solar-hour-tip">${esc(label)}</span></div>`}).join('')}</div><div class="today-solar-labels"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>23:00</span></div><p class="muted energy-chart-note" id="today-solar-hour-detail" aria-live="polite">Select or hover an hour to inspect its exact estimated and measured solar energy.</p><small class="muted">Measured values come from saved inverter samples; the current hour may be partial. Missing bars mean data is unavailable, not that production was zero.</small>`;const bars=el.querySelectorAll('.today-solar-hour'),detail=$('#today-solar-hour-detail');const inspect=(bar)=>{const hour=hours[Number(bar?.dataset?.hourIndex)];if(!hour||!detail)return;detail.textContent=`${String(hour.hour).padStart(2,'0')}:00 · Estimated ${fmt(hour.estimated_kwh)} · Measured ${fmt(hour.actual_kwh)}. ${hour.actual_kwh==null?'No measured sample is available for this hour.':'Measured value is based on saved inverter samples.'}`;bars.forEach(item=>item.setAttribute('aria-pressed',item===bar?'true':'false'))};bars.forEach(bar=>{bar.addEventListener('focus',()=>inspect(bar));bar.addEventListener('pointerenter',()=>inspect(bar));bar.addEventListener('click',()=>inspect(bar));bar.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();inspect(bar)}})});
 }
 $('#mikasa-analysis-run')?.addEventListener('click',async()=>{
