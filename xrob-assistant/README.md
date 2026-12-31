@@ -1,4 +1,4 @@
-# XROB Assistant 3.11.1
+# XROB Assistant 3.12.1
 
 A local-first Home Assistant add-on for planning, routines, meals, fitness, bills,
 financial tracking, home-energy monitoring, Telegram and the dedicated Mikasa assistant.
@@ -13,9 +13,24 @@ financial tracking, home-energy monitoring, Telegram and the dedicated Mikasa as
 ## Data and backups
 
 Application data is stored in `/config`. Existing databases are kept in place; this
-release does not require a schema migration. Automatic database backups retain the
+release applies additive SQLite schema migrations automatically on startup. It archives legacy voltage/BMS-only SOC values for audit and begins a fresh hybrid-estimator history; unrelated records and settings remain in place. Automatic database backups retain the
 three newest verified snapshots by default. The `backup_retention` option can be
 configured from 3 to 60. An unverified backup never triggers deletion of older copies.
+
+
+## 3.12.1 — Adaptive battery estimator, support reports and chart inspection
+
+- Adds a hybrid battery SOC estimator. Fresh signed battery current is integrated between accepted samples (positive = discharge, negative = charge); direction-aware voltage seeds the estimate and makes small corrections only at low current. A mapped signed battery-power sensor can provide an estimated current when voltage is also fresh and no current reading is available. Sensor conflicts pause integration rather than silently choosing a direction.
+- Adds a daily battery-learning ledger with charge/discharge amp-hours and watt-hours, voltage observations, sample coverage, estimated SOC range, equivalent cycles and capacity evidence. It retains 60 days of raw battery samples and 180 days of daily summaries.
+- Learns bank capacity gradually only from broad, confirmed charge-to-reserve cycles with a low-current endpoint. It does not require deliberate deep discharge. The configured usable-capacity baseline stays active until two qualifying capacity observations are collected; GEL batteries should continue to be operated within the user's configured reserve.
+- Adds an Energy-page Battery estimator card and a dedicated JSON learning report. Adds a privacy-conscious Full app report in System Health for future diagnostics. The full report excludes credentials, tokens, private chat contents and detailed planner/finance records.
+- Makes the Energy daily and hourly production charts, power history and Fitness weekly-weight chart easier to inspect with hover, touch/click and keyboard focus, with exact values shown in a visible detail line or tooltip. Chart sizing and horizontal scrolling preserve narrow-screen values instead of clipping them.
+- Keeps the complete frontend in one `rootfs/www/index.html`, adds no production dependencies and preserves the existing add-on port.
+
+### 3.12.1 verification scope
+
+- Checks include Python compilation, inline JavaScript syntax, battery sensor polarity/conflict tests, hybrid-estimator integration and reserve-limited capacity calibration using synthetic samples, report generation, database migration on an isolated database and ZIP integrity.
+- The estimator's confidence field is a data-coverage indicator, not a measured accuracy guarantee. Real SOC accuracy still depends on calibrated sensor polarity, fresh voltage/current samples, battery condition and the installation's actual charge profile. Home Assistant and inverter behavior must be confirmed on the live installation.
 
 ## Premium interface update in 3.9.15
 
@@ -175,7 +190,7 @@ The frontend remains one self-contained `rootfs/www/index.html`; the installatio
 - XROB no longer maps, reads, displays, or falls back to the inverter/BMS `battery_soc` entity.
 - The displayed battery percentage is derived from the user's voltage calibration and a fresh confirmed direction: discharging 24.0–26.0 V; charging 25.0–28.8 V.
 - Standby, stale, unavailable, or conflicting direction telemetry leaves the estimate unavailable instead of guessing.
-- Existing energy history is migrated once: prior BMS percentages are archived in a legacy-only database column because historic samples do not retain source freshness timestamps. They are removed from active SOC history; future samples store only fresh XROB voltage-derived estimates. Other historical power/voltage/current records remain intact.
+- Existing energy history is migrated once: prior SOC percentages are archived in a legacy-only database column because historic samples do not retain source freshness timestamps. They are removed from active SOC history; future samples store only fresh XROB-estimated SOC values. Other historical power/voltage/current records remain intact.
 - Battery runtime and reserve warnings use only the new estimate.
 - Mikasa's live energy message uses the same estimate and identifies it as estimated.
 - Overview is reorganized into a 50/50 desktop layout: Agenda on the left, Today's plate / Financial report / Your fitness stacked on the right, and Home Energy across the full width below. Tablet and mobile layouts collapse before becoming cramped.
