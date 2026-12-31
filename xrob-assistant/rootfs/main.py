@@ -3,7 +3,6 @@ import asyncio, base64, html, json, os, sqlite3, re, math, random, importlib.uti
 from contextlib import asynccontextmanager, contextmanager
 from html.parser import HTMLParser
 import threading
-import statistics
 import unicodedata
 import time as clock
 import secrets, hmac, logging, tempfile, traceback, uuid
@@ -19,7 +18,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.12.0'
+APP_VERSION = '3.12.1'
 APP_RELEASE_CHANNEL = 'stable'
 SOLAR_ESTIMATOR_MODEL_VERSION = 'south-azimuth-interval-v3'
 SOLAR_ESTIMATOR_MIGRATION_NAME = 'solar_open_meteo_interval_end_v3'
@@ -42,7 +41,6 @@ _MIKASA_UPDATE_LOCK = asyncio.Lock()
 _MIKASA_COMMAND_LOCK = asyncio.Lock()
 _MIKASA_ACTION_VERIFICATION: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar('xrob_mikasa_action_verification', default=None)
 _SOLAR_FORECAST_LOCK = asyncio.Lock()
-_BATTERY_SOC_ESTIMATOR_LOCK = threading.RLock()
 _MIKASA_WEB_SEARCH_CACHE: dict[str, tuple[float, list[dict[str, str]]]] = {}
 _MIKASA_WEB_SEARCH_CACHE_TTL = 180
 _DATABASE_BACKUP_LOCK = threading.RLock()
@@ -595,6 +593,12 @@ CREATE TABLE IF NOT EXISTS ha_energy_samples (
  battery_soc_pct REAL,
  battery_voltage_v REAL,
  battery_current_a REAL,
+ battery_power_w REAL,
+ battery_signed_current_a REAL,
+ battery_voltage_soc_pct REAL,
+ battery_ah_delta REAL,
+ battery_direction TEXT NOT NULL DEFAULT '',
+ battery_quality TEXT NOT NULL DEFAULT '',
  pv_delta_kwh REAL NOT NULL DEFAULT 0,
  load_delta_kwh REAL NOT NULL DEFAULT 0,
  grid_import_delta_kwh REAL NOT NULL DEFAULT 0,
@@ -606,32 +610,6 @@ CREATE TABLE IF NOT EXISTS ha_energy_samples (
  grid_sensor_id TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_ha_energy_samples_time ON ha_energy_samples(sampled_at DESC);
-CREATE TABLE IF NOT EXISTS ha_battery_soc_state (
- id INTEGER PRIMARY KEY CHECK(id=1),
- confirmed_direction TEXT NOT NULL DEFAULT '',
- candidate_direction TEXT NOT NULL DEFAULT '',
- candidate_count INTEGER NOT NULL DEFAULT 0,
- candidate_at TEXT,
- last_percentage REAL,
- last_voltage_v REAL,
- last_filtered_voltage_v REAL,
- last_valid_at TEXT,
- last_quality TEXT NOT NULL DEFAULT 'unavailable',
- last_input_signature TEXT NOT NULL DEFAULT '',
- updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-CREATE TABLE IF NOT EXISTS ha_battery_soc_history (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- sampled_at TEXT NOT NULL UNIQUE,
- voltage_v REAL,
- filtered_voltage_v REAL,
- direction TEXT NOT NULL DEFAULT 'unknown',
- percentage REAL,
- quality TEXT NOT NULL DEFAULT 'unavailable',
- note TEXT NOT NULL DEFAULT ''
-);
-CREATE INDEX IF NOT EXISTS idx_ha_battery_soc_history_time ON ha_battery_soc_history(sampled_at DESC,id DESC);
-CREATE INDEX IF NOT EXISTS idx_ha_battery_soc_history_direction ON ha_battery_soc_history(direction,quality,sampled_at DESC);
 CREATE TABLE IF NOT EXISTS ha_solar_forecasts (
  target_hour TEXT PRIMARY KEY, fetched_at TEXT NOT NULL,
  cloud_cover_pct REAL, irradiance_wm2 REAL, temperature_c REAL,
@@ -650,6 +628,47 @@ CREATE TABLE IF NOT EXISTS ha_solar_estimator_state (
  id INTEGER PRIMARY KEY CHECK(id=1), reset_at TEXT NOT NULL,
  model_version TEXT NOT NULL DEFAULT 'south-azimuth-interval-v3'
 );
+CREATE TABLE IF NOT EXISTS ha_battery_estimator_state (
+ id INTEGER PRIMARY KEY CHECK(id=1),
+ model_version TEXT NOT NULL DEFAULT 'hybrid-coulomb-learning-v1',
+ nominal_capacity_ah REAL NOT NULL DEFAULT 250,
+ learned_capacity_ah REAL NOT NULL DEFAULT 250,
+ capacity_confidence_pct REAL NOT NULL DEFAULT 0,
+ current_soc_pct REAL,
+ confidence_pct REAL NOT NULL DEFAULT 0,
+ status TEXT NOT NULL DEFAULT 'collecting_baseline',
+ updated_at TEXT,
+ last_sampled_at TEXT,
+ last_learning_date TEXT,
+ last_direction TEXT NOT NULL DEFAULT 'unknown',
+ cycle_start_soc_pct REAL,
+ cycle_start_at TEXT,
+ cycle_discharge_ah REAL NOT NULL DEFAULT 0,
+ calibration_count INTEGER NOT NULL DEFAULT 0,
+ total_samples INTEGER NOT NULL DEFAULT 0,
+ current_valid_samples INTEGER NOT NULL DEFAULT 0,
+ full_cycles_equivalent REAL NOT NULL DEFAULT 0,
+ last_calibration_at TEXT,
+ notes TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS ha_battery_estimator_daily (
+ day TEXT PRIMARY KEY,
+ start_soc_pct REAL,
+ end_soc_pct REAL,
+ min_soc_pct REAL,
+ max_soc_pct REAL,
+ sample_count INTEGER NOT NULL DEFAULT 0,
+ current_valid_samples INTEGER NOT NULL DEFAULT 0,
+ discharge_ah REAL NOT NULL DEFAULT 0,
+ charge_ah REAL NOT NULL DEFAULT 0,
+ discharge_kwh REAL NOT NULL DEFAULT 0,
+ charge_kwh REAL NOT NULL DEFAULT 0,
+ voltage_observations INTEGER NOT NULL DEFAULT 0,
+ confidence_pct REAL,
+ learned_capacity_ah REAL,
+ updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ha_battery_daily_day ON ha_battery_estimator_daily(day DESC);
 CREATE TABLE IF NOT EXISTS ha_tag_scans (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  tag_id TEXT NOT NULL,
@@ -1513,6 +1532,20 @@ def init_db():
         for column in ('pv_valid', 'load_valid', 'grid_valid', 'pv_sensor_id', 'load_sensor_id', 'grid_sensor_id'):
             if column not in energy_columns:
                 c.execute(f'ALTER TABLE ha_energy_samples ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0')
+        energy_battery_columns = {
+            'battery_power_w': 'REAL',
+            'battery_signed_current_a': 'REAL',
+            'battery_voltage_soc_pct': 'REAL',
+            'battery_ah_delta': 'REAL',
+            'battery_direction': "TEXT NOT NULL DEFAULT ''",
+            'battery_quality': "TEXT NOT NULL DEFAULT ''",
+            'battery_sensor_map_hash': "TEXT NOT NULL DEFAULT ''",
+        }
+        for column, declaration in energy_battery_columns.items():
+            if column not in energy_columns:
+                c.execute(f'ALTER TABLE ha_energy_samples ADD COLUMN {column} {declaration}')
+        c.execute("INSERT OR IGNORE INTO ha_battery_estimator_state(id,model_version) VALUES(1,'hybrid-coulomb-learning-v1')")
+        c.execute("INSERT OR IGNORE INTO app_migrations(name) VALUES('battery_hybrid_estimator_v1')")
         # Historical samples do not store each source sensor's original freshness
         # timestamp, so old BMS percentages cannot safely be reconstructed as the
         # new calibrated estimate. Archive them for traceability, then clear the
@@ -1530,16 +1563,6 @@ def init_db():
                          WHERE battery_soc_pct IS NOT NULL OR battery_soc_bms_legacy_pct IS NOT NULL''')
             c.execute("DELETE FROM telegram_state WHERE key='setting:energy_battery_soc_sensor'")
             c.execute("INSERT INTO app_migrations(name) VALUES('battery_voltage_soc_curve_v2')")
-        # The state/history tables are additive and intentionally do not rewrite
-        # measured power records or archived BMS SOC values.
-        battery_state_columns = {r['name'] for r in c.execute('PRAGMA table_info(ha_battery_soc_state)').fetchall()}
-        if 'last_input_signature' not in battery_state_columns:
-            c.execute("ALTER TABLE ha_battery_soc_state ADD COLUMN last_input_signature TEXT NOT NULL DEFAULT ''")
-        c.execute("""INSERT OR IGNORE INTO ha_battery_soc_state(id,confirmed_direction,candidate_direction,candidate_count,last_quality)
-                     VALUES(1,'','',0,'unavailable')""")
-        c.execute('CREATE INDEX IF NOT EXISTS idx_ha_battery_soc_history_time ON ha_battery_soc_history(sampled_at DESC,id DESC)')
-        c.execute('CREATE INDEX IF NOT EXISTS idx_ha_battery_soc_history_direction ON ha_battery_soc_history(direction,quality,sampled_at DESC)')
-        c.execute("INSERT OR IGNORE INTO app_migrations(name) VALUES('battery_soc_quality_state_v1')")
         routine_columns = {r['name'] for r in c.execute('PRAGMA table_info(routines)').fetchall()}
         if 'nfc_tag_id' not in routine_columns:
             c.execute("ALTER TABLE routines ADD COLUMN nfc_tag_id TEXT NOT NULL DEFAULT ''")
@@ -2706,6 +2729,217 @@ def system_events(limit: int = Query(30, ge=1, le=100)):
     with connect() as c:
         rows = c.execute('SELECT id,severity,component,message,details,created_at FROM system_events ORDER BY id DESC LIMIT ?', (limit,)).fetchall()
     return [dict(row) for row in rows]
+
+
+@app.get('/api/energy/battery-estimator/report')
+def download_battery_estimator_report():
+    """Export the battery learner evidence, model state and retained sample series."""
+    now = datetime.now().astimezone()
+    config = _energy_config()
+    state = one('SELECT * FROM ha_battery_estimator_state WHERE id=1') or {}
+    daily = rows('SELECT * FROM ha_battery_estimator_daily ORDER BY day DESC LIMIT 180')
+    samples = rows('''SELECT sampled_at,battery_voltage_v,battery_current_a,battery_power_w,
+                      battery_signed_current_a,battery_voltage_soc_pct,battery_soc_pct,battery_ah_delta,
+                      battery_direction,battery_quality,battery_sensor_map_hash
+                      FROM ha_energy_samples ORDER BY sampled_at ASC,id ASC''')
+    valid = [item for item in samples if item.get('battery_signed_current_a') is not None and item.get('battery_quality') in ('current','power-derived-current')]
+    report = {
+        'report_type': 'xrob_battery_estimator_learning_report',
+        'report_schema_version': 1,
+        'generated_at': now.isoformat(timespec='seconds'),
+        'app_version': APP_VERSION,
+        'model': {
+            'name': 'Hybrid coulomb-counting + low-current voltage drift correction',
+            'model_version': BATTERY_ESTIMATOR_MODEL_VERSION,
+            'primary_method': 'Trapezoidal integration of signed battery current; positive current means discharge and lowers SOC.',
+            'secondary_method': 'Direction-aware voltage curve seeds SOC and applies a tightly limited correction only at low current.',
+            'capacity_learning': 'A slow EWMA update is permitted only after a broad charge-to-user-reserve cycle (at least 25 percentage points of voltage-curve span, at least 18% nominal Ah throughput, and a low-current endpoint). It does not require a deep discharge.',
+            'confidence_is_not_accuracy': 'Confidence describes data coverage and calibration evidence; it is not a certified error bound or a BMS measurement.',
+        },
+        'configuration': {
+            'nominal_voltage_v': config.get('battery_nominal_voltage_v'),
+            'nominal_capacity_ah': config.get('battery_nominal_ah'),
+            'configured_usable_capacity_kwh': config.get('battery_usable_kwh'),
+            'reserve_soc_pct': config.get('battery_min_soc_pct'),
+            'mapped_battery_entities': {field: str(config.get(field) or '') for field in ('battery_voltage','battery_current','battery_charging_power','battery_discharging_power','battery_power') if config.get(field)},
+        },
+        'estimator_state': {key: state.get(key) for key in (
+            'model_version','nominal_capacity_ah','learned_capacity_ah','capacity_confidence_pct','current_soc_pct',
+            'confidence_pct','status','updated_at','last_sampled_at','last_learning_date','last_direction',
+            'cycle_start_soc_pct','cycle_start_at','cycle_discharge_ah','calibration_count','total_samples',
+            'current_valid_samples','full_cycles_equivalent','last_calibration_at','notes')},
+        'live_summary': _battery_estimator_snapshot(),
+        'data_quality': {
+            'retained_samples': len(samples),
+            'current_integrable_samples': len(valid),
+            'coverage_percent': round(len(valid) / len(samples) * 100, 1) if samples else 0,
+            'first_sample_at': samples[0].get('sampled_at') if samples else None,
+            'last_sample_at': samples[-1].get('sampled_at') if samples else None,
+            'daily_records': len(daily),
+        },
+        'daily_learning': daily,
+        'samples': samples,
+        'interpretation_guide': [
+            'battery_soc_pct is the hybrid estimator output; battery_voltage_soc_pct is the user’s previous directional voltage curve observation.',
+            'battery_signed_current_a uses positive = discharge and negative = charge. battery_power_w follows the same sign convention.',
+            'battery_ah_delta is positive when net amp-hours were discharged and negative when charged.',
+            'Rows with quality conflict or direction-unconfirmed are not integrated into coulomb counting.',
+            'Legacy data from before this release is not retroactively reconstructed because original sensor freshness and direction are unavailable.',
+            'A learned usable-kWh value is not activated until two qualifying reserve-compatible cycles are observed; the configured capacity remains the safe baseline before that. Do not deliberately deep-discharge a GEL bank to force calibration.',
+        ],
+    }
+    stamp = now.strftime('%Y%m%d-%H%M%S')
+    return Response(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False),
+        media_type='application/json; charset=utf-8',
+        headers={'Content-Disposition': f'attachment; filename="xrob-battery-estimator-report-{stamp}.json"',
+                 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
+
+
+@app.get('/api/system/report')
+def download_full_application_report():
+    """Create a privacy-conscious engineering report for offline app review."""
+    now = datetime.now().astimezone()
+    diagnostics = system_diagnostics()
+    # Keep the export shareable: preserve error classes and health states, but
+    # do not copy free-form exception messages or readiness diagnostics that
+    # could contain a private command, endpoint or user-entered value.
+    def safe_error_kind(value: Any) -> str | None:
+        raw = str(value or '').strip()
+        if not raw:
+            return None
+        # Worker diagnostics can contain arbitrary exception text (including a
+        # user-entered value or command output). Only preserve a small allowlist
+        # of standard exception class names; everything else is a generic flag.
+        prefix = raw.split(':', 1)[0].strip()
+        known_error_types = {
+            'RuntimeError', 'ValueError', 'TypeError', 'KeyError', 'IndexError',
+            'AttributeError', 'AssertionError', 'ImportError', 'ModuleNotFoundError',
+            'OSError', 'TimeoutError', 'ConnectionError', 'PermissionError',
+            'FileNotFoundError', 'NotADirectoryError', 'IsADirectoryError',
+            'sqlite3.Error', 'OperationalError', 'IntegrityError', 'ProgrammingError',
+            'HTTPError', 'HTTPStatusError', 'RequestError', 'JSONDecodeError',
+            'CancelledError', 'UnicodeError', 'UnicodeDecodeError', 'OverflowError',
+        }
+        return prefix if prefix in known_error_types else 'reported_error'
+    safe_diagnostics = dict(diagnostics)
+    safe_diagnostics['database_error'] = safe_error_kind(diagnostics.get('database_error'))
+    safe_resource = dict(diagnostics.get('resource_monitor') or {})
+    if 'database_error' in safe_resource:
+        safe_resource['database_error'] = safe_error_kind(safe_resource.get('database_error'))
+    safe_diagnostics['resource_monitor'] = safe_resource
+    safe_workers = {}
+    for worker_name, worker_info in (diagnostics.get('worker_health') or {}).items():
+        safe_worker = dict(worker_info)
+        if 'last_error' in safe_worker:
+            safe_worker['last_error_type'] = safe_error_kind(safe_worker.pop('last_error'))
+        safe_workers[str(worker_name)] = safe_worker
+    safe_diagnostics['worker_health'] = safe_workers
+    readiness = dict(diagnostics.get('readiness') or {})
+    readiness['worker_health'] = {
+        str(worker_name): {key: value for key, value in dict(worker_info).items() if key != 'last_error'}
+        for worker_name, worker_info in (readiness.get('worker_health') or {}).items()
+    }
+    safe_diagnostics['readiness'] = readiness
+    with connect() as c:
+        table_names = [str(item['name']) for item in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").fetchall()]
+        counts = {}
+        schema = {}
+        for table_name in table_names:
+            safe = table_name.replace('"', '""')
+            try:
+                counts[table_name] = int(c.execute(f'SELECT COUNT(*) FROM "{safe}"').fetchone()[0])
+                columns = [str(item['name']) for item in c.execute(f'PRAGMA table_info("{safe}")').fetchall()]
+                schema[table_name] = {'column_count': len(columns), 'columns': columns}
+            except sqlite3.Error as exc:
+                counts[table_name] = None
+                schema[table_name] = {'error': type(exc).__name__}
+        migration_rows = c.execute('SELECT name,applied_at FROM app_migrations ORDER BY name').fetchall() if 'app_migrations' in table_names else []
+        recent_events = c.execute('SELECT severity,component,created_at FROM system_events ORDER BY id DESC LIMIT 100').fetchall() if 'system_events' in table_names else []
+    event_list = [dict(event) for event in recent_events]
+    backups = []
+    for backup in _database_backup_files():
+        try:
+            backups.append({'name': backup.name, 'size_bytes': backup.stat().st_size,
+                            'modified_at': datetime.fromtimestamp(backup.stat().st_mtime).astimezone().isoformat(timespec='seconds')})
+        except OSError:
+            continue
+    try:
+        frontend_path = WWW / 'index.html'
+        frontend = {'present': frontend_path.is_file(), 'size_bytes': frontend_path.stat().st_size if frontend_path.is_file() else None,
+                    'sha256': hashlib.sha256(frontend_path.read_bytes()).hexdigest() if frontend_path.is_file() else None}
+    except OSError:
+        frontend = {'present': False, 'error': 'frontend asset could not be read'}
+    energy_config = _energy_config()
+    energy_summary = {
+        'home_assistant_api_ready': _ha_api_ready(),
+        'mapped_fields': {field: bool(energy_config.get(field)) for field in ENERGY_SENSOR_FIELDS},
+        'battery': _battery_estimator_snapshot(),
+        'solar_model_version': SOLAR_ESTIMATOR_MODEL_VERSION,
+        'solar_learning_bands': rows('SELECT cloud_band,sample_count,mae_percent,updated_at FROM ha_solar_learning ORDER BY cloud_band'),
+        'energy_samples_retained': int(counts.get('ha_energy_samples') or 0),
+    }
+    api_routes = []
+    for route in app.routes:
+        methods = sorted(method for method in (getattr(route, 'methods', None) or []) if method not in ('HEAD','OPTIONS'))
+        path = getattr(route, 'path', '')
+        if path and path.startswith('/api/'):
+            api_routes.append({'path': path, 'methods': methods})
+    report = {
+        'report_type': 'xrob_assistant_full_application_review',
+        'report_schema_version': 1,
+        'generated_at': now.isoformat(timespec='seconds'),
+        'application': {
+            'name': 'XROB Assistant', 'version': APP_VERSION, 'release_channel': APP_RELEASE_CHANNEL,
+            'python_version': __import__('sys').version.split()[0], 'platform': __import__('platform').platform(),
+            'timezone': os.getenv('TZ') or 'Africa/Casablanca', 'frontend': frontend,
+            'mikasa_persona_version': str(getattr(mikasa_persona, 'PERSONA_VERSION', 'unknown')),
+            'mikasa_persona_source': MIKASA_PERSONA_SOURCE,
+        },
+        'overall_diagnostics': safe_diagnostics,
+        'database': {
+            'integrity': safe_diagnostics.get('database_integrity'),
+            'table_row_counts': counts,
+            'schema': schema,
+            'migrations': [dict(item) for item in migration_rows],
+            'backups': backups,
+        },
+        'energy': energy_summary,
+        'runtime': {
+            'background_tasks': safe_diagnostics.get('background_tasks'),
+            'worker_health': safe_diagnostics.get('worker_health'),
+            'request_count': diagnostics.get('request_count'),
+            'last_request_at': diagnostics.get('last_request_at'),
+            'resource_monitor': safe_diagnostics.get('resource_monitor'),
+        },
+        'integrations': {
+            'home_assistant_configured': _ha_api_ready(),
+            'telegram_configured': bool(TOKEN and ALLOWED_CHAT),
+            'authentication_enabled': AUTH_ENABLED,
+            'automatic_backups_enabled': AUTO_BACKUPS_ENABLED,
+            'backup_retention': DATABASE_BACKUP_RETENTION,
+        },
+        'recent_system_events': event_list,
+        'api_route_inventory': api_routes,
+        'privacy': {
+            'excluded': ['Telegram bot token and chat ID', 'login credentials and session tokens',
+                         'finance transaction/bill contents', 'planner text and notes', 'Mikasa conversation text',
+                         'device identifiers, MAC addresses and browser fingerprints'],
+            'included': ['aggregate SQLite table counts and column names', 'runtime/worker/backup health',
+                         'system-event severity/component/timestamp metadata only (event messages and details excluded)', 'battery estimator telemetry and learning samples',
+                         'Home Assistant entity mapping names and frontend file hash'],
+        },
+        'review_guidance': [
+            'This is a support/engineering snapshot, not an automatic proof that every interactive browser workflow passes.',
+            'Review overall_diagnostics, database.integrity, runtime.worker_health and recent_system_events first.',
+            'The battery telemetry is included so SOC integration, capacity calibration and sensor quality can be independently checked.',
+            'For visual bugs, include screenshots and browser/device details alongside this report.',
+        ],
+    }
+    stamp = now.strftime('%Y%m%d-%H%M%S')
+    return Response(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False),
+        media_type='application/json; charset=utf-8',
+        headers={'Content-Disposition': f'attachment; filename="xrob-assistant-full-report-{stamp}.json"',
+                 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
 
 
 @app.post('/api/system/backup/verify')
@@ -8338,6 +8572,8 @@ def _energy_config() -> dict[str, Any]:
     numeric_defaults = {
         'battery_usable_kwh': ('energy_battery_usable_kwh', '3.0', 0.1, 100.0, 3.0),
         'battery_min_soc_pct': ('energy_battery_min_soc_pct', '50', 0.0, 95.0, 50.0),
+        'battery_nominal_ah': ('energy_battery_nominal_ah', '250', 20.0, 2000.0, 250.0),
+        'battery_nominal_voltage_v': ('energy_battery_nominal_voltage_v', '24', 12.0, 48.0, 24.0),
         'pv_capacity_kw': ('energy_pv_capacity_kw', '2.32', 0.1, 100.0, 2.32),
         'pv_panel_tilt_deg': ('energy_pv_panel_tilt_deg', '25', 0.0, 90.0, 25.0),
         'pv_panel_azimuth_deg': ('energy_pv_panel_azimuth_deg', '180', 0.0, 360.0, 180.0),
@@ -8632,22 +8868,17 @@ def _energy_sensor_freshness(item: dict[str, Any] | None, entity_id: str, kind: 
             'updated_at': str(updated_at), 'age_seconds': age, 'max_age_seconds': limit}
 
 
-def _energy_battery_voltage_soc_estimate_impl(readings: dict[str, Any], now: datetime | None = None,
-                                              persist: bool = False) -> dict[str, Any]:
-    '''Return XROB's calibrated voltage SOC with direction hysteresis and quality.
+def _energy_battery_voltage_soc_estimate(readings: dict[str, Any], now: datetime | None = None) -> dict[str, Any]:
+    """Estimate battery percentage from the user's charge/discharge voltage curves.
 
-    A direction change is accepted only after two fresh samples. Voltage is
-    median-filtered against up to two recent samples from the same direction.
-    Brief standby may retain the last display value for 15 minutes, but a held
-    value is explicitly non-actionable and is excluded from runtime/reserve logic.
-    '''
+    This is the voltage anchor and low-current correction for the hybrid SOC model.
+    It does not read or fall back to an inverter/BMS SOC value. Fresh voltage and a
+    confirmed direction are required for a voltage-derived observation; coulomb
+    counting continues from the last valid anchor whenever signed current is fresh.
+    """
     values = readings if isinstance(readings, dict) else {}
     meta = values.get('sensor_meta') if isinstance(values.get('sensor_meta'), dict) else {}
     entities = values.get('entities') if isinstance(values.get('entities'), dict) else {}
-    reference = now or datetime.now().astimezone()
-    now_text = reference.astimezone(ZoneInfo('UTC')).isoformat(timespec='seconds')
-    HOLD_SECONDS = 900
-    SAMPLE_DEDUP_SECONDS = 60
 
     def fresh(field: str) -> bool:
         return bool(entities.get(field)) and str((meta.get(field) or {}).get('status') or '') == 'fresh'
@@ -8660,28 +8891,14 @@ def _energy_battery_voltage_soc_estimate_impl(readings: dict[str, Any], now: dat
         except (TypeError, ValueError, OverflowError):
             return None
 
-    def age_seconds(stamp: Any) -> float | None:
-        if not stamp:
-            return None
-        try:
-            parsed = datetime.fromisoformat(str(stamp).replace('Z', '+00:00'))
-            if parsed.tzinfo is None:
-                parsed = parsed.replace(tzinfo=reference.tzinfo)
-            return max(0.0, (reference - parsed.astimezone(reference.tzinfo)).total_seconds())
-        except (TypeError, ValueError, OverflowError):
-            return None
-
     voltage = number('battery_voltage')
+    nominal_voltage = float(_energy_config().get('battery_nominal_voltage_v') or 24.0)
+    voltage_scale = nominal_voltage / 24.0
     if voltage is None or voltage <= 0 or not fresh('battery_voltage'):
-        quality = str((meta.get('battery_voltage') or {}).get('status') or 'unavailable')
-        state = one('SELECT * FROM ha_battery_soc_state WHERE id=1') or {}
-        return {'percentage': None, 'direction': state.get('confirmed_direction') or 'unknown',
-                'voltage_v': voltage, 'filtered_voltage_v': state.get('last_filtered_voltage_v'),
-                'status': 'stale' if quality == 'stale' else quality,
-                'quality': 'stale' if quality == 'stale' else 'unavailable',
-                'actionable': False, 'source': 'user_voltage_calibration',
-                'last_valid_at': state.get('last_valid_at'),
-                'note': 'A fresh battery-voltage reading is required. The previous estimate is not used for automation.'}
+        state = str((meta.get('battery_voltage') or {}).get('status') or 'unavailable')
+        return {'percentage': None, 'direction': 'unknown', 'voltage_v': voltage,
+                'status': state, 'source': 'voltage_curve',
+                'note': 'A fresh battery-voltage reading is required for this estimate.'}
 
     charge_mapped = bool(entities.get('battery_charging_power'))
     discharge_mapped = bool(entities.get('battery_discharging_power'))
@@ -8691,232 +8908,435 @@ def _energy_battery_voltage_soc_estimate_impl(readings: dict[str, Any], now: dat
     discharge_fresh = discharge_mapped and discharge is not None and fresh('battery_discharging_power')
     charge_active = bool(charge_fresh and charge > 5)
     discharge_active = bool(discharge_fresh and discharge > 5)
+
     current = number('battery_current')
     current_fresh = current is not None and fresh('battery_current')
-    deadband_a = max(0.05, 5.0 / max(voltage, 1.0))
+    deadband_a = max(0.05, 5.0 / voltage)
     current_direction = ('discharging' if current > deadband_a else
                          'charging' if current < -deadband_a else 'standby') if current_fresh else 'unknown'
+    power_mapped = bool(entities.get('battery_power'))
+    signed_power = number('battery_power')
+    power_fresh = power_mapped and signed_power is not None and fresh('battery_power')
+    power_direction = ('discharging' if signed_power > 5 else
+                       'charging' if signed_power < -5 else 'standby') if power_fresh else 'unknown'
 
-    power_direction = 'unknown'
+    direction = 'unknown'
     if charge_active and discharge_active:
-        power_direction = 'conflict'
+        direction = 'conflict'
+    elif charge_active and current_direction == 'discharging':
+        direction = 'conflict'
+    elif discharge_active and current_direction == 'charging':
+        direction = 'conflict'
+    elif (charge_active or discharge_active) and current_direction == 'standby':
+        direction = 'conflict'
+    elif power_fresh and current_direction in ('charging', 'discharging') and power_direction not in (current_direction, 'unknown'):
+        direction = 'conflict'
+    elif power_fresh and current_direction == 'standby' and power_direction in ('charging', 'discharging'):
+        direction = 'conflict'
     elif charge_active:
-        power_direction = 'charging'
+        direction = 'charging'
     elif discharge_active:
-        power_direction = 'discharging'
-    elif charge_mapped and discharge_mapped and charge_fresh and discharge_fresh:
-        power_direction = 'standby'
-
-    # When both independent indications are available they must agree. If one
-    # family is missing, use the fresh family that is available.
-    if power_direction == 'conflict':
-        raw_direction = 'conflict'
+        direction = 'discharging'
+    elif current_direction in ('charging', 'discharging'):
+        direction = current_direction
     elif power_direction in ('charging', 'discharging'):
-        raw_direction = 'conflict' if current_fresh and current_direction not in (power_direction, 'unknown') else power_direction
-    elif power_direction == 'standby':
-        raw_direction = 'conflict' if current_fresh and current_direction in ('charging', 'discharging') else 'standby'
-    elif current_direction in ('charging', 'discharging', 'standby'):
-        raw_direction = current_direction
-    else:
-        raw_direction = 'unknown'
+        direction = power_direction
+    elif current_direction == 'standby' or power_direction == 'standby':
+        direction = 'standby'
+    elif (charge_mapped or discharge_mapped) and charge_fresh and discharge_fresh:
+        direction = 'standby'
 
-    signature_fields = ('battery_voltage','battery_current','battery_charging_power','battery_discharging_power')
-    input_signature = '|'.join(f"{field}:{str((meta.get(field) or {}).get('updated_at') or '')}" for field in signature_fields)
-    state = one('SELECT * FROM ha_battery_soc_state WHERE id=1') or {
-        'confirmed_direction': '', 'candidate_direction': '', 'candidate_count': 0,
-        'candidate_at': None, 'last_percentage': None, 'last_valid_at': None,
-        'last_quality': 'unavailable', 'last_filtered_voltage_v': None, 'last_input_signature': ''
-    }
-    new_sample = bool(input_signature and input_signature != str(state.get('last_input_signature') or ''))
-    confirmed = str(state.get('confirmed_direction') or '')
-    candidate = str(state.get('candidate_direction') or '')
-    candidate_count = int(state.get('candidate_count') or 0)
-    candidate_at = state.get('candidate_at')
-    last_pct = state.get('last_percentage')
-    last_valid_at = state.get('last_valid_at')
-    last_age = age_seconds(last_valid_at)
-
-    def save_state(direction: str, candidate_dir: str, count: int, candidate_time: str | None,
-                   percentage: float | None, valid_at: str | None, quality: str,
-                   filtered_voltage: float | None) -> None:
-        if not persist:
-            return
-        with connect() as c:
-            c.execute('''INSERT INTO ha_battery_soc_state
-                (id,confirmed_direction,candidate_direction,candidate_count,candidate_at,last_percentage,
-                 last_voltage_v,last_filtered_voltage_v,last_valid_at,last_quality,last_input_signature,updated_at)
-                VALUES(1,?,?,?,?,?,?,?,?,?,?,?)
-                ON CONFLICT(id) DO UPDATE SET confirmed_direction=excluded.confirmed_direction,
-                 candidate_direction=excluded.candidate_direction,candidate_count=excluded.candidate_count,
-                 candidate_at=excluded.candidate_at,last_percentage=excluded.last_percentage,
-                 last_voltage_v=excluded.last_voltage_v,last_filtered_voltage_v=excluded.last_filtered_voltage_v,
-                 last_valid_at=excluded.last_valid_at,last_quality=excluded.last_quality,
-                 last_input_signature=excluded.last_input_signature,updated_at=excluded.updated_at''',
-                (direction, candidate_dir, count, candidate_time, percentage, voltage,
-                 filtered_voltage, valid_at, quality, input_signature, now_text))
-
-    def record_history(direction: str, percentage: float | None, quality: str,
-                       filtered_voltage: float | None, note: str) -> None:
-        if not persist:
-            return
-        # Keep the 48-hour trend useful without writing a row for every rapid
-        # HA state refresh. Direction confirmation already requires this spacing.
-        previous_sample = one('SELECT sampled_at FROM ha_battery_soc_history ORDER BY sampled_at DESC,id DESC LIMIT 1')
-        previous_age = age_seconds(previous_sample.get('sampled_at')) if previous_sample else None
-        if previous_age is not None and previous_age < SAMPLE_DEDUP_SECONDS:
-            return
-        with connect() as c:
-            c.execute('''INSERT OR REPLACE INTO ha_battery_soc_history
-                (sampled_at,voltage_v,filtered_voltage_v,direction,percentage,quality,note)
-                VALUES(?,?,?,?,?,?,?)''',
-                (now_text, round(voltage, 3), round(filtered_voltage, 3) if filtered_voltage is not None else None,
-                 direction or 'unknown', round(percentage, 2) if percentage is not None else None, quality, note[:240]))
-            c.execute("DELETE FROM ha_battery_soc_history WHERE sampled_at < ?",
-                      ((reference - timedelta(days=30)).isoformat(timespec='seconds'),))
-
-    if not new_sample and raw_direction == confirmed and confirmed in ('charging','discharging'):
-        quality = str(state.get('last_quality') or 'unavailable')
-        valid = last_pct is not None and last_age is not None and last_age <= HOLD_SECONDS and quality == 'estimated'
-        note = 'Using the latest confirmed filtered estimate; Home Assistant has not reported a new battery sample yet.'
-        return {'percentage': round(float(last_pct),1) if valid else None, 'direction': confirmed,
-                'voltage_v': round(voltage,2), 'filtered_voltage_v': state.get('last_filtered_voltage_v'),
-                'status': 'estimated' if valid else 'stale', 'quality': 'good' if valid else 'stale',
-                'actionable': bool(valid), 'source': 'user_voltage_calibration',
-                'last_valid_at': last_valid_at, 'note': note}
-
-    # Dashboard refreshes often read the same HA state many times. Do not
-    # manufacture standby/conflict/pending history entries from an unchanged
-    # Home Assistant report; return the persisted state until a new report arrives.
-    if not new_sample:
-        last_quality = str(state.get('last_quality') or 'unavailable')
-        if raw_direction == 'standby' and last_quality == 'standby_hold':
-            held = last_pct is not None and last_age is not None and last_age <= HOLD_SECONDS
-            return {'percentage': round(float(last_pct), 1) if held else None,
-                    'direction': confirmed or 'standby', 'voltage_v': round(voltage, 2),
-                    'filtered_voltage_v': state.get('last_filtered_voltage_v'),
-                    'status': 'standby_hold' if held else 'standby',
-                    'quality': 'held' if held else 'standby', 'actionable': False,
-                    'source': 'user_voltage_calibration', 'last_valid_at': last_valid_at,
-                    'note': 'Standby · the last confirmed estimate is display-only and is not used for runtime or reserve automation.' if held else 'Standby hold expired; waiting for a fresh charge or discharge report.'}
-        if raw_direction == 'standby' and last_quality == 'standby':
-            return {'percentage': None, 'direction': confirmed or 'standby',
-                    'voltage_v': round(voltage, 2), 'filtered_voltage_v': None,
-                    'status': 'standby', 'quality': 'standby', 'actionable': False,
-                    'source': 'user_voltage_calibration', 'last_valid_at': last_valid_at,
-                    'note': 'Battery remains in standby; waiting for a new sensor report.'}
-        if raw_direction in ('conflict', 'unknown') and last_quality == raw_direction:
-            note = 'Charge/discharge signals still conflict.' if raw_direction == 'conflict' else 'Fresh charge/discharge direction is still unavailable.'
-            return {'percentage': None, 'direction': confirmed or raw_direction,
-                    'voltage_v': round(voltage, 2), 'filtered_voltage_v': None,
-                    'status': raw_direction, 'quality': raw_direction, 'actionable': False,
-                    'source': 'user_voltage_calibration', 'last_valid_at': last_valid_at, 'note': note}
-        if raw_direction == candidate and last_quality == 'direction_pending':
-            return {'percentage': None, 'direction': candidate,
-                    'voltage_v': round(voltage, 2), 'filtered_voltage_v': None,
-                    'status': 'direction_pending', 'quality': 'pending', 'actionable': False,
-                    'source': 'user_voltage_calibration', 'last_valid_at': last_valid_at,
-                    'note': f'Confirming {candidate} direction · waiting for a distinct fresh sensor report.'}
-
-    if raw_direction == 'standby':
-        if confirmed in ('charging', 'discharging') and last_pct is not None and last_age is not None and last_age <= HOLD_SECONDS:
-            note = f'Standby · holding last confirmed {confirmed} estimate for up to 15 minutes. Not used for runtime or reserve automation.'
-            save_state(confirmed, '', 0, None, float(last_pct), last_valid_at, 'standby_hold', state.get('last_filtered_voltage_v'))
-            record_history(confirmed, float(last_pct), 'standby_hold', state.get('last_filtered_voltage_v'), note)
-            return {'percentage': round(float(last_pct), 1), 'direction': confirmed, 'voltage_v': round(voltage, 2),
-                    'filtered_voltage_v': state.get('last_filtered_voltage_v'), 'status': 'standby_hold',
-                    'quality': 'held', 'actionable': False, 'source': 'user_voltage_calibration',
-                    'last_valid_at': last_valid_at, 'note': note}
-        note = 'Battery is in standby; no new percentage is calculated until charging or discharging is confirmed.'
-        save_state(confirmed, '', 0, None, float(last_pct) if last_pct is not None else None,
-                   last_valid_at, 'standby', state.get('last_filtered_voltage_v'))
-        record_history(confirmed or 'standby', None, 'standby', None, note)
-        return {'percentage': None, 'direction': confirmed or 'standby', 'voltage_v': round(voltage, 2),
-                'filtered_voltage_v': None, 'status': 'standby', 'quality': 'standby',
-                'actionable': False, 'source': 'user_voltage_calibration',
-                'last_valid_at': last_valid_at, 'note': note}
-
-    if raw_direction in ('conflict', 'unknown'):
-        quality = raw_direction
-        note = ('Charge and discharge signals conflict; battery estimate paused.' if quality == 'conflict'
-                else 'Fresh charge/discharge direction is unavailable; battery estimate paused.')
-        save_state(confirmed, '', 0, None, float(last_pct) if last_pct is not None else None,
-                   last_valid_at, quality, state.get('last_filtered_voltage_v'))
-        record_history(raw_direction, None, quality, None, note)
-        return {'percentage': None, 'direction': 'conflict' if raw_direction == 'conflict' else (confirmed or 'unknown'),
-                'voltage_v': round(voltage, 2), 'filtered_voltage_v': None, 'status': quality,
-                'quality': quality, 'actionable': False, 'source': 'user_voltage_calibration',
-                'last_valid_at': last_valid_at, 'note': note}
-
-    direction = raw_direction
-    if confirmed != direction:
-        can_increment = candidate == direction and new_sample and (age_seconds(candidate_at) is not None and age_seconds(candidate_at) >= SAMPLE_DEDUP_SECONDS)
-        if can_increment:
-            candidate_count += 1
-        elif candidate != direction:
-            candidate_count = 1
-        # Same HA sample must not be counted repeatedly by dashboard refreshes.
-        if candidate == direction and not can_increment:
-            candidate_count = max(1, candidate_count)
-        candidate = direction
-        candidate_at = now_text if (candidate_count == 1 or can_increment) else candidate_at
-        if candidate_count < 2:
-            note = f'Confirming {direction} direction · a second fresh sample is required before selecting its voltage curve.'
-            save_state(confirmed, candidate, candidate_count, candidate_at,
-                       float(last_pct) if last_pct is not None else None, last_valid_at,
-                       'direction_pending', state.get('last_filtered_voltage_v'))
-            record_history(direction, None, 'direction_pending', None, note)
-            return {'percentage': None, 'direction': direction, 'voltage_v': round(voltage, 2),
-                    'filtered_voltage_v': None, 'status': 'direction_pending', 'quality': 'pending',
-                    'actionable': False, 'source': 'user_voltage_calibration',
-                    'last_valid_at': last_valid_at, 'note': note}
-        confirmed = direction
-        candidate = ''
-        candidate_count = 0
-        candidate_at = None
-
-    # Median of up to three fresh, same-direction samples. The in-progress
-    # direction candidate is retained for the transition's second confirmation.
-    prior = rows('''SELECT voltage_v FROM ha_battery_soc_history
-                    WHERE direction=? AND quality IN ('estimated','direction_pending')
-                      AND sampled_at>=?
-                    ORDER BY sampled_at DESC,id DESC LIMIT 2''',
-                 (direction, (reference - timedelta(minutes=20)).isoformat(timespec='seconds')))
-    voltage_window = [float(item['voltage_v']) for item in reversed(prior) if item.get('voltage_v') is not None]
-    voltage_window.append(voltage)
-    filtered_voltage = float(statistics.median(voltage_window[-3:]))
     if direction == 'discharging':
-        percentage = max(0.0, min(100.0, ((filtered_voltage - 24.0) / 2.0) * 100.0))
-        curve_note = 'Discharging curve · 24.0 V = 0% · 26.0 V = 100%'
+        percentage = max(0.0, min(100.0, ((voltage - 24.0 * voltage_scale) / (2.0 * voltage_scale)) * 100.0))
+        note = f'Discharging curve · {24.0 * voltage_scale:.1f} V = 0% · {26.0 * voltage_scale:.1f} V = 100%'
+        status = 'estimated'
+    elif direction == 'charging':
+        percentage = max(0.0, min(100.0, ((voltage - 25.0 * voltage_scale) / (3.8 * voltage_scale)) * 100.0))
+        note = f'Charging curve · {25.0 * voltage_scale:.1f} V = 0% · {28.8 * voltage_scale:.1f} V = 100%'
+        status = 'estimated'
     else:
-        percentage = max(0.0, min(100.0, ((filtered_voltage - 25.0) / 3.8) * 100.0))
-        curve_note = 'Charging curve · 25.0 V = 0% · 28.8 V = 100%'
-    note = f'{curve_note}. Median-filtered from {len(voltage_window[-3:])} same-direction sample(s).'
-    save_state(confirmed, '', 0, None, percentage, now_text, 'estimated', filtered_voltage)
-    record_history(direction, percentage, 'estimated', filtered_voltage, note)
-    return {'percentage': round(percentage, 1), 'direction': direction, 'voltage_v': round(voltage, 2),
-            'filtered_voltage_v': round(filtered_voltage, 3), 'status': 'estimated', 'quality': 'good',
-            'actionable': True, 'source': 'user_voltage_calibration', 'last_valid_at': now_text,
-            'note': note,
+        percentage = None
+        note = ('Charge/discharge signals conflict; estimate paused.' if direction == 'conflict'
+                else 'Battery direction is not confirmed; estimate paused.' if direction == 'unknown'
+                else 'Battery is in standby; the voltage curve is not selected.')
+        status = direction
+
+    return {'percentage': round(percentage, 1) if percentage is not None else None,
+            'direction': direction, 'voltage_v': round(voltage, 2), 'status': status,
+            'source': 'user_voltage_calibration', 'note': note,
             'calibration': {'discharging': {'empty_v': 24.0, 'full_v': 26.0},
                             'charging': {'empty_v': 25.0, 'full_v': 28.8}}}
 
 
-def _energy_battery_voltage_soc_estimate(readings: dict[str, Any], now: datetime | None = None,
-                                         persist: bool = False) -> dict[str, Any]:
-    """Serialize state-changing SOC samples; read-only dashboard calls stay lock-free."""
-    if not persist:
-        return _energy_battery_voltage_soc_estimate_impl(readings, now, persist=False)
-    with _BATTERY_SOC_ESTIMATOR_LOCK:
-        return _energy_battery_voltage_soc_estimate_impl(readings, now, persist=True)
+BATTERY_ESTIMATOR_MODEL_VERSION = 'hybrid-coulomb-learning-v1'
 
 
-def _energy_battery_soc_history(hours: int = 48) -> list[dict[str, Any]]:
-    '''Return bounded battery estimate history for interactive chart inspection.'''
-    bounded_hours = max(1, min(24 * 30, int(hours)))
-    cutoff = (datetime.now(ZoneInfo('UTC')) - timedelta(hours=bounded_hours)).isoformat(timespec='seconds')
-    return rows('''SELECT sampled_at,voltage_v,filtered_voltage_v,direction,percentage,quality,note
-                  FROM ha_battery_soc_history WHERE sampled_at>=?
-                  ORDER BY sampled_at ASC,id ASC''', (cutoff,))
+def _battery_number(value: Any) -> float | None:
+    try:
+        number = float(value)
+        return number if math.isfinite(number) else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _battery_sensor_map_fingerprint(readings: dict[str, Any]) -> str:
+    """Identify the battery sensor mapping so Ah integration never crosses remaps."""
+    entities = readings.get('entities') if isinstance(readings.get('entities'), dict) else {}
+    mapped = {field: str(entities.get(field) or '') for field in (
+        'battery_voltage', 'battery_current', 'battery_charging_power',
+        'battery_discharging_power', 'battery_power')}
+    encoded = json.dumps(mapped, sort_keys=True, separators=(',', ':'))
+    return hashlib.sha256(encoded.encode('utf-8')).hexdigest()[:24]
+
+
+def _energy_battery_flow(readings: dict[str, Any]) -> dict[str, Any]:
+    """Normalize battery flow so positive means discharge and negative means charge.
+
+    The XROB inverter mapping convention is: positive current/power = discharge;
+    negative signed battery power/current = charge. Dedicated charge/discharge
+    sensors are positive magnitudes. Contradictory fresh sensors are rejected.
+    """
+    values = readings if isinstance(readings, dict) else {}
+    meta = values.get('sensor_meta') if isinstance(values.get('sensor_meta'), dict) else {}
+    entities = values.get('entities') if isinstance(values.get('entities'), dict) else {}
+
+    def is_fresh(field: str) -> bool:
+        return bool(entities.get(field)) and str((meta.get(field) or {}).get('status') or '') == 'fresh'
+
+    voltage = _battery_number(values.get('battery_voltage')) if is_fresh('battery_voltage') else None
+    current_raw = _battery_number(values.get('battery_current')) if is_fresh('battery_current') else None
+    charge_raw = _battery_number(values.get('battery_charging_power')) if is_fresh('battery_charging_power') else None
+    discharge_raw = _battery_number(values.get('battery_discharging_power')) if is_fresh('battery_discharging_power') else None
+    signed_power_raw = _battery_number(values.get('battery_power')) if is_fresh('battery_power') else None
+
+    charge_active = charge_raw is not None and charge_raw > 5
+    discharge_active = discharge_raw is not None and discharge_raw > 5
+    split_conflict = charge_active and discharge_active
+    split_direction = 'conflict' if split_conflict else 'charging' if charge_active else 'discharging' if discharge_active else 'standby'
+    current_deadband = max(0.15, 5.0 / voltage) if voltage and voltage > 0 else 0.2
+    current_direction = ('discharging' if current_raw > current_deadband else
+                         'charging' if current_raw < -current_deadband else 'standby') if current_raw is not None else 'unknown'
+    power_direction = ('discharging' if signed_power_raw > 5 else
+                        'charging' if signed_power_raw < -5 else 'standby') if signed_power_raw is not None else 'unknown'
+
+    if split_conflict:
+        direction = 'conflict'
+    elif current_direction not in ('unknown', 'standby') and split_direction in ('charging', 'discharging') and current_direction != split_direction:
+        direction = 'conflict'
+    elif current_direction not in ('unknown', 'standby') and power_direction not in ('unknown', 'standby') and current_direction != power_direction:
+        direction = 'conflict'
+    elif current_direction == 'standby' and power_direction in ('charging', 'discharging'):
+        direction = 'conflict'
+    elif split_direction in ('charging', 'discharging'):
+        direction = split_direction
+    elif current_direction != 'unknown':
+        direction = current_direction
+    elif power_direction != 'unknown':
+        direction = power_direction
+    else:
+        direction = 'unknown'
+
+    signed_current = current_raw
+    power_from_split = (float(discharge_raw or 0) - float(charge_raw or 0)) if (discharge_raw is not None or charge_raw is not None) else None
+    signed_power = signed_power_raw if signed_power_raw is not None else power_from_split
+    if signed_power is None and current_raw is not None and voltage is not None:
+        signed_power = current_raw * voltage
+    if signed_current is None and signed_power is not None and voltage is not None and voltage > 0:
+        signed_current = signed_power / voltage
+    if direction == 'conflict':
+        signed_current = None
+        signed_power = None
+        quality = 'conflict'
+    elif signed_current is not None and direction != 'unknown':
+        quality = 'current'
+    elif signed_power is not None and voltage is not None and direction != 'unknown':
+        quality = 'power-derived-current'
+    elif direction == 'standby':
+        quality = 'standby'
+    else:
+        quality = 'direction-unconfirmed'
+    # Remove tiny sensor noise around zero without changing the underlying raw fields.
+    if signed_current is not None and abs(signed_current) <= current_deadband:
+        signed_current = 0.0
+    if signed_power is not None and abs(signed_power) <= 5:
+        signed_power = 0.0
+    return {
+        'direction': direction,
+        'signed_current_a': round(signed_current, 4) if signed_current is not None and math.isfinite(signed_current) else None,
+        'signed_power_w': round(signed_power, 1) if signed_power is not None and math.isfinite(signed_power) else None,
+        'voltage_v': voltage,
+        'quality': quality,
+        'has_current_sensor': current_raw is not None,
+        'has_power_sensor': signed_power_raw is not None or power_from_split is not None,
+    }
+
+
+def _battery_parse_timestamp(value: Any) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(str(value or '').replace('Z', '+00:00'))
+        if parsed.tzinfo is None:
+            parsed = parsed.astimezone()
+        return parsed
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _battery_estimator_update(readings: dict[str, Any], previous_sample: dict[str, Any] | None,
+                              stamp: str, curve_estimate: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Update the hybrid SOC/capacity learner from a single accepted HA sample.
+
+    Coulomb counting is the primary short-term estimator. Direction-aware voltage
+    is used only as a seed and a gentle low-current drift correction. Capacity is
+    learned only from a broad, confirmed charge-to-discharge window; it is never
+    silently inferred from a few noisy voltage points.
+    """
+    config = _energy_config()
+    nominal_ah = float(config.get('battery_nominal_ah') or 250)
+    nominal_v = float(config.get('battery_nominal_voltage_v') or 24)
+    min_soc = float(config.get('battery_min_soc_pct') or 50)
+    curve = curve_estimate if isinstance(curve_estimate, dict) else {}
+    curve_soc = _battery_number(curve.get('percentage'))
+    flow = _energy_battery_flow(readings)
+    battery_observed = bool(flow.get('voltage_v') is not None or flow.get('has_current_sensor') or flow.get('has_power_sensor'))
+    if not battery_observed:
+        snapshot = _battery_estimator_snapshot()
+        return {
+            'percentage': snapshot.get('soc_pct'), 'voltage_curve_pct': curve_soc,
+            'direction': 'unknown', 'voltage_v': None, 'signed_current_a': None, 'signed_power_w': None,
+            'quality': 'no-battery-telemetry', 'status': snapshot.get('status') or 'waiting_for_anchor',
+            'note': 'No fresh battery telemetry in this sample; the last valid estimate is being held.',
+            'confidence_pct': snapshot.get('confidence_pct', 0),
+            'learned_capacity_ah': snapshot.get('learned_capacity_ah', nominal_ah),
+            'nominal_capacity_ah': snapshot.get('nominal_capacity_ah', nominal_ah),
+            'capacity_confidence_pct': snapshot.get('capacity_confidence_pct', 0),
+            'calibration_count': snapshot.get('calibration_count', 0),
+            'full_cycles_equivalent': snapshot.get('full_cycles_equivalent', 0),
+            'delta_ah': None, 'correction_applied': False, 'seeded': False,
+        }
+    sampled_at = _battery_parse_timestamp(stamp) or datetime.now().astimezone()
+    previous_time = _battery_parse_timestamp((previous_sample or {}).get('sampled_at'))
+    elapsed = (sampled_at - previous_time).total_seconds() if previous_time else None
+    prev_signed_current = _battery_number((previous_sample or {}).get('battery_signed_current_a'))
+    prev_quality = str((previous_sample or {}).get('battery_quality') or '')
+    current_map_hash = _battery_sensor_map_fingerprint(readings)
+    previous_map_hash = str((previous_sample or {}).get('battery_sensor_map_hash') or '')
+    source_changed = previous_sample is not None and previous_map_hash != current_map_hash
+    delta_ah = None
+    delta_kwh = 0.0
+    good_interval = (not source_changed and elapsed is not None and 30 <= elapsed <= 900
+                     and flow['signed_current_a'] is not None and prev_signed_current is not None
+                     and prev_quality in ('current', 'power-derived-current')
+                     and flow['quality'] in ('current', 'power-derived-current'))
+    if good_interval:
+        delta_ah = ((prev_signed_current + float(flow['signed_current_a'])) / 2.0) * elapsed / 3600.0
+        prev_power = _battery_number((previous_sample or {}).get('battery_power_w'))
+        now_power = _battery_number(flow.get('signed_power_w'))
+        if prev_power is not None and now_power is not None:
+            delta_kwh = ((prev_power + now_power) / 2.0) * elapsed / 3_600_000.0
+
+    with connect() as c:
+        state_row = c.execute('SELECT * FROM ha_battery_estimator_state WHERE id=1').fetchone()
+        if state_row is None:
+            c.execute('INSERT INTO ha_battery_estimator_state(id,model_version,nominal_capacity_ah,learned_capacity_ah) VALUES(1,?,?,?)',
+                      (BATTERY_ESTIMATOR_MODEL_VERSION, nominal_ah, nominal_ah))
+            state_row = c.execute('SELECT * FROM ha_battery_estimator_state WHERE id=1').fetchone()
+        state = dict(state_row)
+        stored_nominal_ah = _battery_number(state.get('nominal_capacity_ah'))
+        bank_changed = stored_nominal_ah is not None and abs(stored_nominal_ah - nominal_ah) > max(1.0, nominal_ah * 0.01)
+        learned_ah = nominal_ah if bank_changed else (_battery_number(state.get('learned_capacity_ah')) or nominal_ah)
+        if bank_changed:
+            state['capacity_confidence_pct'] = 0
+            state['calibration_count'] = 0
+            state['cycle_start_soc_pct'] = None
+            state['cycle_start_at'] = None
+            state['cycle_discharge_ah'] = 0
+        old_soc = _battery_number(state.get('current_soc_pct'))
+        if old_soc is None:
+            old_soc = _battery_number((previous_sample or {}).get('battery_soc_pct'))
+        seeded = False
+        if old_soc is None and curve_soc is not None and flow['direction'] in ('charging', 'discharging'):
+            old_soc = max(0.0, min(100.0, curve_soc))
+            seeded = True
+        new_soc = old_soc
+        if old_soc is not None and delta_ah is not None:
+            new_soc = max(0.0, min(100.0, old_soc - (delta_ah / max(20.0, learned_ah) * 100.0)))
+        # A small correction at low current reduces accumulated drift without
+        # allowing inverter voltage sag or charging surface-voltage to dominate.
+        signed_current = flow.get('signed_current_a')
+        correction_applied = False
+        if (new_soc is not None and curve_soc is not None and flow['direction'] in ('charging', 'discharging')
+                and signed_current is not None and abs(float(signed_current)) <= max(2.5, nominal_ah * 0.012)
+                and flow['quality'] in ('current', 'power-derived-current')):
+            error = max(-6.0, min(6.0, curve_soc - new_soc))
+            correction = max(-0.35, min(0.35, error * 0.035))
+            if abs(correction) >= 0.01:
+                new_soc = max(0.0, min(100.0, new_soc + correction))
+                correction_applied = True
+
+        cycle_start_soc = _battery_number(state.get('cycle_start_soc_pct'))
+        cycle_start_at = state.get('cycle_start_at')
+        cycle_discharge_ah = max(0.0, _battery_number(state.get('cycle_discharge_ah')) or 0.0)
+        if source_changed:
+            cycle_start_soc = None
+            cycle_start_at = None
+            cycle_discharge_ah = 0.0
+        calibration_count = int(state.get('calibration_count') or 0)
+        capacity_conf = float(state.get('capacity_confidence_pct') or 0)
+        calibration_at = state.get('last_calibration_at')
+        calibrated_now = False
+        if curve_soc is not None and curve_soc >= 94 and flow['direction'] == 'charging' and signed_current is not None and signed_current <= -1.0:
+            if cycle_start_soc is None or (cycle_start_soc < 85 and curve_soc >= 94):
+                cycle_start_soc = max(curve_soc, new_soc if new_soc is not None else curve_soc)
+                cycle_start_at = stamp
+                cycle_discharge_ah = 0.0
+        elif cycle_start_soc is not None and flow['direction'] == 'discharging' and delta_ah is not None and delta_ah > 0:
+            cycle_discharge_ah += delta_ah
+            # A 50% reserve bank must never need a deliberate deep discharge to
+            # calibrate. Accept a broad >=25-point span down to the configured
+            # reserve band (+5 points), but only when the endpoint is low-current.
+            reserve_anchor = min(70.0, max(15.0, min_soc + 5.0))
+            low_current_endpoint = signed_current is not None and abs(float(signed_current)) <= max(5.0, nominal_ah * 0.025)
+            if (curve_soc is not None and curve_soc <= reserve_anchor
+                    and (cycle_start_soc - curve_soc) >= 25
+                    and cycle_discharge_ah >= nominal_ah * 0.18 and low_current_endpoint):
+                observed_ah = cycle_discharge_ah / max(0.25, (cycle_start_soc - curve_soc) / 100.0)
+                if nominal_ah * 0.55 <= observed_ah <= nominal_ah * 1.15:
+                    # Slow EWMA; one unusual cycle cannot rewrite the bank capacity.
+                    learned_ah = max(nominal_ah * 0.60, min(nominal_ah * 1.12, learned_ah * 0.85 + observed_ah * 0.15))
+                    calibration_count += 1
+                    capacity_conf = min(85.0, capacity_conf + 18.0)
+                    calibration_at = stamp
+                    calibrated_now = True
+                cycle_start_soc = None
+                cycle_start_at = None
+                cycle_discharge_ah = 0.0
+
+        total_samples = int(state.get('total_samples') or 0) + 1
+        current_valid_samples = int(state.get('current_valid_samples') or 0) + (1 if flow['quality'] in ('current', 'power-derived-current') and flow.get('signed_current_a') is not None else 0)
+        coverage = current_valid_samples / max(1, total_samples)
+        coverage_evidence = min(18.0, coverage * 18.0) * min(1.0, current_valid_samples / 60.0)
+        data_conf = 18.0 + min(32.0, total_samples / 420.0 * 32.0) + coverage_evidence + min(12.0, current_valid_samples / 500.0 * 12.0)
+        if calibration_count:
+            data_conf += min(12.0, calibration_count * 6.0)
+        if flow['quality'] in ('conflict', 'direction-unconfirmed'):
+            data_conf -= 8.0
+        if not (readings.get('entities') or {}).get('battery_current') and not flow.get('has_power_sensor'):
+            data_conf = min(data_conf, 22.0)
+        confidence = max(5.0, min(90.0, data_conf)) if new_soc is not None else 0.0
+        if new_soc is None:
+            status = 'waiting_for_anchor'
+            note = 'Waiting for a fresh direction-confirmed voltage point to seed the estimate.'
+        elif flow['quality'] == 'conflict':
+            status = 'sensor_conflict'
+            note = 'Battery sensors disagree. Coulomb counting is paused until their direction is consistent.'
+        elif source_changed:
+            status = 'rebaselining'
+            note = 'The battery sensor mapping changed. This sample establishes the new source baseline; integration resumes on the next consistent sample.'
+        elif not flow.get('has_current_sensor') and not flow.get('has_power_sensor'):
+            status = 'voltage_anchor_only'
+            note = 'Only voltage observations are available; map battery current or signed power for self-learning.'
+        elif calibrated_now:
+            status = 'capacity_updated'
+            note = 'A broad charge-to-reserve cycle provided a new usable-capacity observation.'
+        elif calibration_count:
+            status = 'learning_capacity'
+            note = 'SOC is tracked by current integration; capacity is refined only after broad charge-to-reserve cycles.'
+        else:
+            status = 'learning'
+            note = 'Coulomb counting is active. Capacity calibration is still collecting a broad battery cycle.'
+
+        # Record the sample's signed flow and daily model-learning evidence.
+        day = sampled_at.date().isoformat()
+        c.execute('''INSERT INTO ha_battery_estimator_daily(day,start_soc_pct,end_soc_pct,min_soc_pct,max_soc_pct,
+                     sample_count,current_valid_samples,discharge_ah,charge_ah,discharge_kwh,charge_kwh,
+                     voltage_observations,confidence_pct,learned_capacity_ah,updated_at)
+                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                     ON CONFLICT(day) DO UPDATE SET
+                     end_soc_pct=excluded.end_soc_pct,
+                     min_soc_pct=CASE WHEN ha_battery_estimator_daily.min_soc_pct IS NULL THEN excluded.min_soc_pct WHEN excluded.min_soc_pct IS NULL THEN ha_battery_estimator_daily.min_soc_pct ELSE MIN(ha_battery_estimator_daily.min_soc_pct,excluded.min_soc_pct) END,
+                     max_soc_pct=CASE WHEN ha_battery_estimator_daily.max_soc_pct IS NULL THEN excluded.max_soc_pct WHEN excluded.max_soc_pct IS NULL THEN ha_battery_estimator_daily.max_soc_pct ELSE MAX(ha_battery_estimator_daily.max_soc_pct,excluded.max_soc_pct) END,
+                     sample_count=ha_battery_estimator_daily.sample_count+1,
+                     current_valid_samples=ha_battery_estimator_daily.current_valid_samples+excluded.current_valid_samples,
+                     discharge_ah=ha_battery_estimator_daily.discharge_ah+excluded.discharge_ah,
+                     charge_ah=ha_battery_estimator_daily.charge_ah+excluded.charge_ah,
+                     discharge_kwh=ha_battery_estimator_daily.discharge_kwh+excluded.discharge_kwh,
+                     charge_kwh=ha_battery_estimator_daily.charge_kwh+excluded.charge_kwh,
+                     voltage_observations=ha_battery_estimator_daily.voltage_observations+excluded.voltage_observations,
+                     confidence_pct=excluded.confidence_pct,learned_capacity_ah=excluded.learned_capacity_ah,updated_at=excluded.updated_at''', (
+            day, new_soc, new_soc, new_soc, new_soc, 1,
+            1 if flow['quality'] in ('current', 'power-derived-current') and flow.get('signed_current_a') is not None else 0,
+            max(0.0, float(delta_ah or 0)), max(0.0, -float(delta_ah or 0)),
+            max(0.0, float(delta_kwh or 0)), max(0.0, -float(delta_kwh or 0)),
+            1 if curve_soc is not None else 0, confidence, learned_ah, stamp))
+        full_cycles = float(state.get('full_cycles_equivalent') or 0) + (max(0.0, float(delta_ah or 0)) / max(20.0, learned_ah))
+        learning_day = state.get('last_learning_date')
+        if learning_day != day:
+            learning_day = day
+        c.execute('''UPDATE ha_battery_estimator_state SET model_version=?,nominal_capacity_ah=?,learned_capacity_ah=?,
+                     capacity_confidence_pct=?,current_soc_pct=?,confidence_pct=?,status=?,updated_at=?,last_sampled_at=?,
+                     last_learning_date=?,last_direction=?,cycle_start_soc_pct=?,cycle_start_at=?,cycle_discharge_ah=?,
+                     calibration_count=?,total_samples=?,current_valid_samples=?,full_cycles_equivalent=?,last_calibration_at=?,notes=? WHERE id=1''', (
+            BATTERY_ESTIMATOR_MODEL_VERSION, nominal_ah, learned_ah, capacity_conf,
+            round(new_soc, 2) if new_soc is not None else None, round(confidence, 1), status, stamp, stamp,
+            learning_day, flow['direction'], cycle_start_soc, cycle_start_at, round(cycle_discharge_ah, 3),
+            calibration_count, total_samples, current_valid_samples, round(full_cycles, 4), calibration_at, note))
+        c.execute('DELETE FROM ha_battery_estimator_daily WHERE day < ?', ((sampled_at.date() - timedelta(days=180)).isoformat(),))
+        c.execute('DELETE FROM ha_energy_samples WHERE sampled_at < ?', ((sampled_at.date() - timedelta(days=60)).isoformat(),))
+    return {
+        'percentage': round(new_soc, 1) if new_soc is not None else None,
+        'voltage_curve_pct': round(curve_soc, 1) if curve_soc is not None else None,
+        'direction': flow['direction'], 'voltage_v': flow.get('voltage_v'),
+        'signed_current_a': flow.get('signed_current_a'), 'signed_power_w': flow.get('signed_power_w'),
+        'quality': flow['quality'], 'status': status, 'note': note,
+        'confidence_pct': round(confidence, 1), 'learned_capacity_ah': round(learned_ah, 1),
+        'nominal_capacity_ah': round(nominal_ah, 1), 'capacity_confidence_pct': round(capacity_conf, 1),
+        'calibration_count': calibration_count, 'full_cycles_equivalent': round(full_cycles, 3),
+        'delta_ah': round(delta_ah, 4) if delta_ah is not None else None,
+        'correction_applied': correction_applied, 'seeded': seeded,
+    }
+
+
+def _battery_estimator_snapshot() -> dict[str, Any]:
+    """Safe UI/report summary for the current hybrid battery model."""
+    config = _energy_config()
+    state = one('SELECT * FROM ha_battery_estimator_state WHERE id=1') or {}
+    nominal_ah = _battery_number(state.get('nominal_capacity_ah')) or float(config.get('battery_nominal_ah') or 250)
+    learned_ah = _battery_number(state.get('learned_capacity_ah')) or nominal_ah
+    nominal_v = float(config.get('battery_nominal_voltage_v') or 24)
+    min_soc = float(config.get('battery_min_soc_pct') or 50)
+    configured_usable = float(config.get('battery_usable_kwh') or 3)
+    learned_usable = learned_ah * nominal_v / 1000.0 * max(0.0, (100.0 - min_soc) / 100.0)
+    capacity_conf = float(state.get('capacity_confidence_pct') or 0)
+    # Do not replace the user's configured usable-energy value until a full
+    # charge-to-low-discharge observation has earned some capacity confidence.
+    effective_usable = learned_usable if int(state.get('calibration_count') or 0) >= 2 and capacity_conf >= 36 else configured_usable
+    soc = _battery_number(state.get('current_soc_pct'))
+    remaining_fraction = max(0.0, min(1.0, ((soc or 0) - min_soc) / max(1.0, 100.0 - min_soc))) if soc is not None else None
+    return {
+        'model_version': str(state.get('model_version') or BATTERY_ESTIMATOR_MODEL_VERSION),
+        'soc_pct': round(soc, 1) if soc is not None else None,
+        'confidence_pct': round(float(state.get('confidence_pct') or 0), 1),
+        'status': str(state.get('status') or 'collecting_baseline'),
+        'status_note': str(state.get('notes') or 'Waiting for battery samples.'),
+        'direction': str(state.get('last_direction') or 'unknown'),
+        'nominal_voltage_v': nominal_v,
+        'nominal_capacity_ah': round(nominal_ah, 1),
+        'learned_capacity_ah': round(learned_ah, 1),
+        'capacity_confidence_pct': round(capacity_conf, 1),
+        'configured_usable_kwh': round(configured_usable, 2),
+        'estimated_usable_kwh': round(effective_usable, 2),
+        'remaining_usable_kwh': round(effective_usable * remaining_fraction, 2) if remaining_fraction is not None else None,
+        'reserve_soc_pct': min_soc,
+        'calibration_count': int(state.get('calibration_count') or 0),
+        'full_cycles_equivalent': round(float(state.get('full_cycles_equivalent') or 0), 2),
+        'total_samples': int(state.get('total_samples') or 0),
+        'current_valid_samples': int(state.get('current_valid_samples') or 0),
+        'last_sampled_at': state.get('last_sampled_at'),
+        'last_calibration_at': state.get('last_calibration_at'),
+        'last_learning_date': state.get('last_learning_date'),
+        'learning_mode': 'daily_incremental',
+        'capacity_source': 'learned_cycle' if int(state.get('calibration_count') or 0) >= 2 and capacity_conf >= 36 else 'configured_baseline',
+    }
 
 
 async def _ha_read_all_states() -> list[dict[str, Any]]:
@@ -8942,10 +9362,9 @@ async def _capture_energy_sample(states: list[dict[str, Any]] | None = None, for
     readings['sensor_meta'] = {
         field: _energy_sensor_freshness(by_id.get(str(config.get(field) or '')),
                                         str(config.get(field) or ''), field, now)
-        for field in ('battery_voltage', 'battery_current', 'battery_charging_power', 'battery_discharging_power')
+        for field in ('battery_voltage', 'battery_current', 'battery_charging_power', 'battery_discharging_power', 'battery_power')
     }
-    battery_estimate = _energy_battery_voltage_soc_estimate(readings, now, persist=True)
-    readings['battery_soc_estimate_pct'] = battery_estimate.get('percentage') if battery_estimate.get('actionable') else None
+    battery_curve_estimate = _energy_battery_voltage_soc_estimate(readings, now)
     stamp = now.isoformat(timespec='seconds')
     previous = one('SELECT * FROM ha_energy_samples ORDER BY sampled_at DESC,id DESC LIMIT 1')
     if previous and not force:
@@ -8987,22 +9406,28 @@ async def _capture_energy_sample(states: list[dict[str, Any]] | None = None, for
                     else: grid_delta = increment
         except (TypeError, ValueError, OverflowError):
             pass
-    if not any(readings.get(key) is not None for key in ('pv_power', 'load_power', 'grid_power', 'battery_voltage', 'battery_current', 'battery_charging_power', 'battery_discharging_power')):
+    if not any(readings.get(key) is not None for key in ('pv_power', 'load_power', 'grid_power', 'battery_voltage', 'battery_current', 'battery_charging_power', 'battery_discharging_power', 'battery_power')):
         return None
+    battery_estimate = _battery_estimator_update(readings, previous, stamp, battery_curve_estimate)
+    readings['battery_voltage_soc_estimate'] = battery_curve_estimate
+    readings['battery_soc_estimate_pct'] = battery_estimate.get('percentage')
+    flow = _energy_battery_flow(readings)
     with connect() as c:
         c.execute('''INSERT OR REPLACE INTO ha_energy_samples
             (sampled_at,pv_power_w,load_power_w,grid_power_w,battery_soc_pct,battery_voltage_v,battery_current_a,
-             pv_delta_kwh,load_delta_kwh,grid_import_delta_kwh,pv_valid,load_valid,grid_valid,
+             battery_power_w,battery_signed_current_a,battery_voltage_soc_pct,battery_ah_delta,battery_direction,battery_quality,
+             battery_sensor_map_hash,pv_delta_kwh,load_delta_kwh,grid_import_delta_kwh,pv_valid,load_valid,grid_valid,
              pv_sensor_id,load_sensor_id,grid_sensor_id)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', (
-                stamp, readings.get('pv_power'), readings.get('load_power'), readings.get('grid_power'),
-                readings.get('battery_soc_estimate_pct'), readings.get('battery_voltage'), readings.get('battery_current'),
-                round(pv_delta, 6), round(load_delta, 6), round(grid_delta, 6),
-                int(readings.get('pv_power') is not None), int(readings.get('load_power') is not None),
-                int(readings.get('grid_power') is not None),
-                str(config.get('pv_power') or ''), str(config.get('load_power') or ''), str(config.get('grid_power') or ''),
-            ))
-        c.execute('DELETE FROM ha_energy_samples WHERE sampled_at < ?', ((now.date() - timedelta(days=60)).isoformat(),))
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', (
+            stamp, readings.get('pv_power'), readings.get('load_power'), readings.get('grid_power'),
+            readings.get('battery_soc_estimate_pct'), readings.get('battery_voltage'), readings.get('battery_current'),
+            flow.get('signed_power_w'), flow.get('signed_current_a'), battery_curve_estimate.get('percentage'),
+            battery_estimate.get('delta_ah'), flow.get('direction'), flow.get('quality'),
+            _battery_sensor_map_fingerprint(readings), round(pv_delta, 6), round(load_delta, 6), round(grid_delta, 6),
+            int(readings.get('pv_power') is not None), int(readings.get('load_power') is not None),
+            int(readings.get('grid_power') is not None),
+            str(config.get('pv_power') or ''), str(config.get('load_power') or ''), str(config.get('grid_power') or ''),
+        ))
     return one('SELECT * FROM ha_energy_samples WHERE sampled_at=?', (stamp,))
 
 
@@ -9027,7 +9452,7 @@ async def _energy_sampler_loop() -> None:
 def _energy_power_history(hours: int = 12) -> list[dict[str, Any]]:
     """Return recent sampled PV/load/grid power in chronological order."""
     local_now = datetime.now().astimezone()
-    history_rows = rows("SELECT sampled_at,pv_power_w,load_power_w,grid_power_w "
+    history_rows = rows("SELECT sampled_at,pv_power_w,load_power_w,grid_power_w,battery_power_w,battery_soc_pct,battery_voltage_v,battery_direction "
                         "FROM ha_energy_samples ORDER BY sampled_at DESC,id DESC LIMIT 500")
     cutoff = local_now - timedelta(hours=max(1, min(48, int(hours))))
     history: list[dict[str, Any]] = []
@@ -9046,6 +9471,10 @@ def _energy_power_history(hours: int = 12) -> list[dict[str, Any]]:
                 # zero made the history graph falsely report 0 W import when the
                 # integration may actually be reporting export or another sign convention.
                 'grid_power_w': round(float(sample['grid_power_w']), 1) if sample.get('grid_power_w') is not None else None,
+                'battery_power_w': round(float(sample['battery_power_w']), 1) if sample.get('battery_power_w') is not None else None,
+                'battery_soc_pct': round(float(sample['battery_soc_pct']), 1) if sample.get('battery_soc_pct') is not None else None,
+                'battery_voltage_v': round(float(sample['battery_voltage_v']), 2) if sample.get('battery_voltage_v') is not None else None,
+                'battery_direction': str(sample.get('battery_direction') or ''),
             })
         except (TypeError, ValueError, OverflowError):
             continue
@@ -9484,7 +9913,7 @@ async def home_assistant_energy_sensors():
 async def save_energy_config(payload: Payload):
     data = payload.data or {}
     previous_solar_config = _energy_config()
-    allowed_fields = set(ENERGY_SENSOR_FIELDS) | {'battery_usable_kwh','battery_min_soc_pct','pv_capacity_kw','pv_panel_tilt_deg','pv_panel_azimuth_deg','pv_performance_ratio','location_lat','location_lon','location_name'}
+    allowed_fields = set(ENERGY_SENSOR_FIELDS) | {'battery_usable_kwh','battery_min_soc_pct','battery_nominal_ah','battery_nominal_voltage_v','pv_capacity_kw','pv_panel_tilt_deg','pv_panel_azimuth_deg','pv_performance_ratio','location_lat','location_lon','location_name'}
     unknown = set(data) - allowed_fields
     if unknown:
         raise HTTPException(400, 'Unknown energy setting.')
@@ -9530,6 +9959,22 @@ async def save_energy_config(payload: Payload):
         except (TypeError, ValueError, OverflowError):
             raise HTTPException(400, 'Minimum battery reserve must be between 0 and 95 percent.')
         updates['battery_min_soc_pct'] = str(round(minimum_soc, 1))
+    if 'battery_nominal_ah' in data:
+        try:
+            nominal_ah = float(data['battery_nominal_ah'])
+            if not math.isfinite(nominal_ah) or not 20 <= nominal_ah <= 2000:
+                raise ValueError()
+        except (TypeError, ValueError, OverflowError):
+            raise HTTPException(400, 'Battery bank capacity must be between 20 and 2,000 Ah.')
+        updates['battery_nominal_ah'] = str(round(nominal_ah, 1))
+    if 'battery_nominal_voltage_v' in data:
+        try:
+            nominal_voltage = float(data['battery_nominal_voltage_v'])
+            if nominal_voltage not in (12.0, 24.0, 36.0, 48.0):
+                raise ValueError()
+        except (TypeError, ValueError, OverflowError):
+            raise HTTPException(400, 'Choose a supported battery bank voltage: 12, 24, 36 or 48 V.')
+        updates['battery_nominal_voltage_v'] = str(nominal_voltage)
     solar_numeric = {
         'pv_capacity_kw': (0.1, 100.0, 'energy_pv_capacity_kw', 'PV array capacity must be between 0.1 and 100 kWp.'),
         'pv_panel_tilt_deg': (0.0, 90.0, 'energy_pv_panel_tilt_deg', 'Panel tilt must be between 0 and 90 degrees.'),
@@ -9555,7 +10000,7 @@ async def save_energy_config(payload: Payload):
     for field, value in updates.items():
         if field in ENERGY_SENSOR_FIELDS:
             setting = f'energy_{field}_sensor'
-        elif field in ('battery_usable_kwh','battery_min_soc_pct'):
+        elif field in ('battery_usable_kwh','battery_min_soc_pct','battery_nominal_ah','battery_nominal_voltage_v'):
             setting = 'energy_' + field
         else:
             setting = field.replace('pv_', 'energy_pv_').replace('location_', 'energy_location_') if field != 'location_name' else 'energy_location_name'
@@ -9895,7 +10340,7 @@ async def home_assistant_energy_dashboard():
     if not _ha_api_ready():
         return {'connected': False, 'message': 'Enable Home Assistant API access in the XROB add-on configuration.',
                 'config': _energy_config(), 'days': _energy_daily_history(14),
-                'battery_history': _energy_battery_soc_history(48), 'insights': []}
+                'battery_estimator': _battery_estimator_snapshot(), 'insights': []}
     try:
         states = await _ha_read_all_states()
         candidates = _energy_sensor_candidates(states)
@@ -9913,10 +10358,16 @@ async def home_assistant_energy_dashboard():
                                             str(config.get(field) or ''), field, freshness_now)
             for field in ENERGY_SENSOR_FIELDS
         }
-        readings['battery_voltage_soc_estimate'] = _energy_battery_voltage_soc_estimate(readings, freshness_now, persist=False)
-        readings['battery_soc_estimate_pct'] = (readings['battery_voltage_soc_estimate'].get('percentage')
-                                                if readings['battery_voltage_soc_estimate'].get('actionable') else None)
+        readings['sensor_meta'].update({
+            field: _energy_sensor_freshness(by_id.get(str(config.get(field) or '')), str(config.get(field) or ''), field, freshness_now)
+            for field in ('battery_voltage', 'battery_current', 'battery_charging_power', 'battery_discharging_power', 'battery_power')
+        })
+        readings['battery_voltage_soc_estimate'] = _energy_battery_voltage_soc_estimate(readings, freshness_now)
+        readings['battery_soc_estimate_pct'] = readings['battery_voltage_soc_estimate'].get('percentage')
         await _capture_energy_sample(states=states, force=False)
+        readings['battery_estimator'] = _battery_estimator_snapshot()
+        readings['battery_soc_estimate_pct'] = readings['battery_estimator'].get('soc_pct')
+        readings['battery_voltage_soc_estimate']['percentage'] = readings['battery_voltage_soc_estimate'].get('percentage')
         days = _energy_daily_history(14)
         today_iso = datetime.now().astimezone().date().isoformat()
         today_row = next((item for item in days if item['day'] == today_iso), None) or {'pv_kwh': 0, 'load_kwh': 0, 'grid_import_kwh': 0, 'samples': 0}
@@ -9964,13 +10415,13 @@ async def home_assistant_energy_dashboard():
         prev_pv = sum(float(item.get('pv_kwh') or 0) for item in previous_days) / len(previous_days) if previous_days else None
         trend_pct = ((avg_pv - prev_pv) / prev_pv * 100) if avg_pv is not None and prev_pv and prev_pv > 0 else None
         battery_runtime = None
+        battery_model = _battery_estimator_snapshot()
         minimum_soc = float(saved.get('battery_min_soc_pct') or 0)
-        current_soc = readings.get('battery_soc_estimate_pct')
+        current_soc = battery_model.get('soc_pct')
         load_power = readings.get('load_power')
-        usable_range = max(1.0, 100.0 - minimum_soc)
-        remaining_fraction = max(0.0, min(1.0, (float(current_soc) - minimum_soc) / usable_range)) if current_soc is not None else 0.0
-        if current_soc is not None and (readings.get('battery_voltage_soc_estimate') or {}).get('actionable') and saved.get('battery_usable_kwh') and load_power is not None and load_power > 50 and remaining_fraction > 0:
-            battery_runtime = round((float(saved['battery_usable_kwh']) * remaining_fraction) / (load_power / 1000), 1)
+        remaining_kwh = battery_model.get('remaining_usable_kwh')
+        if current_soc is not None and remaining_kwh is not None and load_power is not None and load_power > 50 and remaining_kwh > 0:
+            battery_runtime = round(float(remaining_kwh) / (load_power / 1000), 1)
         samples_today = int(today_row.get('samples') or 0)
         last_sample = one('SELECT sampled_at FROM ha_energy_samples ORDER BY sampled_at DESC,id DESC LIMIT 1')
         power_history = _energy_power_history(12)
@@ -9979,9 +10430,9 @@ async def home_assistant_energy_dashboard():
             insights.append({'kind': 'setup', 'title': 'Connect your solar sensor', 'text': 'Choose a live PV power sensor for measured production, and keep forecast sensors in the separate estimated forecast field.'})
         elif samples_today < 3 and readings.get('pv_power') is not None:
             insights.append({'kind': 'info', 'title': 'Learning your solar pattern', 'text': 'XROB is collecting readings. Daily kWh estimates become more useful after several days of regular samples.'})
-        if current_soc is not None and (readings.get('battery_voltage_soc_estimate') or {}).get('actionable') and current_soc <= float(saved.get('battery_min_soc_pct') or 0) + 5:
+        if current_soc is not None and current_soc <= float(saved.get('battery_min_soc_pct') or 0) + 5:
             curve_name = str((readings.get('battery_voltage_soc_estimate') or {}).get('direction') or 'confirmed').capitalize()
-            insights.append({'kind': 'warning', 'title': 'Battery is nearing its reserve', 'text': f"Battery is estimated at {current_soc:.0f}% using the {curve_name.lower()} voltage curve, close to your {float(saved.get('battery_min_soc_pct') or 0):g}% reserve. Consider reducing non-essential loads."})
+            insights.append({'kind': 'warning', 'title': 'Battery is nearing its reserve', 'text': f"Battery is estimated at {current_soc:.0f}% using the hybrid coulomb-counting model, close to your {float(saved.get('battery_min_soc_pct') or 0):g}% reserve. Consider reducing non-essential loads."})
         if trend_pct is not None and len(pv_days) >= 3 and len(previous_days) >= 3:
             direction = 'up' if trend_pct >= 5 else 'down' if trend_pct <= -5 else 'steady'
             insights.append({'kind': 'trend', 'title': f'Solar production is {direction}', 'text': f"The recent 7-day sampled average is {abs(trend_pct):.1f}% {'higher' if trend_pct >= 0 else 'lower'} than the previous 7 sampled days."})
@@ -9993,7 +10444,6 @@ async def home_assistant_energy_dashboard():
             'connected': True, 'message': 'Connected to Home Assistant Core.',
             'config': saved, 'effective_config': config, 'suggested_config': detected,
             'sensors': candidates, 'readings': readings, 'power_history': power_history,
-            'battery_history': _energy_battery_soc_history(48),
             'today': {'date': today_iso, 'pv_kwh': round(float(pv_today), 3) if pv_today is not None else None,
                       'load_kwh': round(float(load_today), 3) if load_today is not None else None,
                       'grid_import_kwh': round(float(today_row.get('grid_import_kwh') or 0), 3) if int(today_row.get('grid_samples') or 0) >= 2 else None,
@@ -10020,13 +10470,15 @@ async def home_assistant_energy_dashboard():
                                       'days_with_data': len(pv_days), 'load_days_with_data': len(load_days)},
             'battery_runtime_hours': battery_runtime,
             'battery_min_soc_pct': minimum_soc,
+            'battery_estimator': battery_model,
             'last_sampled_at': last_sample['sampled_at'] if last_sample else None,
             'insights': insights,
         }
     except Exception as exc:
         _LOGGER.warning('Energy dashboard fetch failed: %s', exc)
         return {'connected': False, 'message': f'Home Assistant data could not be read: {type(exc).__name__}: {str(exc)[:220]}',
-                'config': _energy_config(), 'days': _energy_daily_history(14), 'insights': []}
+                'config': _energy_config(), 'days': _energy_daily_history(14),
+                'battery_estimator': _battery_estimator_snapshot(), 'insights': []}
 
 
 def _iphone_nfc_token(create: bool = True) -> str:
