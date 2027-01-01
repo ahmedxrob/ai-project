@@ -1,7 +1,31 @@
-# XROB Assistant 3.12.4
+# XROB Assistant 3.12.7
 
 A local-first Home Assistant add-on for planning, routines, meals, fitness, bills,
 financial tracking, home-energy monitoring, Telegram and the dedicated Mikasa assistant.
+
+## 3.12.7 highlights
+
+- **Battery SOC is charge, not health.** The estimator no longer turns loaded/charging voltage into a percentage. A fresh, user-attested full-charge anchor is required before showing an active SOC; model/config changes invalidate the old integration baseline rather than presenting a false number.
+- **No MUST FLOAT/FULL entity is required.** The manual `Confirm charge complete` action is enabled only after five fresh direct battery-current samples, spaced about 3–7 minutes apart over at least 18 minutes, show stable voltage near the configured GEL float target and current at or below the configured taper threshold. The user must still confirm that the inverter's normal charge programme has actually completed. Voltage alone never resets SOC to 100%.
+- **Signed current is integrated with explicit assumptions.** Positive battery current means discharge; negative means charge. Discharge uses Peukert normalization against the configured capacity-rate basis; charge uses the configured coulombic-efficiency factor. Raw terminal Ah and efficiency/Peukert-adjusted SOC Ah are stored separately so reports can audit both.
+- **Capacity learning is cycle-consistent.** Each full-to-reserve cycle stores the exact Peukert reference capacity used at its full-charge anchor. The measured-capacity equation is solved against that same reference, then equal-weights all accepted cycles for the current battery configuration. Two consistent cycles within 25% are required before measured usable kWh and capacity-derived health are published; divergent evidence is retained but rejected. There is no request to deep-discharge GEL batteries.
+- **Aged-bank assumptions are not hidden.** For the reported bank (2 × 12 V / 250 Ah GEL in series), rated-new nominal energy is about 6 kWh and the 3 kWh figure is only a rated-new 50%-DoD reference. The user reports the bank is about two years old and weakened, so current capacity/health remain unverified until measured cycles exist.
+- **Charge parameters are editable and intentionally disclosed.** Defaults are 95% charge efficiency, Peukert 1.25, C20 rate basis, 0.5% C20 taper and 27.4 V float for a 24 V bank. These are starting assumptions, not battery-specific truth. Enter the exact values from the actual GEL battery and inverter manuals. In particular, MUST 24 V PV18-3524 variants list 27.4 V float, but model families and GEL products can differ.
+- **Grid import/export is sign-configurable.** Select whether positive or negative `sensor.grid_power` means import. Changing the polarity rebuilds historical import/export energy from retained signed grid samples, while preventing integration across sensor changes or day boundaries. The default is negative=import but must be checked during a known nighttime-import condition.
+- **Solar learning is preserved.** The `south-azimuth-interval-v3` model, forecast records, cloud-band calibration and measured PV samples are not reset by the battery or grid-accounting fixes. Grid polarity changes only rebuild grid energy totals.
+- **Reporting/accounting fixes.** Daily battery charge kWh now accumulates charge kWh (not amp-hours or discharge kWh); battery sample counters explicitly distinguish all retained rows, current-model/config rows, raw-Ah intervals and SOC-adjusted-Ah intervals.
+- **Regression coverage.** Tests include upgrades from the prior database schema, solar-row preservation, battery anchor requirements, charge efficiency, Peukert integration and repeated-cycle capacity math, high-current full-charge rejection, reserve-safe capacity learning, sign-crossing grid import/export integration, historic grid polarity rebuilds, and frontend syntax/markup checks.
+
+### Important estimator limitations
+
+No software-only coulomb counter can promise perfect SOC without a calibrated shunt/BMS and reliable anchors. SOC accuracy still depends on current-sensor offset/accuracy, actual battery temperature, correct capacity-rate/Peukert/efficiency inputs, and genuine charge-complete/reserve confirmations. The displayed confidence is telemetry and calibration evidence, **not** an error bound. State of health is reported only after measured capacity cycles; it is not inferred from battery age or SOC.
+
+### Manufacturer and technical references used for defaults
+
+- MUST PV1800 VPM II / PREM product specifications list 27.4 V floating charge for their 24 V variants; confirm the exact model and firmware: https://www.mustups.com/product/pv1800-vpm-%E2%85%B1-series-1-4kw/ and https://www.mustups.com/product/pv1800-prem-series-1-6-5-5kw/
+- Victron's battery-monitor documentation explains Peukert's law, uses 1.25 as a generic lead-acid default when the battery datasheet is unavailable, and explains that charge efficiency depends on battery type, age and usage: https://www.victronenergy.com/media/pg/BMV-702/en/battery-capacity-and-peukert-exponent.html and https://www.victronenergy.com/media/pg/BMV-712_Smart/en/all-features-and-settings.html
+- Rolls publishes GEL charge/float voltages that vary with temperature: https://www.rollsbattery.com/wp-content/uploads/2019/11/GEL-Charging-Parameters.pdf
+- Manufacturer settings are not universal: use the exact battery datasheet and the exact MUST inverter manual. Do not copy a voltage/taper setting from another GEL brand or MUST product family without checking compatibility.
 
 ## 3.12.4 highlights
 
@@ -249,3 +273,23 @@ The frontend remains one self-contained `rootfs/www/index.html`; the installatio
 - Replayed the supplied 2,044-row battery report in an isolated SQLite fixture. The history recovery selected the latest valid low-current anchor (21.1% at 08:41), integrated 46 valid intervals from 49 samples and returned approximately 44.0% at the end of the report window.
 - Ran the full model-upgrade path against a temporary SQLite database: v2 state was discarded, v3 history reconstruction seeded SOC at approximately 44.0%, capacity remained unverified, and estimated usable kWh/runtime remained null.
 - Simulated two independent capacity-learning cycles ending at the 52% discharge-curve point (above the 50% reserve), verified the capacity average unlocks only after both observations, and confirmed SOC re-anchors at the measured endpoint. Re-ran Python compilation, inline JavaScript syntax, CSS parsing, HTML structure/unique-ID checks and package integrity. Visual layout is verified by the authored responsive CSS and mocked layout checks; actual Home Assistant browser rendering and inverter telemetry still need on-device confirmation.
+
+## 3.12.7 — Battery estimator accuracy and regression hardening
+
+- Compared the release source against 3.12.4 and 3.12.6. Dockerfile, build definition, dependencies, launcher and Mikasa persona remain unchanged. The application changes are confined to `rootfs/main.py`, the Energy page, add-on version metadata and this README.
+- Battery voltage is diagnostic-only. The new model does not infer SOC from a loaded or charging voltage curve. SOC remains blank until a user-attested full-charge or safe-reserve anchor exists, then follows signed-current integration. Positive current = discharge; negative current = charge.
+- A full-charge anchor requires five fresh, direct-current samples over at least 18 minutes, 3–7 minutes apart, at a stable configured float-level voltage and within the configured taper-current threshold. The button is only an evidence gate; the user must manually confirm that the normal charger programme has actually completed. No inverter FLOAT/FULL entity or status text is required, and neither 28.8 V nor a low-current proxy automatically sets 100% SOC.
+- SOC integration applies both the user-configured charge-efficiency factor and Peukert discharge normalization. Raw terminal Ah and adjusted SOC-equivalent Ah are stored separately. The defaults are 95% charge efficiency, Peukert exponent 1.25 and a C20 reference basis; these are generic lead-acid starting values and must be replaced by battery-specific specifications when available.
+- Each capacity cycle stores the exact C-rate reference capacity used at its full-charge anchor. Capacity is solved against that same Peukert reference, so a second cycle uses the first measured capacity instead of reverting to the original 250 Ah nameplate. All accepted cycles for the active battery configuration are equal-weighted; a cycle more than 25% from the current accepted mean is retained as rejected evidence. Two consistent cycles are required before measured usable kWh and capacity-derived health are published.
+- For the user's reported bank (2 × 12 V / 250 Ah GEL batteries in series), nominal bank rating is 24 V / 250 Ah. The reported two-year-old weakened bank's actual capacity remains unknown until it is measured. The 3.0 kWh figure is only a rated-new 50%-reserve reference; do not deep-discharge GEL batteries to train the estimator.
+- Grid import polarity is configurable as negative=import or positive=import. Historical import/export totals are rebuilt from retained signed raw grid readings when the option changes; intervals do not bridge sensor remaps or midnight. Negative=import is only the default assumption and must be checked at a known nighttime-import condition. Solar forecast learning rows are preserved.
+- Fixes battery daily charge-kWh aggregation and clarifies model/config sample counters in the battery report (raw terminal Ah, adjusted SOC Ah, direct current rows and retained historic rows are separate measures). The battery report schema is now version 4.
+
+### 3.12.7 regression notes
+
+- Tested additive upgrades from both 3.12.4 and 3.12.6 SQLite databases; solar learning rows, forecast rows and energy samples survive, and SQLite integrity remains `ok`.
+- Replayed charge/discharge math with 95% charging efficiency and Peukert 1.25; verified raw Ah is retained separately from adjusted SOC Ah.
+- Tested manual full-charge anchoring with no inverter status field, five fresh low-taper samples, and rejection of high-current readings.
+- Simulated an 80 Ah weak bank across two cycles. The first cycle uses the nominal reference; the next uses the 80 Ah measured reference. Both produce an 80 Ah capacity observation, and usable energy above a 50% reserve is 0.96 kWh. A third 90 Ah accepted cycle equal-weights the capacity mean to 83.3 Ah.
+- Tested positive/negative grid import options, sign-crossing intervals and historical polarity rebuilds. Solar training records remain unchanged.
+- Python compilation, all inline JavaScript blocks, CSS parsing, HTML structure/unique IDs, API/report serialization and ZIP integrity are checked. Live Home Assistant sensor freshness, inverter charging behaviour and grid polarity still require verification after deployment.
