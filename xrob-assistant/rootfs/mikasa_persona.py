@@ -16,7 +16,7 @@ from collections import defaultdict, deque
 from typing import Callable
 from typing import Any
 
-PERSONA_VERSION = "12.5.0"
+PERSONA_VERSION = "12.6.0"
 TELEGRAM_PROFILE_NAME = "Mikasa"
 TELEGRAM_PROFILE_DESCRIPTION = "Mikasa — your warm, witty, affectionate and playfully flirty English-speaking personal assistant for planning, routines, meals and fitness in XROB."
 TELEGRAM_PROFILE_SHORT_DESCRIPTION = "Your warm, clever, affectionate assistant — organise your day, get things done, and enjoy a little playful flirting."
@@ -4827,7 +4827,7 @@ def app_status_reply(context: dict[str, Any] | None = None, focus: str | None = 
 
 def daily_review_reply(agenda: dict[str, Any] | None = None,
                        context: dict[str, Any] | None = None) -> str:
-    """A short, warm evening recap using only activity saved in XROB."""
+    """A clear, warm evening report with saved item names and tomorrow-facing follow-up."""
     agenda = agenda if isinstance(agenda, dict) else {}
     data = context if isinstance(context, dict) else {}
     if not data:
@@ -4835,51 +4835,62 @@ def daily_review_reply(agenda: dict[str, Any] | None = None,
 
     day_value = str(data.get("date") or agenda.get("date") or "today")
     try:
-        day_label = date.fromisoformat(day_value).strftime("%a %d %b")
+        day_label = date.fromisoformat(day_value).strftime("%a %d %b %Y")
     except ValueError:
         day_label = day_value
 
-    lines = [f"🌙 Today · {day_label}"]
-    facts: list[str] = []
+    lines = [f"🌙 DAILY RECAP · {day_label}"]
     tasks = _safe_int(data.get("tasks_completed"), 0)
     routines = _safe_int(data.get("routines_completed"), 0)
     gym_sessions = _safe_int(data.get("gym_sessions"), 0)
     gym_minutes = _safe_float(data.get("gym_minutes"), 0.0) or 0.0
     treadmill_sessions = _safe_int(data.get("treadmill_sessions"), 0)
     treadmill_minutes = _safe_float(data.get("treadmill_minutes"), 0.0) or 0.0
+    facts: list[str] = []
     if tasks:
-        facts.append(f"✅ {tasks} task{'s' if tasks != 1 else ''} done")
+        facts.append(f"✅ Tasks completed: {tasks}")
+        titles = [str(item).strip() for item in (data.get("completed_task_titles") or []) if str(item).strip()]
+        facts.extend(f"   • {title}" for title in titles[:4])
+        if tasks > len(titles):
+            facts.append(f"   • +{tasks - len(titles)} more saved task(s)")
     if routines:
-        facts.append(f"🔁 {routines} routine{'s' if routines != 1 else ''} checked")
+        facts.append(f"🔁 Routines checked: {routines}")
+        names = [str(item).strip() for item in (data.get("completed_routine_names") or []) if str(item).strip()]
+        facts.extend(f"   • {name}" for name in names[:4])
+        if routines > len(names):
+            facts.append(f"   • +{routines - len(names)} more routine check-in(s)")
     if treadmill_sessions:
-        facts.append(f"🏃 {treadmill_minutes:g} min on the treadmill")
+        facts.append(f"🏃 Treadmill: {treadmill_minutes:g} min · {treadmill_sessions} session(s)")
     if gym_sessions:
-        facts.append(f"🏋️ {gym_sessions} gym session{'s' if gym_sessions != 1 else ''} · {gym_minutes:g} min")
+        facts.append(f"🏋️ Gym: {gym_sessions} session(s) · {gym_minutes:g} min")
 
     meal_status = str(data.get("meal_status") or "").lower()
     meal_name = _safe_name(data.get("meal_name"), "today's meal") if data.get("meal_name") else "your meal"
     if meal_status == "eaten":
-        facts.append(f"🍽️ {meal_name} logged")
+        facts.append(f"🍽️ Meal logged: {meal_name}")
     elif meal_status == "pending":
-        facts.append(f"🍽️ {meal_name} is still waiting to be confirmed")
+        facts.append(f"🍽️ Still waiting for confirmation: {meal_name}")
 
     weight_value = _safe_float(data.get("weigh_in_kg"))
     if weight_value is not None:
-        facts.append(f"⚖️ Weight saved: {weight_value:.2f} kg")
+        facts.append(f"⚖️ Weight logged: {weight_value:.2f} kg")
 
     if facts:
-        lines += ["", *facts]
-        lines += ["", "You got things done today. Proud of you 💗"]
+        lines.extend(["", *facts])
+        lines.extend(["", "🌷 A useful day is built from the things you actually did. Well done."])
     else:
-        lines += ["", "No new updates today — that's okay. Rest well 🌿"]
+        lines.extend(["", "🌿 No new activity was logged today. That is okay; rest counts too."])
 
     overdue_count = _safe_int(data.get("overdue_count"), 0)
     open_count = _safe_int(data.get("open_count", agenda.get("open_count")), 0)
     if overdue_count:
-        lines += [f"📌 {overdue_count} overdue item{'s' if overdue_count != 1 else ''} to move to tomorrow."]
+        lines.extend(["", f"⚠️ To reschedule: {overdue_count} overdue item(s)."])
     elif open_count:
-        lines += [f"📌 {open_count} item{'s' if open_count != 1 else ''} still open."]
+        lines.extend(["", f"📌 Still open: {open_count} item(s). Move only what matters to tomorrow."])
+    else:
+        lines.extend(["", "✅ Nothing is currently flagged as overdue or open in the shared agenda."])
     return "\n".join(lines)
+
 
 def morning_report(agenda: dict[str, Any], day: date | None = None) -> str:
     """Build a useful, concise daily briefing from XROB's verified agenda."""
@@ -4922,7 +4933,10 @@ def morning_report(agenda: dict[str, Any], day: date | None = None) -> str:
         when = str(item.get("time") or "").strip()
         prefix = f"{when} · " if when else ""
         suffix = f" — {detail}" if show_detail and detail else ""
-        return f"• {prefix}{title}{suffix}"
+        kind_icons = {"event": "📅", "task": "✅", "routine": "🔁", "bill": "💳", "document": "📄",
+                      "cook": "🍳", "meal": "🍽️", "workout-plan": "🏃"}
+        icon = kind_icons.get(str(item.get("type") or ""), "•")
+        return f"{icon} {prefix}{title}{suffix}"
 
     lines = [intro, "", f"☀️ TODAY · {day.strftime('%A, %d %B %Y')}"]
     summary = []
@@ -5180,7 +5194,7 @@ for _response_name in (
 
 
 # ── Mikasa command, conversation and learning engine (single-file persona) ──
-MIKASA_PERSONA_ENGINE_VERSION = '1.5.0'
+MIKASA_PERSONA_ENGINE_VERSION = '1.6.0'
 MIKASA_INTERNAL_PREFIX = '\u2063XROB_INTERNAL\u2063'
 MIKASA_UNKNOWN_REPLY_PREFIX = 'I can help with your day. Use the buttons below, or send:'
 
@@ -5501,6 +5515,10 @@ def _mikasa_build_analysis_report(days: int = 7) -> dict[str, Any]:
             COUNT(*) AS count FROM finance_transactions WHERE transaction_date BETWEEN ? AND ?''', (previous_start.isoformat(),previous_end)).fetchone()
         top_category = c.execute('''SELECT category,SUM(amount_mad) AS total FROM finance_transactions
             WHERE transaction_type='expense' AND transaction_date BETWEEN ? AND ? GROUP BY category ORDER BY total DESC LIMIT 1''', (start,end)).fetchone()
+        transaction_details = c.execute('''SELECT transaction_type,amount_mad,description,category,transaction_date
+            FROM finance_transactions WHERE transaction_date BETWEEN ? AND ?
+              AND transaction_type IN ('income','expense')
+            ORDER BY transaction_date DESC,id DESC LIMIT 10''', (start,end)).fetchall()
     weight_first = dict(weight_rows[0]) if weight_rows else None
     weight_latest = dict(weight_rows[-1]) if weight_rows else None
     change = round(float(weight_latest['kg']) - float(weight_first['kg']), 2) if len(weight_rows) >= 2 else None
@@ -5518,7 +5536,8 @@ def _mikasa_build_analysis_report(days: int = 7) -> dict[str, Any]:
                     'transaction_count': int(finance['count'] or 0),
                     'previous_income_mad': round(float(previous_finance['income'] or 0),2),
                     'previous_expense_mad': round(float(previous_finance['expense'] or 0),2),
-                    'top_expense_category': dict(top_category) if top_category else None},
+                    'top_expense_category': dict(top_category) if top_category else None,
+                    'transaction_details': [dict(item) for item in transaction_details]},
         'attention': {'overdue_bills': int(open_bills['n'] or 0), 'overdue_bill_total_mad': round(float(open_bills['total'] or 0),2)},
         'method': 'Calculated only from records explicitly saved in XROB. Missing data is not estimated.'
     }
@@ -5527,25 +5546,55 @@ def _mikasa_build_analysis_report(days: int = 7) -> dict[str, Any]:
 def _mikasa_analysis_text(days: int = 7) -> str:
     report = _mikasa_build_analysis_report(days)
     f = report['fitness']; w = report['weight']; c = report['consistency']; m = report['finance']; a = report['attention']
-    lines = [f'💗 MIKASA · {report["period_days"]}-DAY REVIEW', f'{report["start_date"]} to {report["end_date"]}', '', 'FITNESS']
-    lines.append(f'• Treadmill: {f["treadmill_sessions"]} sessions · {f["treadmill_minutes"]:g} min · {f["treadmill_distance_km"]:g} km')
-    lines.append(f'• Gym: {f["gym_sessions"]} workouts · {f["gym_minutes"]:g} min')
+    try:
+        start_label = date.fromisoformat(report['start_date']).strftime('%d %b %Y')
+        end_label = date.fromisoformat(report['end_date']).strftime('%d %b %Y')
+    except (TypeError, ValueError):
+        start_label, end_label = report['start_date'], report['end_date']
+    lines = [f'💗 MIKASA · {report["period_days"]}-DAY REVIEW', f'📅 {start_label} – {end_label}', '', '🏃 FITNESS & HEALTH']
+    lines.append(f'🏃 Treadmill: {f["treadmill_sessions"]} session(s) · {f["treadmill_minutes"]:g} min · {f["treadmill_distance_km"]:g} km')
+    lines.append(f'🏋️ Gym: {f["gym_sessions"]} workout(s) · {f["gym_minutes"]:g} min')
     if w['latest']:
-        lines.append(f'• Latest weight: {float(w["latest"]["kg"]):.2f} kg on {w["latest"]["date"]}')
+        lines.append(f'⚖️ Latest weight: {float(w["latest"]["kg"]):.2f} kg · {w["latest"]["date"]}')
     else:
-        lines.append('• No weigh-ins recorded in this period.')
+        lines.append('⚖️ No weigh-ins saved in this period.')
     if w['period_change_kg'] is not None:
-        lines.append(f'• Change between first and latest weigh-in in this period: {w["period_change_kg"]:+.2f} kg')
-    lines.extend(['', 'CONSISTENCY', f'• Tasks completed: {c["tasks_completed"]}', f'• Routines completed: {c["routines_completed"]}',
-                  f'• Open tasks: {c["open_tasks"]} · overdue: {c["overdue_tasks"]}', '', 'FINANCES',
-                  f'• Income: {m["income_mad"]:.2f} MAD', f'• Expenses: {m["expense_mad"]:.2f} MAD',
-                  f'• Net: {m["net_mad"]:+.2f} MAD · {m["transaction_count"]} transactions'])
+        lines.append(f'↳ Change between first and latest weigh-in: {float(w["period_change_kg"]):+.2f} kg')
+    lines.extend(['', '✅ PRODUCTIVITY & ROUTINES',
+                  f'✅ Tasks completed: {c["tasks_completed"]}',
+                  f'🔁 Routine check-ins: {c["routines_completed"]}',
+                  f'📌 Open tasks: {c["open_tasks"]} · overdue tasks: {c["overdue_tasks"]}',
+                  '', '💰 FINANCIAL SNAPSHOT',
+                  f'🟢 Income: {m["income_mad"]:,.2f} MAD',
+                  f'🔴 Expenses: {m["expense_mad"]:,.2f} MAD',
+                  f'{"🟢" if m["net_mad"] >= 0 else "⚠️"} Net cash flow: {m["net_mad"]:+,.2f} MAD',
+                  f'🧾 Saved transactions: {m["transaction_count"]}'])
+    if m['income_mad'] > 0:
+        lines.append(f'📊 Expenses used {m["expense_mad"] / m["income_mad"] * 100:.1f}% of recorded income.')
     if m['top_expense_category']:
-        lines.append(f'• Largest expense category: {m["top_expense_category"]["category"]} ({float(m["top_expense_category"]["total"]):.2f} MAD)')
-    lines.extend(['', 'NEEDS ATTENTION', f'• Overdue unpaid bills: {a["overdue_bills"]} · {a["overdue_bill_total_mad"]:.2f} MAD', '',
-                  'This review uses recorded XROB data only. It does not guess missing workouts, weigh-ins or spending.',
-                  'You are building consistency, love. We can choose one realistic next step instead of trying to change everything at once. 💗'])
+        lines.append(f'🏷️ Top expense category: {m["top_expense_category"]["category"]} ({float(m["top_expense_category"]["total"]):,.2f} MAD)')
+    detail_rows = m.get('transaction_details') or []
+    if detail_rows:
+        lines.append('🧾 Recent saved transactions:')
+        for item in detail_rows[:6]:
+            is_income = str(item.get('transaction_type') or '') == 'income'
+            icon = '🟢' if is_income else '🔴'
+            sign = '+' if is_income else '−'
+            label = re.sub(r'\s+', ' ', str(item.get('description') or item.get('category') or 'Transaction').strip())[:55]
+            lines.append(f'{icon} {sign}{float(item.get("amount_mad") or 0):,.2f} MAD · {label}')
+    lines.extend(['', '🔔 NEEDS ATTENTION'])
+    if a['overdue_bills']:
+        lines.append(f'🚨 Overdue unpaid bills: {a["overdue_bills"]} · {a["overdue_bill_total_mad"]:,.2f} MAD')
+    else:
+        lines.append('✅ No overdue unpaid bills are visible in the saved XROB records.')
+    if c['overdue_tasks']:
+        lines.append(f'⚠️ {c["overdue_tasks"]} task(s) are past their due date.')
+    if c['open_tasks']:
+        lines.append(f'📌 {c["open_tasks"]} task(s) remain open; review them before adding more.')
+    lines.extend(['', '📌 Based only on entries saved in XROB. Missing activity is not estimated.',
+                  'One practical improvement at a time is enough. I am cheering you on. 💗'])
     return '\n'.join(lines)
+
 
 
 def _mikasa_analysis_reply(raw: str) -> str | None:
@@ -5843,20 +5892,21 @@ def _telegram_quick_finance_reply(raw: str) -> str | None:
             item = group['item']
             kind = str(item.get('transaction_type') or 'expense')
             sign = '+' if kind == 'income' else '−' if kind == 'expense' else ''
-            amount_text = f"{sign}{group['total']:.2f} DH"
+            icon = '🟢' if kind == 'income' else '🔴' if kind == 'expense' else '🔁'
+            amount_text = f"{sign}{group['total']:,.2f} MAD"
             label = str(item.get('description') or item.get('category') or 'Transaction').strip()
             suffix = f" · {group['count']} matching entries" if group['count'] > 1 else ''
-            lines.append(f'• {amount_text} · {label}{suffix}')
+            lines.append(f'{icon} {amount_text} · {label}{suffix}')
         transaction_text = '\n'.join(lines) if lines else '• No transactions recorded this week yet.'
         shown_records = sum(int(group.get('count') or 0) for group in grouped[:6])
         more = max(0, int(overview['transaction_count']) - shown_records)
-        return (f'💰 FINANCIALS · {overview["week_label"]}\n'
-                f'Income: {overview["income_mad"]:.2f} DH\n'
-                f'Expenses: {overview["expense_mad"]:.2f} DH\n'
-                f'Net: {overview["net_mad"]:+.2f} DH\n'
-                f'Account balance: {overview["account_balance_mad"]:.2f} DH\n'
-                f'Bills due: {overview["bills_due_count"]} · {overview["bills_due_total_mad"]:.2f} DH\n\n'
-                f'RECENT TRANSACTIONS\n{transaction_text}'
+        return (f'💰 WEEKLY FINANCIAL SNAPSHOT · {overview["week_label"]}\n'
+                f'🟢 Income: {overview["income_mad"]:,.2f} MAD\n'
+                f'🔴 Expenses: {overview["expense_mad"]:,.2f} MAD\n'
+                f'{"🟢" if overview["net_mad"] >= 0 else "⚠️"} Net cash flow: {overview["net_mad"]:+,.2f} MAD\n'
+                f'🏦 Active balance: {overview["account_balance_mad"]:,.2f} MAD\n'
+                f'⏰ Bills due: {overview["bills_due_count"]} · {overview["bills_due_total_mad"]:,.2f} MAD\n\n'
+                f'🧾 RECENT TRANSACTIONS\n{transaction_text}'
                 + (f'\n… and {more} earlier entries.' if more else '')
                 + '\n\nAdd a record with /income or /expense. For a deeper monthly report, send /financeanalytics.')
     return None
@@ -5933,30 +5983,31 @@ def _mikasa_finance_analytics_reply(raw: str) -> str | None:
         return 'I could not read that reporting period. Please specify a month such as November 2026, or use /financeanalytics.'
     selected_month = datetime.strptime(report['month'], '%Y-%m').strftime('%B %Y')
     lines = [f'💰 FINANCIAL INSIGHTS · {selected_month}',
-             f'Income: {report["income_mad"]:.2f} MAD',
-             f'Expenses: {report["expense_mad"]:.2f} MAD',
-             f'Net cash flow: {report["net_mad"]:+.2f} MAD']
+             f'🟢 Income: {report["income_mad"]:,.2f} MAD',
+             f'🔴 Expenses: {report["expense_mad"]:,.2f} MAD',
+             f'{"🟢" if report["net_mad"] >= 0 else "⚠️"} Net cash flow: {report["net_mad"]:+,.2f} MAD',
+             f'🧾 Transactions: {report["transaction_count"]}']
     if report['savings_rate_percent'] is not None:
-        lines.append(f'Savings rate: {report["savings_rate_percent"]:.1f}%')
+        lines.append(f'💹 Net cash-flow margin: {report["savings_rate_percent"]:.1f}%')
     if report['expense_change_percent'] is not None:
         delta = report['expense_change_percent']
         direction = 'higher' if delta > 0 else 'lower' if delta < 0 else 'unchanged'
-        lines.append(f'Expenses vs previous month: {abs(delta):.1f}% {direction}')
+        lines.append(f'📈 Expenses vs previous month: {abs(delta):.1f}% {direction}')
     else:
         lines.append(f'Previous month expenses: {report["previous"]["expense_mad"]:.2f} MAD (percentage comparison unavailable)')
-    if category_question and report['categories']:
-        lines.append('Top spending categories:')
+    if report['categories']:
+        lines.append('🏷️ TOP SPENDING CATEGORIES')
         for category in report['categories'][:5]:
             lines.append(f'• {category["category"]}: {category["total_mad"]:.2f} MAD ({category["share_percent"]:.1f}%)')
-    if biggest_expense_question:
-        biggest = report.get('biggest_expense')
+    biggest = report.get('biggest_expense')
+    if biggest_expense_question or (biggest and not category_question):
         if biggest:
             label = biggest['description'] or biggest['category']
-            lines.append(f'Largest expense: {label} · {biggest["amount_mad"]:.2f} MAD · {biggest["transaction_date"]}.')
-        else:
+            lines.append(f'🔺 Largest expense: {label} · {biggest["amount_mad"]:,.2f} MAD · {biggest["transaction_date"]}.')
+        elif biggest_expense_question:
             lines.append('No expense transactions were recorded in this reporting period.')
     if account_question:
-        lines.extend(['', f'Active account total: {report["account_balance_mad"]:.2f} MAD'])
+        lines.extend(['', f'🏦 Active account total: {report["account_balance_mad"]:,.2f} MAD'])
         for account in report['accounts'][:12]:
             lines.append(f'• {account["name"]}: {float(account["balance_mad"]):.2f} MAD')
     if recurring_question:
@@ -5991,14 +6042,15 @@ def _mikasa_finance_analytics_reply(raw: str) -> str | None:
             recent_index[key]['count'] += 1
             recent_index[key]['total'] += float(item.get('amount_mad') or 0)
         if recent_groups:
-            lines.extend(['', 'Recent transactions:'])
+            lines.extend(['', '🧾 RECENT SAVED TRANSACTIONS'])
             for group in recent_groups[:5]:
                 item = group['item']
                 sign = '+' if item.get('transaction_type') == 'income' else '−'
                 label = str(item.get('description') or item.get('category') or 'Transaction').strip()
                 count_suffix = f' · ×{group["count"]}' if group['count'] > 1 else ''
-                lines.append(f'• {sign}{group["total"]:.2f} DH · {label}{count_suffix}')
-    lines.extend(['', 'These figures use records saved in XROB. Transfers are excluded from income and expense totals. Projections are estimates, not guarantees. 💗'])
+                icon = "🟢" if sign == "+" else "🔴"
+                lines.append(f'{icon} {sign}{group["total"]:,.2f} MAD · {label}{count_suffix}')
+    lines.extend(['', '📌 Saved XROB ledger only. Transfers are excluded from income/expense totals; projections are estimates, not guarantees. 💗'])
     return '\n'.join(lines)
 
 
@@ -7514,8 +7566,21 @@ def _mikasa_period_metrics(start_day: date, end_day: date) -> dict[str, Any]:
     outside = one("SELECT COUNT(*) AS eaten FROM daily_meals dm JOIN recipes r ON r.id=dm.recipe_id WHERE dm.status='eaten' AND r.meal_source='outside' AND dm.plan_date BETWEEN ? AND ?", (start_iso, end_iso)) or {}
     bills = one("SELECT COUNT(*) AS paid_count, COALESCE(SUM(amount_mad),0) AS paid_mad FROM bills WHERE lower(status)='paid' AND substr(COALESCE(paid_at,''),1,10) BETWEEN ? AND ?", (start_iso, end_iso)) or {}
     weigh = one("SELECT date,kg FROM weights WHERE date BETWEEN ? AND ? ORDER BY date DESC,id DESC LIMIT 1", (start_iso, end_iso))
+    weigh_first = one("SELECT date,kg FROM weights WHERE date BETWEEN ? AND ? ORDER BY date,id LIMIT 1", (start_iso, end_iso))
     weigh_count = one("SELECT COUNT(*) AS n FROM weights WHERE date BETWEEN ? AND ?", (start_iso, end_iso)) or {}
     events = one("SELECT COUNT(*) AS n FROM events WHERE substr(start_at,1,10) BETWEEN ? AND ?", (start_iso, end_iso)) or {}
+    completed_task_rows = rows("""SELECT title,completed_at FROM tasks
+        WHERE lower(status)='done' AND substr(COALESCE(completed_at,''),1,10) BETWEEN ? AND ?
+        ORDER BY completed_at DESC,id DESC LIMIT 8""", (start_iso, end_iso))
+    completed_routine_rows = rows("""SELECT r.name,rl.completed_at FROM routine_logs rl
+        JOIN routines r ON r.id=rl.routine_id
+        WHERE substr(COALESCE(rl.completed_at,''),1,10) BETWEEN ? AND ?
+          AND COALESCE(rl.source,'manual') NOT IN ('weight','treadmill')
+        ORDER BY rl.completed_at DESC,rl.id DESC LIMIT 8""", (start_iso, end_iso))
+    workout_rows = rows("SELECT name,date,duration_min FROM workouts WHERE date BETWEEN ? AND ? ORDER BY date DESC,id DESC LIMIT 5", (start_iso, end_iso))
+    meal_rows = rows("""SELECT r.name,dm.plan_date,r.meal_source FROM daily_meals dm
+        JOIN recipes r ON r.id=dm.recipe_id WHERE dm.status='eaten' AND dm.plan_date BETWEEN ? AND ?
+        ORDER BY dm.plan_date DESC,dm.id DESC LIMIT 7""", (start_iso, end_iso))
     return {
         'start': start_iso, 'end': end_iso,
         'tasks_completed': int(tasks.get('completed') or 0),
@@ -7527,8 +7592,14 @@ def _mikasa_period_metrics(start_day: date, end_day: date) -> dict[str, Any]:
         'meals_eaten': int(meals.get('eaten') or 0), 'outside_meals_eaten': int(outside.get('eaten') or 0),
         'bills_paid_count': int(bills.get('paid_count') or 0), 'bills_paid_mad': round(float(bills.get('paid_mad') or 0), 2),
         'weigh_ins': int(weigh_count.get('n') or 0),
+        'first_weight': {'date': weigh_first['date'], 'kg': round(float(weigh_first['kg']), 2)} if weigh_first else None,
         'latest_weight': {'date': weigh['date'], 'kg': round(float(weigh['kg']), 2)} if weigh else None,
         'events': int(events.get('n') or 0),
+        'completed_task_titles': [str(item.get('title') or '').strip() for item in completed_task_rows if str(item.get('title') or '').strip()],
+        'completed_routine_names': [str(item.get('name') or '').strip() for item in completed_routine_rows if str(item.get('name') or '').strip()],
+        'workout_names': [str(item.get('name') or '').strip() for item in workout_rows if str(item.get('name') or '').strip()],
+        'eaten_meal_names': [str(item.get('name') or '').strip() for item in meal_rows if str(item.get('name') or '').strip()],
+        'outside_meal_names': [str(item.get('name') or '').strip() for item in meal_rows if str(item.get('meal_source') or '') == 'outside' and str(item.get('name') or '').strip()],
     }
 
 
@@ -7826,9 +7897,15 @@ def _mikasa_daily_review_context(day: date | None = None,
     agenda = agenda if isinstance(agenda, dict) else build_today_agenda(day)
     task_count = one("""SELECT COUNT(*) AS n FROM tasks
                        WHERE lower(status)='done' AND substr(COALESCE(completed_at,''),1,10)=?""", (day_key,)) or {}
+    task_titles = rows("""SELECT title FROM tasks WHERE lower(status)='done'
+                         AND substr(COALESCE(completed_at,''),1,10)=? ORDER BY completed_at DESC,id DESC LIMIT 8""", (day_key,))
     routine_count = one("""SELECT COUNT(*) AS n FROM routine_logs
                           WHERE substr(COALESCE(completed_at,''),1,10)=?
                             AND COALESCE(source,'manual') NOT IN ('weight','treadmill')""", (day_key,)) or {}
+    routine_names = rows("""SELECT r.name FROM routine_logs rl JOIN routines r ON r.id=rl.routine_id
+                            WHERE substr(COALESCE(rl.completed_at,''),1,10)=?
+                              AND COALESCE(rl.source,'manual') NOT IN ('weight','treadmill')
+                            ORDER BY rl.completed_at DESC,rl.id DESC LIMIT 8""", (day_key,))
     gym = one("""SELECT COUNT(*) AS sessions, COALESCE(SUM(duration_min),0) AS minutes
                 FROM workouts WHERE date=?""", (day_key,)) or {}
     treadmill = one("""SELECT COUNT(*) AS sessions, COALESCE(SUM(duration_min),0) AS minutes
@@ -7845,7 +7922,9 @@ def _mikasa_daily_review_context(day: date | None = None,
         'open_count': int(agenda.get('open_count') or 0),
         'overdue_count': overdue_count,
         'tasks_completed': int(task_count.get('n') or 0),
+        'completed_task_titles': [str(item.get('title') or '').strip() for item in task_titles if str(item.get('title') or '').strip()],
         'routines_completed': int(routine_count.get('n') or 0),
+        'completed_routine_names': [str(item.get('name') or '').strip() for item in routine_names if str(item.get('name') or '').strip()],
         'gym_sessions': int(gym.get('sessions') or 0),
         'gym_minutes': round(float(gym.get('minutes') or 0), 1),
         'treadmill_sessions': int(treadmill.get('sessions') or 0),
@@ -8150,24 +8229,51 @@ def build_weekly_productivity_review(report_day: date | None = None) -> str:
     current = _mikasa_period_metrics(period_start, report_day)
     routine = _routine_weekly_completion_summary(period_start, report_day)
     latest_weight = current.get('latest_weight')
+    first_weight = current.get('first_weight')
     lines = [
-        '📊 Your week',
-        f'🗓 {period_start.strftime("%d %b")} – {report_day.strftime("%d %b %Y")}',
+        '🌟 WEEKLY PRODUCTIVITY REPORT',
+        f'🗓️ {period_start.strftime("%d %b")} – {report_day.strftime("%d %b %Y")}',
         '',
-        f'✅ {int(current.get("tasks_completed") or 0)} tasks done',
-        f'🔁 Routines: {routine["completed"]}/{routine["scheduled"]} ({routine["percentage"]}%)' if routine['scheduled'] else '🔁 No routines checked',
-        f'🏃 Treadmill · {float(current.get("treadmill_minutes") or 0):g} min · {int(current.get("treadmill_sessions") or 0)} sessions',
-        f'🏋️ Gym · {int(current.get("gym_sessions") or 0)} sessions · {float(current.get("gym_minutes") or 0):g} min',
-        f'🍽 {int(current.get("meals_eaten") or 0)} meals logged',
+        f'✅ Tasks completed: {int(current.get("tasks_completed") or 0)}',
     ]
+    task_names = current.get('completed_task_titles') or []
+    if task_names:
+        lines.extend(f'   • {name}' for name in task_names[:5])
+        if int(current.get('tasks_completed') or 0) > len(task_names):
+            lines.append(f'   • +{int(current.get("tasks_completed") or 0) - len(task_names)} more')
+    lines.append(f'🔁 Routine consistency: {routine["completed"]}/{routine["scheduled"]} ({routine["percentage"]}%)' if routine['scheduled'] else (f'🔁 Routine check-ins recorded: {int(current.get("routines_completed") or 0)} (schedule not available)' if int(current.get('routines_completed') or 0) else '🔁 No routine check-ins recorded'))
+    routine_names = current.get('completed_routine_names') or []
+    if routine_names:
+        lines.extend(f'   • {name}' for name in routine_names[:5])
+    lines.extend([
+        f'🏃 Treadmill: {int(current.get("treadmill_sessions") or 0)} session(s) · {float(current.get("treadmill_minutes") or 0):g} min · {float(current.get("treadmill_distance_km") or 0):g} km',
+        f'🏋️ Gym: {int(current.get("gym_sessions") or 0)} workout(s) · {float(current.get("gym_minutes") or 0):g} min',
+        f'🍽️ Meals confirmed eaten: {int(current.get("meals_eaten") or 0)}',
+        f'📅 Calendar events: {int(current.get("events") or 0)}',
+    ])
+    workout_names = current.get('workout_names') or []
+    if workout_names:
+        lines.append('🏋️ Logged workouts: ' + ' · '.join(workout_names[:4]))
+    meal_names = current.get('eaten_meal_names') or []
+    if meal_names:
+        lines.append('🥗 Recent meals: ' + ' · '.join(meal_names[:4]))
+    outside_names = current.get('outside_meal_names') or []
+    if outside_names:
+        lines.append('🥡 Outside meals: ' + ' · '.join(outside_names[:3]))
     if latest_weight:
-        lines.append(f'⚖️ Weight · {float(latest_weight["kg"]):.2f} kg')
-    if not any(int(current.get(key) or 0) for key in ('tasks_completed','treadmill_sessions','gym_sessions','meals_eaten')) and not routine['completed']:
-        lines += ['', 'A quiet week — that’s okay. One small step at a time. 🌱']
-    else:
-        lines += ['', 'You kept showing up. Proud of you 💗']
-    return '\n'.join(lines)
+        lines.append(f'⚖️ Latest weight: {float(latest_weight["kg"]):.2f} kg ({latest_weight["date"]})')
+        if first_weight and float(first_weight['kg']) != float(latest_weight['kg']):
+            delta = float(latest_weight['kg']) - float(first_weight['kg'])
+            lines.append(f'   ↳ Change between first and latest weekly entry: {delta:+.2f} kg')
+    if int(current.get('bills_paid_count') or 0):
+        lines.append(f'💳 Bills paid: {int(current["bills_paid_count"])} · {float(current.get("bills_paid_mad") or 0):,.2f} MAD')
 
+    completed_anything = any(int(current.get(key) or 0) for key in (
+        'tasks_completed', 'treadmill_sessions', 'gym_sessions', 'meals_eaten', 'routines_completed'))
+    lines.extend(['', '💗 You kept building your week, one saved action at a time.' if completed_anything
+                  else '🌱 A quieter week in XROB. Choose one small, realistic priority for the next one.'])
+    lines.append('📌 Based only on activity recorded in XROB; unlogged activity is not assumed.')
+    return '\n'.join(lines)
 
 
 
