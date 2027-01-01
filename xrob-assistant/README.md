@@ -1,15 +1,15 @@
-# XROB Assistant 3.12.3
+# XROB Assistant 3.12.4
 
 A local-first Home Assistant add-on for planning, routines, meals, fitness, bills,
 financial tracking, home-energy monitoring, Telegram and the dedicated Mikasa assistant.
 
-## 3.12.3 highlights
+## 3.12.4 highlights
 
-- Rebuilds all Mikasa report formats for clarity and usefulness: scheduled weekly finance, `/finance`, monthly finance insights, daily recap, morning briefing, weekly productivity and 7/30/90-day review.
-- Weekly finance now includes named income, expense and transfer ledger entries. Identical records are grouped with the per-entry amount, repeat count and combined total; top spending categories, account balances, overdue bills and upcoming bills are shown separately.
-- Removes routine consistency from the finance-only report. Routine performance belongs in the weekly productivity report, where saved task and routine names, workouts, meals, weigh-ins and calendar activity are displayed.
-- Adds emoji-led report sections, clearer signs, MAD formatting, cash-flow margin and stronger missing-data wording. All report figures remain grounded in saved XROB records; no missing activity or transactions are invented.
-- Bumps the add-on/frontend release to 3.12.3, Mikasa persona to 12.6.0 and report engine to 1.6.0. No database schema change or new production dependency is introduced.
+- Reorganises the desktop Overview into a 50/50 top row: Agenda occupies the left half; Today’s plate fills the top of the right half, with Financial report and Your fitness side-by-side beneath it. The Home Energy section spans the full width underneath. Tablet and mobile layouts retain a readable stacked arrangement.
+- Fixes a battery SOC migration defect discovered in the 2027-01-01 learning report. The previous v2 estimator could accept a clipped 0% charging-curve observation below the calibrated charging-voltage range, then integrate from that false baseline.
+- Upgrades the estimator to v3. On model upgrade it reconstructs SOC from the latest valid interior or near-full low-current anchor in the last 24 hours, only replaying signed-current samples with matching sensor-map fingerprints and valid intervals. It also re-anchors SOC at validated near-full charge and reserve-safe measured-capacity endpoints so an old nominal-Ah assumption cannot keep drifting after calibration. In the supplied report this recovers an anchor of 21.1% at 08:41 and replays to approximately 44.0% at 12:25; this is a history-based estimate, not a measured capacity test.
+- Requires low-current voltage anchors to be inside the direction-specific voltage range; interior 5–95% points and validated near-full charging points can anchor SOC, while out-of-range clipped low endpoints are rejected. A below-reserve SOC now has a visible warning. Capacity learning remains reserve-safe and current usable kWh/runtime remain withheld until two qualifying measured cycles are available. The rated-new 3.0 kWh figure is not treated as current capacity for the reported aged, weakened GEL bank.
+- Updates the battery learning report guide to describe the v3 anchor recovery and reserve-safe capacity criteria. No database records or historical energy rows are deleted; invalid/legacy data stays excluded from the active SOC model. No new production dependency or port change.
 
 ## 3.12.2 highlights
 
@@ -232,3 +232,20 @@ The frontend remains one self-contained `rootfs/www/index.html`; the installatio
 - Validates report formatting against an isolated SQLite dataset containing repeated purchases, income, expenses, transfers, multiple accounts, overdue bills and bills due in the next week.
 - Checks zero-income and zero-activity periods, missing weigh-ins, repeated task/routine records, report-length handling, date boundaries, Python compilation, frontend JavaScript/CSS parsing, HTML structure and ZIP integrity.
 - Telegram delivery, saved account balances and the actual records on the live Home Assistant installation still require confirmation after installation.
+
+
+## 3.12.4 — Desktop Overview layout and battery SOC anchor recovery
+
+- Restores a clear desktop hierarchy: Agenda at 50% width on the left; Today’s plate at the top of the right-hand 50%; Financial report and Your fitness share the row beneath the meal; Home Energy spans the full width below. Medium screens stack the right-hand cards, and phones return to a single-column flow.
+- Corrects v2's invalid charging-curve seed. A charging voltage below 25.0 V had been clamped to 0% by the chart formula and could be accepted as a low-current anchor. Version 3 requires a low-current anchor to be inside the direction-specific calibrated voltage band and away from clipped endpoints.
+- On upgrade, the v3 model replays up to 24 hours of recent signed-current telemetry from the latest valid interior or near-full low-current anchor, requiring matching sensor mapping and quality flags. The supplied report replays from 21.1% at 08:41 to approximately 44.0% at 12:25. If no valid anchor exists, the model waits instead of manufacturing a 0% starting point.
+- Retains the 50% reserve and requires two measured reserve-safe cycles before publishing current usable kWh or remaining runtime. The 3.0 kWh setting is a rated-new reference only; present GEL bank capacity remains unverified.
+- Uses a confirmed near-full, low-current charge point to re-anchor SOC at a measured cycle start, and re-anchors again when a qualifying reserve-safe cycle yields a measured capacity. This prevents old 250 Ah assumptions from causing SOC drift after the bank's capacity is learned.
+- Adds an explicit Below reserve state and warning when the current estimate falls under the configured reserve; because SOC is estimated, the warning tells the user to treat it as a caution and avoid further discharge while charging.
+- Updates the daily learning ledger during a model reset so its start SOC is filled when the first valid anchor appears later in the day. Report interpretation text now reflects the v3 model.
+
+### 3.12.4 verification scope
+
+- Replayed the supplied 2,044-row battery report in an isolated SQLite fixture. The history recovery selected the latest valid low-current anchor (21.1% at 08:41), integrated 46 valid intervals from 49 samples and returned approximately 44.0% at the end of the report window.
+- Ran the full model-upgrade path against a temporary SQLite database: v2 state was discarded, v3 history reconstruction seeded SOC at approximately 44.0%, capacity remained unverified, and estimated usable kWh/runtime remained null.
+- Simulated two independent capacity-learning cycles ending at the 52% discharge-curve point (above the 50% reserve), verified the capacity average unlocks only after both observations, and confirmed SOC re-anchors at the measured endpoint. Re-ran Python compilation, inline JavaScript syntax, CSS parsing, HTML structure/unique-ID checks and package integrity. Visual layout is verified by the authored responsive CSS and mocked layout checks; actual Home Assistant browser rendering and inverter telemetry still need on-device confirmation.
