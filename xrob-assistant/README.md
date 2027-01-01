@@ -1,7 +1,24 @@
-# XROB Assistant 3.12.1
+# XROB Assistant 3.12.3
 
 A local-first Home Assistant add-on for planning, routines, meals, fitness, bills,
 financial tracking, home-energy monitoring, Telegram and the dedicated Mikasa assistant.
+
+## 3.12.3 highlights
+
+- Rebuilds all Mikasa report formats for clarity and usefulness: scheduled weekly finance, `/finance`, monthly finance insights, daily recap, morning briefing, weekly productivity and 7/30/90-day review.
+- Weekly finance now includes named income, expense and transfer ledger entries. Identical records are grouped with the per-entry amount, repeat count and combined total; top spending categories, account balances, overdue bills and upcoming bills are shown separately.
+- Removes routine consistency from the finance-only report. Routine performance belongs in the weekly productivity report, where saved task and routine names, workouts, meals, weigh-ins and calendar activity are displayed.
+- Adds emoji-led report sections, clearer signs, MAD formatting, cash-flow margin and stronger missing-data wording. All report figures remain grounded in saved XROB records; no missing activity or transactions are invented.
+- Bumps the add-on/frontend release to 3.12.3, Mikasa persona to 12.6.0 and report engine to 1.6.0. No database schema change or new production dependency is introduced.
+
+## 3.12.2 highlights
+
+- Fixes a SOC initialization defect: v1/legacy sample percentages are not reused as the first hybrid estimate. The v2 estimator waits for a direction-confirmed low-current anchor, then integrates signed current. Previous v1 sample tags are retained for audit but excluded from v2 integration.
+- Treats the configured 3.0 kWh as a rated-new reference only. For the reported two-year-old weakened GEL bank, current usable kWh, remaining energy and runtime are withheld until two reserve-safe measured cycles have been collected. No deliberate deep discharge is required.
+- Capacity observations now average actual reserve-safe cycles and can recognize a materially weakened bank down to 25% of nominal Ah; the rated 250 Ah value is not blended into the measured result.
+- Improves the Energy page's battery wording and empty solar-chart state, removes misleading runtime prompts, balances the desktop Overview agenda/snapshot geometry, and makes missing finance transaction counts resilient.
+- Release QA covers all primary desktop workspaces and mobile layouts with a mocked API, frontend syntax/CSS checks, API/report serialization, and battery model tests. Live Home Assistant/inverter verification remains required.
+
 
 ## Installation
 
@@ -18,19 +35,20 @@ three newest verified snapshots by default. The `backup_retention` option can be
 configured from 3 to 60. An unverified backup never triggers deletion of older copies.
 
 
-## 3.12.1 — Adaptive battery estimator, support reports and chart inspection
+## 3.12.2 — Battery safety calibration and interface QA
 
 - Adds a hybrid battery SOC estimator. Fresh signed battery current is integrated between accepted samples (positive = discharge, negative = charge); direction-aware voltage seeds the estimate and makes small corrections only at low current. A mapped signed battery-power sensor can provide an estimated current when voltage is also fresh and no current reading is available. Sensor conflicts pause integration rather than silently choosing a direction.
 - Adds a daily battery-learning ledger with charge/discharge amp-hours and watt-hours, voltage observations, sample coverage, estimated SOC range, equivalent cycles and capacity evidence. It retains 60 days of raw battery samples and 180 days of daily summaries.
-- Learns bank capacity gradually only from broad, confirmed charge-to-reserve cycles with a low-current endpoint. It does not require deliberate deep discharge. The configured usable-capacity baseline stays active until two qualifying capacity observations are collected; GEL batteries should continue to be operated within the user's configured reserve.
+- Learns bank capacity gradually only from broad, confirmed charge-to-reserve cycles with a low-current endpoint. It does not require deliberate deep discharge. The rated-new usable-capacity reference is not used as the live bank capacity until two qualifying capacity observations are collected; GEL batteries should continue to be operated within the user's configured reserve.
 - Adds an Energy-page Battery estimator card and a dedicated JSON learning report. Adds a privacy-conscious Full app report in System Health for future diagnostics. The full report excludes credentials, tokens, private chat contents and detailed planner/finance records.
-- Makes the Energy daily and hourly production charts, power history and Fitness weekly-weight chart easier to inspect with hover, touch/click and keyboard focus, with exact values shown in a visible detail line or tooltip. Chart sizing and horizontal scrolling preserve narrow-screen values instead of clipping them.
+- Makes the Overview solar forecast bars, Energy hourly forecast and daily production charts, power history, Finance daily breakdown and Fitness weight charts easier to inspect with hover, touch/click and keyboard focus, with exact values shown in a visible detail line or tooltip. The Fitness no-activity heatmap uses a neutral color. Chart sizing and horizontal scrolling preserve narrow-screen values instead of clipping them.
 - Keeps the complete frontend in one `rootfs/www/index.html`, adds no production dependencies and preserves the existing add-on port.
 
-### 3.12.1 verification scope
+### 3.12.2 verification scope
 
-- Checks include Python compilation, inline JavaScript syntax, battery sensor polarity/conflict tests, hybrid-estimator integration and reserve-limited capacity calibration using synthetic samples, report generation, database migration on an isolated database and ZIP integrity.
-- The estimator's confidence field is a data-coverage indicator, not a measured accuracy guarantee. Real SOC accuracy still depends on calibrated sensor polarity, fresh voltage/current samples, battery condition and the installation's actual charge profile. Home Assistant and inverter behavior must be confirmed on the live installation.
+- Checks include Python compilation, inline JavaScript syntax, CSS parsing, isolated SQLite migration/integrity, battery sensor polarity/conflict tests, signed-current integration, low-current SOC anchoring, two-cycle capacity calibration with a synthetic weakened bank, report generation, mocked desktop/mobile workspace rendering, and package integrity.
+- The frontend review used representative mocked API responses; it is not a live browser session against Home Assistant or the inverter. The app still needs real-device validation for sensor freshness, direction and current calibration.
+- Battery confidence is a data-coverage indicator, not a measured accuracy guarantee. Until two qualifying reserve-safe cycles are recorded, the app withholds usable kWh and runtime instead of assuming the original 3.0 kWh reference.
 
 ## Premium interface update in 3.9.15
 
@@ -195,3 +213,22 @@ The frontend remains one self-contained `rootfs/www/index.html`; the installatio
 - Mikasa's live energy message uses the same estimate and identifies it as estimated.
 - Overview is reorganized into a 50/50 desktop layout: Agenda on the left, Today's plate / Financial report / Your fitness stacked on the right, and Home Energy across the full width below. Tablet and mobile layouts collapse before becoming cramped.
 - No database records are deleted; no new production dependencies; frontend remains one `index.html`.
+
+
+## 3.12.3 — Mikasa reporting overhaul
+
+- Rebuilds the scheduled weekly financial report as an itemised financial digest: saved income, expenses, transfers, repeated purchases, top expense categories, account balances, overdue bills and bills due in the next seven days. Repeated identical entries retain the unit amount and clearly show both quantity and combined total (for example, `−30 MAD · Bistro ×2 (−60 MAD total)`).
+- Removes the unrelated Routine Consistency block from the weekly financial report. Weekly routine completion is reported in the productivity review instead.
+- Separates financial transaction counts from transfer counts; transfers are listed explicitly and are not included in cash income/expense totals. Adds expense-to-income ratio and net cash-flow margin only when the denominator is valid.
+- Improves `/finance` and monthly `/financeanalytics` presentation with consistent income/expense/transfer symbols, MAD formatting, transaction details and more legible report sections. The monthly finance overview now includes top expense categories and the largest expense when available.
+- Reworks Mikasa's daily/evening recap to include the names of saved completed tasks and routines, plus treadmill, gym, meal and weigh-in details and a concise next-step/overdue section.
+- Expands the weekly productivity report with completed task names, routine check-ins, workout names, meals, outside meals, calendar event count and weight change between saved entries when available.
+- Reorganises the 7/30/90-day review into Fitness & Health, Productivity & Routines, Financial Snapshot and Needs Attention sections. It now includes named recent ledger entries and a clear source-of-data note.
+- Adds type-specific emoji markers to morning agenda items and preserves the existing report scheduling/preferences.
+- Bumps Mikasa persona version to 12.6.0, conversation/report engine to 1.6.0 and XROB Assistant release to 3.12.3. No database schema migration or production dependency change.
+
+### 3.12.3 verification scope
+
+- Validates report formatting against an isolated SQLite dataset containing repeated purchases, income, expenses, transfers, multiple accounts, overdue bills and bills due in the next week.
+- Checks zero-income and zero-activity periods, missing weigh-ins, repeated task/routine records, report-length handling, date boundaries, Python compilation, frontend JavaScript/CSS parsing, HTML structure and ZIP integrity.
+- Telegram delivery, saved account balances and the actual records on the live Home Assistant installation still require confirmation after installation.
