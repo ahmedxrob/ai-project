@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.12.2'
+APP_VERSION = '3.12.3'
 APP_RELEASE_CHANNEL = 'stable'
 SOLAR_ESTIMATOR_MODEL_VERSION = 'south-azimuth-interval-v3'
 SOLAR_ESTIMATOR_MIGRATION_NAME = 'solar_open_meteo_interval_end_v3'
@@ -8432,7 +8432,7 @@ def _routine_weekly_completion_summary(period_start: date, period_end: date) -> 
             scheduled += 1
             anchor += timedelta(days=interval)
 
-    completion_row = one("SELECT COUNT(*) AS n FROM (SELECT DISTINCT routine_id,completed_at FROM routine_logs WHERE completed_at BETWEEN ? AND ? AND COALESCE(source,'manual') NOT IN ('weight','treadmill'))", (period_start.isoformat(), period_end.isoformat()))
+    completion_row = one("SELECT COUNT(*) AS n FROM (SELECT DISTINCT routine_id,completed_at FROM routine_logs WHERE substr(COALESCE(completed_at,''),1,10) BETWEEN ? AND ? AND COALESCE(source,'manual') NOT IN ('weight','treadmill'))", (period_start.isoformat(), period_end.isoformat()))
     completed_raw = int(completion_row.get('n') or 0) if completion_row else 0
     # Legacy/manual check-ins may predate a recoverable schedule anchor. Preserve them
     # rather than displaying a completed count larger than the planned denominator.
@@ -8443,16 +8443,21 @@ def _routine_weekly_completion_summary(period_start: date, period_end: date) -> 
 
 
 def build_finance_weekly_report(report_day: date) -> str:
-    # Create a grounded seven-day financial digest for the configured report day.
+    """Build an itemised, emoji-led weekly finance digest from saved ledger rows."""
     period_end = report_day - timedelta(days=1)
     period_start = period_end - timedelta(days=6)
+    period_start_iso, period_end_iso = period_start.isoformat(), period_end.isoformat()
+    next_week_end = (report_day + timedelta(days=6)).isoformat()
+
     with connect() as c:
         totals = c.execute('''SELECT
             COALESCE(SUM(CASE WHEN transaction_type='income' THEN amount_mad ELSE 0 END),0) AS income,
             COALESCE(SUM(CASE WHEN transaction_type='expense' THEN amount_mad ELSE 0 END),0) AS expenses,
-            COUNT(*) AS count
+            COUNT(*) AS total_count,
+            COALESCE(SUM(CASE WHEN transaction_type IN ('income','expense') THEN 1 ELSE 0 END),0) AS cash_count,
+            COALESCE(SUM(CASE WHEN transaction_type='transfer' THEN 1 ELSE 0 END),0) AS transfer_count
             FROM finance_transactions WHERE transaction_date BETWEEN ? AND ?''',
-            (period_start.isoformat(), period_end.isoformat())).fetchone()
+            (period_start_iso, period_end_iso)).fetchone()
         balances = c.execute('''SELECT COALESCE(SUM(
             a.opening_balance + COALESCE((SELECT SUM(CASE
               WHEN t.transaction_type='income' AND t.account_id=a.id THEN t.amount_mad
@@ -8461,38 +8466,143 @@ def build_finance_weekly_report(report_day: date) -> str:
               WHEN t.transaction_type='transfer' AND t.to_account_id=a.id THEN t.amount_mad
               ELSE 0 END) FROM finance_transactions t),0)),0)
             FROM finance_accounts a WHERE a.archived=0''').fetchone()[0]
-        bills = c.execute('''SELECT name,due_date,amount_mad FROM bills
-            WHERE status!='paid' AND COALESCE(show_in_finance,1)=1 AND due_date BETWEEN ? AND ?
-            ORDER BY due_date,name LIMIT 8''',
-            (report_day.isoformat(), (report_day + timedelta(days=6)).isoformat())).fetchall()
+        account_rows = c.execute('''SELECT a.name,a.account_type,
+            a.opening_balance + COALESCE((SELECT SUM(CASE
+              WHEN t.transaction_type='income' AND t.account_id=a.id THEN t.amount_mad
+              WHEN t.transaction_type='expense' AND t.account_id=a.id THEN -t.amount_mad
+              WHEN t.transaction_type='transfer' AND t.account_id=a.id THEN -t.amount_mad
+              WHEN t.transaction_type='transfer' AND t.to_account_id=a.id THEN t.amount_mad
+              ELSE 0 END) FROM finance_transactions t),0) AS balance
+            FROM finance_accounts a WHERE a.archived=0 ORDER BY a.id''').fetchall()
+        transaction_rows = c.execute('''SELECT t.id,t.transaction_type,t.amount_mad,t.category,t.description,
+                t.transaction_date,t.transaction_time,a.name AS account_name,ta.name AS to_account_name
+            FROM finance_transactions t
+            LEFT JOIN finance_accounts a ON a.id=t.account_id
+            LEFT JOIN finance_accounts ta ON ta.id=t.to_account_id
+            WHERE t.transaction_date BETWEEN ? AND ?
+            ORDER BY t.transaction_date DESC,COALESCE(t.transaction_time,'') DESC,t.id DESC''',
+            (period_start_iso, period_end_iso)).fetchall()
+        categories = c.execute('''SELECT category,COALESCE(SUM(amount_mad),0) AS total,COUNT(*) AS count
+            FROM finance_transactions WHERE transaction_type='expense' AND transaction_date BETWEEN ? AND ?
+            GROUP BY category ORDER BY total DESC,category LIMIT 3''',
+            (period_start_iso, period_end_iso)).fetchall()
+        bills_due = c.execute('''SELECT name,due_date,amount_mad FROM bills
+            WHERE status!='paid' AND COALESCE(show_in_finance,1)=1
+              AND date(due_date) BETWEEN date(?) AND date(?)
+            ORDER BY date(due_date),name LIMIT 8''',
+            (report_day.isoformat(), next_week_end)).fetchall()
+        overdue_bills = c.execute('''SELECT name,due_date,amount_mad FROM bills
+            WHERE status!='paid' AND COALESCE(show_in_finance,1)=1
+              AND date(due_date)<date(?)
+            ORDER BY date(due_date),name LIMIT 8''',
+            (report_day.isoformat(),)).fetchall()
+
     income = round(float(totals['income'] or 0), 2)
     expenses = round(float(totals['expenses'] or 0), 2)
-    net = round(income-expenses, 2)
-    routine_summary = _routine_weekly_completion_summary(period_start, period_end)
-    routine_progress = (f"{routine_summary['completed']}/{routine_summary['scheduled']} "
-                        f"({routine_summary['percentage']}%)" if routine_summary['scheduled'] else 'No routines scheduled')
+    net = round(income - expenses, 2)
+    transaction_count = int(totals['total_count'] or 0)
+    cash_count = int(totals['cash_count'] or 0)
+    transfer_count = int(totals['transfer_count'] or 0)
+    balance = float(balances or 0)
+    expense_ratio = (expenses / income * 100) if income > 0 else None
+    saved_percent = (net / income * 100) if income > 0 else None
+
+    # Collapse truly identical saved entries for readability, but show the unit
+    # amount, repeat count and combined total so ×2 cannot hide the actual spend.
+    grouped: list[dict[str, Any]] = []
+    group_index: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for row in transaction_rows:
+        item = dict(row)
+        kind = str(item.get('transaction_type') or 'expense')
+        amount = round(float(item.get('amount_mad') or 0), 2)
+        description = re.sub(r'\s+', ' ', str(item.get('description') or item.get('category') or 'Transaction').strip())
+        identity = (kind, amount, description.casefold(), str(item.get('account_name') or ''),
+                    str(item.get('to_account_name') or ''), str(item.get('category') or ''))
+        if identity not in group_index:
+            group = {'item': item, 'count': 0, 'amount': amount, 'description': description}
+            group_index[identity] = group
+            grouped.append(group)
+        group_index[identity]['count'] += 1
+
     lines = [
         '💰 WEEKLY FINANCIAL REPORT',
-        f'{period_start.strftime("%d %b")} – {period_end.strftime("%d %b %Y")}',
+        f'📅 {period_start.strftime("%d %b")} – {period_end.strftime("%d %b %Y")}',
         '',
-        f'Income: {income:.2f} MAD',
-        f'Expenses: {expenses:.2f} MAD',
-        f'Net cash flow: {net:+.2f} MAD',
-        f'Active account balance: {float(balances or 0):.2f} MAD',
-        f'Transactions recorded: {int(totals["count"] or 0)}',
-        '',
-        'ROUTINE CONSISTENCY',
-        f'Completed routines: {routine_progress}',
+        f'🟢 Income                 {income:,.2f} MAD',
+        f'🔴 Expenses              {expenses:,.2f} MAD',
+        f'{"🟢" if net >= 0 else "⚠️"} Net cash flow          {net:+,.2f} MAD',
+        f'🏦 Active account balance {balance:,.2f} MAD',
+        f'🧾 Transactions           {transaction_count} ({cash_count} income/expense · {transfer_count} transfers)',
     ]
-    if bills:
-        lines.extend(['', 'Bills due in the next 7 days:'])
-        for bill in bills:
-            amount = f' · {float(bill["amount_mad"] or 0):.2f} MAD' if float(bill['amount_mad'] or 0) > 0 else ''
-            lines.append(f'• {bill["name"]} · {date.fromisoformat(bill["due_date"]).strftime("%d %b")}{amount}')
+    if expense_ratio is not None:
+        lines.append(f'📊 Expenses used {expense_ratio:.1f}% of income · {saved_percent:+.1f}% net cash-flow margin')
+    elif expenses > 0:
+        lines.append('📊 No income was recorded in this period, so an expense-to-income ratio is unavailable.')
+
+    lines.extend(['', '🧾 TRANSACTION DETAILS'])
+    if grouped:
+        shown = 0
+        for group in grouped:
+            item = group['item']
+            kind = str(item.get('transaction_type') or 'expense')
+            amount = float(group['amount'])
+            count = int(group['count'])
+            label = str(group['description'])[:75]
+            if kind == 'income':
+                unit_text, prefix, total_text = f'+{amount:,.2f} MAD', '🟢', f'+{amount * count:,.2f} MAD'
+            elif kind == 'expense':
+                unit_text, prefix, total_text = f'−{amount:,.2f} MAD', '🔴', f'−{amount * count:,.2f} MAD'
+            else:
+                prefix, unit_text, total_text = '🔁', f'{amount:,.2f} MAD', f'{amount * count:,.2f} MAD'
+                source = str(item.get('account_name') or 'Account')
+                destination = str(item.get('to_account_name') or 'another account')
+                label = f'{label} · {source} → {destination}'
+            repeat = f' ×{count}' if count > 1 else ''
+            total_note = f' ({total_text} total)' if count > 1 else ''
+            candidate = f'{prefix} {unit_text} · {label}{repeat}{total_note}'
+            if len('\n'.join(lines + [candidate])) > 3450:
+                remaining = len(grouped) - shown
+                if remaining > 0:
+                    lines.append(f'… plus {remaining} more transaction group(s). Open Financials for the complete ledger.')
+                break
+            lines.append(candidate)
+            shown += 1
     else:
-        lines.extend(['', 'No Financials-visible bills are due in the next 7 days.'])
-    lines.extend(['', 'This report uses only transactions and bills saved in XROB.'])
-    return '\n'.join(lines)
+        lines.append('No transactions were recorded in this period.')
+
+    if categories:
+        lines.extend(['', '🏷️ TOP SPENDING CATEGORIES'])
+        for category in categories:
+            label = re.sub(r'\s+', ' ', str(category['category'] or 'Other').strip())
+            lines.append(f'• {label}: {float(category["total"] or 0):,.2f} MAD ({int(category["count"] or 0)} entries)')
+
+    if account_rows and len(account_rows) > 1:
+        lines.extend(['', '👛 ACCOUNT BREAKDOWN'])
+        for account in account_rows[:6]:
+            account_label = str(account["name"] or "Account") + f' ({str(account["account_type"] or "account")})'
+            lines.append(f'• {account_label}: {float(account["balance"] or 0):,.2f} MAD')
+
+    if overdue_bills:
+        lines.extend(['', '🚨 OVERDUE BILLS'])
+        for bill in overdue_bills[:5]:
+            due = date.fromisoformat(str(bill['due_date'])[:10]).strftime('%d %b')
+            lines.append(f'• {str(bill["name"])} · {float(bill["amount_mad"] or 0):,.2f} MAD · due {due}')
+    if bills_due:
+        lines.extend(['', '⏰ BILLS DUE IN THE NEXT 7 DAYS'])
+        for bill in bills_due[:5]:
+            due = date.fromisoformat(str(bill['due_date'])[:10]).strftime('%d %b')
+            lines.append(f'• {str(bill["name"])} · {float(bill["amount_mad"] or 0):,.2f} MAD · {due}')
+    else:
+        lines.extend(['', '✅ No Financials-visible bills are due in the next 7 days.'])
+
+    lines.extend(['', '📌 Based only on transactions, accounts and bills saved in XROB.'])
+    report_text = '\n'.join(lines)
+    # Telegram text messages have a 4,096-character limit. Keep a safety margin
+    # and trim only at a line boundary, never in the middle of a money figure.
+    if len(report_text) > 3900:
+        report_text = report_text[:3820].rsplit('\n', 1)[0]
+        report_text += '\n… Report shortened to fit Telegram. Open Financials for the complete ledger.'
+    return report_text
 
 
 async def _send_finance_weekly_report_if_due(client, now: datetime) -> None:
