@@ -293,3 +293,21 @@ The frontend remains one self-contained `rootfs/www/index.html`; the installatio
 - Simulated an 80 Ah weak bank across two cycles. The first cycle uses the nominal reference; the next uses the 80 Ah measured reference. Both produce an 80 Ah capacity observation, and usable energy above a 50% reserve is 0.96 kWh. A third 90 Ah accepted cycle equal-weights the capacity mean to 83.3 Ah.
 - Tested positive/negative grid import options, sign-crossing intervals and historical polarity rebuilds. Solar training records remain unchanged.
 - Python compilation, all inline JavaScript blocks, CSS parsing, HTML structure/unique IDs, API/report serialization and ZIP integrity are checked. Live Home Assistant sensor freshness, inverter charging behaviour and grid polarity still require verification after deployment.
+
+
+## 3.12.8 — Restore optional Home Assistant SOC reference and unblock SOC display
+
+- Fixes the 3.12.7 regression where the app intentionally returned a blank SOC until a manually confirmed full-charge or reserve anchor existed, even when the user's prior Home Assistant SOC reference was available.
+- Restores `battery_soc` as an optional Energy sensor mapping and auto-detects `sensor.battery_soc` when it is present. The value must be numeric and within 0–100%; invalid/out-of-range readings are rejected.
+- Displays the external Home Assistant SOC as a clearly labelled reference while XROB's independent coulomb estimator is still unanchored. It never silently claims the external value is an XROB estimate or battery-health measurement.
+- Adds an explicit **Use reported SOC as starting point** action. After fresh external SOC and battery-current readings are verified, the user can approve that reference as a provisional starting point. XROB then resumes signed-current integration, marked provisional; capacity learning still requires a separately confirmed full-charge and reserve cycle.
+- Persists the external SOC reference and source entity separately from XROB's computed SOC for diagnostics. It does not alter solar learning, grid-energy integration, finance data, Mikasa records or battery-capacity history.
+- Retains the strict full-charge safety gate: 28.8 V alone is not proof of a completed GEL charge, and the user's confirmation remains mandatory after stable float/taper evidence.
+
+### 3.12.8 verification scope
+
+- Validates `sensor.battery_soc` auto-detection and 0–100% parsing, rejected out-of-range values, and stale external-SOC readings.
+- Exercises the explicit provisional-anchor API against fresh/stale reference readings, missing battery-current telemetry and already-anchored state.
+- Verifies provisional SOC integrates on the next matching signed-current sample without starting a capacity-learning cycle or publishing usable kWh/health.
+- Checks existing 3.12.7 database migration compatibility, report schema, Python compilation, all inline JavaScript blocks, CSS parsing, HTML IDs and ZIP integrity.
+- A live SOC value can only appear from the external sensor if that entity exists and is available in Home Assistant. Otherwise the dashboard clearly asks for a valid reference or confirmed charge anchor rather than inventing a percentage.
