@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-APP_VERSION = '3.12.7'
+APP_VERSION = '3.12.8'
 APP_RELEASE_CHANNEL = 'stable'
 SOLAR_ESTIMATOR_MODEL_VERSION = 'south-azimuth-interval-v3'
 SOLAR_ESTIMATOR_MIGRATION_NAME = 'solar_open_meteo_interval_end_v3'
@@ -592,6 +592,8 @@ CREATE TABLE IF NOT EXISTS ha_energy_samples (
  grid_power_w REAL,
  grid_import_polarity TEXT NOT NULL DEFAULT 'negative',
  battery_soc_pct REAL,
+ battery_soc_reference_pct REAL,
+ battery_soc_reference_entity TEXT NOT NULL DEFAULT '',
  battery_voltage_v REAL,
  battery_current_a REAL,
  battery_power_w REAL,
@@ -1601,6 +1603,8 @@ def init_db():
                 c.execute(f'ALTER TABLE ha_energy_samples ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0')
         energy_battery_columns = {
             'battery_power_w': 'REAL',
+            'battery_soc_reference_pct': 'REAL',
+            'battery_soc_reference_entity': "TEXT NOT NULL DEFAULT ''",
             'battery_signed_current_a': 'REAL',
             'battery_voltage_soc_pct': 'REAL',
             'battery_ah_delta': 'REAL',
@@ -1696,7 +1700,8 @@ def init_db():
                          SET battery_soc_bms_legacy_pct=COALESCE(battery_soc_bms_legacy_pct,battery_soc_pct),
                              battery_soc_pct=NULL
                          WHERE battery_soc_pct IS NOT NULL OR battery_soc_bms_legacy_pct IS NOT NULL''')
-            c.execute("DELETE FROM telegram_state WHERE key='setting:energy_battery_soc_sensor'")
+            # Preserve the optional legacy Home Assistant SOC reference setting;
+            # 3.12.8 exposes it as a separate reference, never as an automatic XROB anchor.
             c.execute("INSERT INTO app_migrations(name) VALUES('battery_voltage_soc_curve_v2')")
         routine_columns = {r['name'] for r in c.execute('PRAGMA table_info(routines)').fetchall()}
         if 'nfc_tag_id' not in routine_columns:
@@ -2866,6 +2871,80 @@ def system_events(limit: int = Query(30, ge=1, le=100)):
     return [dict(row) for row in rows]
 
 
+@app.post('/api/energy/battery/anchor-reference')
+async def anchor_battery_soc_from_reference(payload: Payload):
+    """Seed a provisional SOC from an explicitly selected Home Assistant reference sensor.
+
+    The reported value is never silently treated as XROB SOC. The user must opt in,
+    the mapped source must be fresh and within 0-100%, and a fresh current-model
+    battery sample must exist. Capacity remains unverified and no capacity cycle starts.
+    """
+    if (payload.data or {}).get('confirmed') is not True:
+        raise HTTPException(400, 'Explicit confirmation is required before using the reported SOC as a provisional starting point.')
+    if not _ha_api_ready():
+        raise HTTPException(503, 'Home Assistant API is not connected.')
+    states = await _ha_read_all_states()
+    candidates = _energy_sensor_candidates(states)
+    detected = _detect_energy_sensors(candidates)
+    saved = _energy_config()
+    by_id = {str(item.get('entity_id')): item for item in states if item.get('entity_id')}
+    config = _energy_effective_sensor_config(saved, detected, by_id)
+    entity_id = str(config.get('battery_soc') or '')
+    if not entity_id:
+        raise HTTPException(409, 'No Battery SOC reference is mapped. Map sensor.battery_soc in Energy settings first.')
+    reference = _energy_read_value(by_id, entity_id, 'battery_soc')
+    freshness = _energy_sensor_freshness(by_id.get(entity_id), entity_id, 'battery_soc')
+    if reference is None or freshness.get('status') != 'fresh':
+        raise HTTPException(409, 'The mapped SOC reference is unavailable, invalid or stale. A fresh numeric 0–100% reading is required.')
+    config_hash = _battery_integration_config_hash(config)
+    now = datetime.now().astimezone()
+    with connect() as c:
+        row = c.execute('SELECT * FROM ha_battery_estimator_state WHERE id=1').fetchone()
+        latest_row = c.execute('SELECT * FROM ha_energy_samples ORDER BY sampled_at DESC,id DESC LIMIT 1').fetchone()
+        if row is None or latest_row is None:
+            raise HTTPException(409, 'Fresh battery current telemetry is required before setting a provisional starting point.')
+        state, latest = dict(row), dict(latest_row)
+        if _battery_number(state.get('current_soc_pct')) is not None:
+            raise HTTPException(409, 'XROB already has an SOC baseline. This action only seeds an unanchored estimator; it will not overwrite an existing estimate.')
+        latest_at = _battery_parse_timestamp(latest.get('sampled_at'))
+        if not latest_at or (now - latest_at).total_seconds() > 900:
+            raise HTTPException(409, 'Battery current telemetry is stale. Wait for a fresh five-minute sample.')
+        if latest.get('battery_model_version') != BATTERY_ESTIMATOR_MODEL_VERSION or latest.get('battery_config_hash') != config_hash:
+            raise HTTPException(409, 'The latest battery sample does not match the active estimator settings. Wait for a fresh sample.')
+        expected_sensor_map_hash = _battery_sensor_map_fingerprint({'entities': config})
+        if latest.get('battery_sensor_map_hash') != expected_sensor_map_hash:
+            raise HTTPException(409, 'Battery sensor mappings changed after the latest sample. Wait for a fresh sample before adopting the reported SOC.')
+        if latest.get('battery_quality') not in ('current', 'standby', 'power-derived-current') or latest.get('battery_signed_current_a') is None:
+            raise HTTPException(409, 'A direction-confirmed battery-current sample is required to start SOC integration.')
+        stamp = now.isoformat(timespec='seconds')
+        value = round(float(reference), 2)
+        note = (f'User confirmed {value:.1f}% from the mapped Home Assistant reference {entity_id} as a provisional starting point. '
+                'XROB now integrates signed current from this point. The reference is not a capacity or health measurement; '
+                'a confirmed full-charge anchor is still required before reserve-cycle capacity learning can begin.')
+        c.execute("""UPDATE ha_battery_estimator_state SET current_soc_pct=?,confidence_pct=12,status='provisional_soc',
+                     updated_at=?,last_sampled_at=?,last_learning_date=?,last_direction=?,soc_anchor_quality='external_sensor_provisional',
+                     battery_config_hash=?,cycle_start_soc_pct=NULL,cycle_start_at=NULL,cycle_discharge_ah=0,cycle_reference_capacity_ah=0,notes=?
+                     WHERE id=1""",
+                  (value, stamp, latest_at.isoformat(timespec='seconds'), latest_at.date().isoformat(), latest.get('battery_direction') or 'unknown', config_hash, note))
+        c.execute('UPDATE ha_energy_samples SET battery_soc_pct=?,battery_soc_reference_pct=?,battery_soc_reference_entity=? WHERE id=?',
+                  (value, value, entity_id, latest['id']))
+        c.execute("""INSERT INTO ha_battery_estimator_daily(day,start_soc_pct,end_soc_pct,min_soc_pct,max_soc_pct,
+                     sample_count,current_valid_samples,discharge_ah,charge_ah,discharge_kwh,charge_kwh,
+                     voltage_observations,confidence_pct,learned_capacity_ah,model_version,updated_at)
+                     VALUES(?,?,?,?,?,0,0,0,0,0,0,0,12,?,?,?)
+                     ON CONFLICT(day) DO UPDATE SET start_soc_pct=COALESCE(ha_battery_estimator_daily.start_soc_pct,excluded.start_soc_pct),
+                     end_soc_pct=excluded.end_soc_pct,min_soc_pct=CASE WHEN ha_battery_estimator_daily.min_soc_pct IS NULL THEN excluded.min_soc_pct ELSE MIN(ha_battery_estimator_daily.min_soc_pct,excluded.min_soc_pct) END,
+                     max_soc_pct=CASE WHEN ha_battery_estimator_daily.max_soc_pct IS NULL THEN excluded.max_soc_pct ELSE MAX(ha_battery_estimator_daily.max_soc_pct,excluded.max_soc_pct) END,
+                     confidence_pct=12,updated_at=excluded.updated_at""",
+                  (latest_at.date().isoformat(), value, value, value, value, state.get('learned_capacity_ah') or state.get('nominal_capacity_ah') or 250.0,
+                   BATTERY_ESTIMATOR_MODEL_VERSION, stamp))
+    result = _battery_estimator_snapshot()
+    _record_system_event('warning', 'battery-estimator', 'User selected a provisional SOC reference.',
+                         f'User seeded XROB SOC from {entity_id}; reference={value:.1f}%; capacity remains unverified.')
+    return {'anchored': True, 'provisional': True, 'battery_estimator': result,
+            'message': f'XROB started from {value:.1f}% using {entity_id}. This is provisional; battery capacity and health remain unverified.'}
+
+
 @app.post('/api/energy/battery/confirm-full')
 async def confirm_battery_full_charge(payload: Payload):
     """Anchor SOC after a guarded user confirmation; no inverter status field is required.
@@ -3049,7 +3128,7 @@ def download_battery_estimator_report():
     state = one('SELECT * FROM ha_battery_estimator_state WHERE id=1') or {}
     daily = rows('SELECT * FROM ha_battery_estimator_daily ORDER BY day DESC LIMIT 180')
     samples = rows('''SELECT sampled_at,battery_voltage_v,battery_current_a,battery_power_w,
-                      battery_signed_current_a,battery_voltage_soc_pct,battery_soc_pct,battery_ah_delta,battery_soc_delta_ah,
+                      battery_signed_current_a,battery_voltage_soc_pct,battery_soc_pct,battery_soc_reference_pct,battery_soc_reference_entity,battery_ah_delta,battery_soc_delta_ah,
                       battery_model_version,battery_config_hash,battery_direction,battery_quality,battery_quality_legacy,battery_sensor_map_hash
                       FROM ha_energy_samples ORDER BY sampled_at ASC,id ASC''')
     capacity_cycles = rows('SELECT * FROM ha_battery_capacity_cycles ORDER BY cycle_end_at DESC LIMIT 100')
@@ -3087,7 +3166,7 @@ def download_battery_estimator_report():
             'reported_bank_condition': 'User reports the 24 V GEL bank is approximately two years old and weakened; current usable capacity is unverified.',
             'reserve_soc_pct': config.get('battery_min_soc_pct'),
             'grid_import_sign': config.get('grid_import_sign', 'negative'),
-            'mapped_battery_entities': {field: str(config.get(field) or '') for field in ('battery_voltage','battery_current','battery_charging_power','battery_discharging_power','battery_power') if config.get(field)},
+            'mapped_battery_entities': {field: str(config.get(field) or '') for field in ('battery_voltage','battery_current','battery_soc','battery_charging_power','battery_discharging_power','battery_power') if config.get(field)},
         },
         'estimator_state': {key: state.get(key) for key in (
             'model_version','nominal_capacity_ah','learned_capacity_ah','capacity_confidence_pct','current_soc_pct',
@@ -3126,6 +3205,7 @@ def download_battery_estimator_report():
             'Five fresh direct-current samples over at least 18 minutes, stable near the configured float target and below the configured taper current only enable the manual confirmation button. A user must confirm the normal charging programme has actually completed. Voltage alone never anchors SOC.',
             'Each reserve-safe cycle stores the Peukert reference capacity used at its full-charge anchor. Capacity candidates are solved against that exact reference, and all accepted cycles for the current battery configuration are equally averaged. Two consistent cycles are required before publishing usable kWh; a divergent cycle is retained but rejected. Never deep-discharge GEL batteries to force calibration.',
             'The configured usable-kWh value is a rated-new reference only. Current usable energy and runtime remain unavailable until two consistent reserve-safe measured cycles establish capacity.',
+            'An optional Home Assistant battery_soc reference is stored separately from XROB coulomb SOC. It may be displayed as a reported reference; it is never silently copied into XROB SOC. A user must explicitly confirm Use reported SOC as provisional starting point before XROB integrates from it.',
             'The user reports the GEL bank is about two years old and weakened. Confidence is telemetry/anchor evidence, not certified SOC accuracy or state of health.',
         ],
     }
@@ -8989,7 +9069,7 @@ async def _ha_core_request(method: str, path: str, json_body: dict | None = None
 
 ENERGY_SENSOR_FIELDS = (
     'pv_power', 'load_power', 'grid_power',
-    'battery_voltage', 'battery_current', 'battery_charging_power', 'battery_discharging_power',
+    'battery_voltage', 'battery_current', 'battery_soc', 'battery_charging_power', 'battery_discharging_power',
     'battery_power', 'pv_energy_today', 'load_energy_today', 'pv_forecast_today', 'total_energy',
 )
 ENERGY_SENSOR_LABELS = {
@@ -8997,7 +9077,8 @@ ENERGY_SENSOR_LABELS = {
     'load_power': 'House / load power',
     'grid_power': 'Grid power',
     'battery_voltage': 'Battery voltage',
-    'battery_current': 'Battery current',
+    'battery_current': 'Battery current (+ discharge / − charge)',
+    'battery_soc': 'Battery SOC reference (Home Assistant reported)',
     'battery_charging_power': 'Battery charging power',
     'battery_discharging_power': 'Battery discharging power',
     'battery_power': 'Battery power (signed fallback)',
@@ -9097,6 +9178,7 @@ def _detect_energy_sensors(candidates: list[dict[str, Any]]) -> dict[str, str]:
         'battery_charging_power': 'sensor.battery_charging',
         'battery_discharging_power': 'sensor.battery_discharging',
         'battery_power': 'sensor.battery_power',
+        'battery_soc': 'sensor.battery_soc',
         'total_energy': 'sensor.breaker_total_energy',
     }
     for field in ENERGY_SENSOR_FIELDS:
@@ -9134,6 +9216,11 @@ def _detect_energy_sensors(candidates: list[dict[str, Any]]) -> dict[str, str]:
                 if unit not in ('a', 'ma') and dc != 'current': continue
                 if 'battery' in label and 'current' in label: score += 10
                 elif 'battery' in label: score += 4
+            elif field == 'battery_soc':
+                if not 0.0 <= float(item.get('state')) <= 100.0: continue
+                if unit not in ('%', 'percent', '') and dc != 'battery': continue
+                if 'battery' in label and any(token in label for token in ('soc', 'state of charge', 'charge level', 'percentage')): score += 12
+                elif entity == 'sensor.battery_soc': score += 10
             elif field in ('pv_energy_today', 'load_energy_today'):
                 if unit not in ('kwh', 'wh', 'mwh') or dc not in ('', 'energy'):
                     continue
@@ -9273,6 +9360,8 @@ def _energy_read_value(states_by_id: dict[str, dict[str, Any]], entity_id: str, 
         if unit == 'a': return value
         if unit == 'ma': return value / 1000
         return None
+    if kind == 'battery_soc':
+        return value if 0.0 <= value <= 100.0 else None
     if kind in ('pv_energy_today', 'load_energy_today', 'pv_forecast_today', 'total_energy'):
         if unit == 'kwh': return max(0.0, value)
         if unit == 'wh': return max(0.0, value / 1000)
@@ -9284,7 +9373,7 @@ def _energy_read_value(states_by_id: dict[str, dict[str, Any]], entity_id: str, 
 ENERGY_SENSOR_FRESHNESS_SECONDS = {
     'pv_power': 600, 'load_power': 600, 'grid_power': 600,
     'battery_charging_power': 600, 'battery_discharging_power': 600, 'battery_power': 600,
-    'battery_voltage': 1800, 'battery_current': 1800,
+    'battery_voltage': 1800, 'battery_current': 1800, 'battery_soc': 1800,
     'pv_energy_today': 86400, 'load_energy_today': 86400,
     'pv_forecast_today': 86400, 'total_energy': 86400,
 }
@@ -9693,7 +9782,8 @@ def _battery_estimator_update(readings: dict[str, Any], previous_sample: dict[st
         # explicit user attestations. The old automatic taper proxy is discarded.
         explicit_anchor = prior_anchor_quality in ('user_confirmed_charge_complete',
                                                      'user_confirmed_full_charge',
-                                                     'user_confirmed_reserve')
+                                                     'user_confirmed_reserve',
+                                                     'external_sensor_provisional')
         anchor_quality = prior_anchor_quality
         if bank_changed:
             old_soc = None
@@ -9761,7 +9851,7 @@ def _battery_estimator_update(readings: dict[str, Any], previous_sample: dict[st
             confidence = min(55.0, 20.0 + min(25.0, current_valid_samples / 200.0 * 25.0) + coverage * 10.0)
             if anchor_quality in ('user_confirmed_charge_complete', 'user_confirmed_full_charge', 'user_confirmed_reserve'):
                 confidence = min(75.0, confidence + 15.0)
-            if anchor_quality in ('legacy_provisional', 'configuration_changed_provisional'):
+            if anchor_quality in ('legacy_provisional', 'configuration_changed_provisional', 'external_sensor_provisional'):
                 confidence = min(30.0, confidence)
             if flow.get('quality') in ('conflict', 'direction-unconfirmed'):
                 confidence = max(0.0, confidence - 10.0)
@@ -9781,6 +9871,9 @@ def _battery_estimator_update(readings: dict[str, Any], previous_sample: dict[st
         elif anchor_quality in ('legacy_provisional', 'configuration_changed_provisional'):
             status = 'provisional_soc'
             note = 'SOC is a provisional continuation from an earlier anchor/model. Confirm a fresh full charge before relying on it; confidence is limited.'
+        elif anchor_quality == 'external_sensor_provisional':
+            status = 'provisional_soc'
+            note = 'SOC is being integrated from a user-approved Home Assistant SOC reference. It remains provisional until a confirmed full-charge anchor; capacity and battery health are unverified.'
         elif capacity_count >= 2 and capacity_conf >= 50:
             status = 'capacity_measured'
             note = 'SOC uses signed-current integration with a capacity estimate supported by two separate reserve-safe cycles.'
@@ -9871,6 +9964,14 @@ def _battery_estimator_snapshot() -> dict[str, Any]:
     remaining_usable = measured_usable * remaining_fraction if measured_usable is not None and remaining_fraction is not None else None
     last_sample = _battery_parse_timestamp(state.get('last_sampled_at'))
     sample_fresh = bool(last_sample and (datetime.now().astimezone() - last_sample).total_seconds() <= 900)
+    reference_row = one('SELECT sampled_at,battery_soc_reference_pct,battery_soc_reference_entity FROM ha_energy_samples WHERE battery_soc_reference_pct IS NOT NULL ORDER BY sampled_at DESC,id DESC LIMIT 1') or {}
+    reference_at = _battery_parse_timestamp(reference_row.get('sampled_at'))
+    reference_age = (datetime.now().astimezone() - reference_at).total_seconds() if reference_at else None
+    external_soc_fresh = bool(reference_age is not None and -60 <= reference_age <= 1800)
+    external_soc_pct = _battery_number(reference_row.get('battery_soc_reference_pct')) if external_soc_fresh else None
+    external_soc_entity = str(reference_row.get('battery_soc_reference_entity') or '')
+    display_soc_pct = soc if soc is not None else external_soc_pct
+    display_soc_source = 'xrob_coulomb_estimate' if soc is not None else 'home_assistant_reference' if external_soc_pct is not None else 'unavailable'
     cycle_ah = max(0.0, _battery_number(state.get('cycle_discharge_ah')) or 0.0)
     minimum_cycle_ah = max(10.0, nominal_ah * 0.05)
     reserve_confirmation_available = bool(state.get('cycle_start_at') and sample_fresh and cycle_ah >= minimum_cycle_ah)
@@ -9890,9 +9991,15 @@ def _battery_estimator_snapshot() -> dict[str, Any]:
     return {
         'model_version': str(state.get('model_version') or BATTERY_ESTIMATOR_MODEL_VERSION),
         'soc_pct': round(soc, 1) if soc is not None else None,
+        'external_soc_pct': round(external_soc_pct, 1) if external_soc_pct is not None else None,
+        'external_soc_entity': external_soc_entity,
+        'external_soc_fresh': external_soc_fresh,
+        'external_soc_updated_at': reference_row.get('sampled_at') if external_soc_fresh else None,
+        'display_soc_pct': round(display_soc_pct, 1) if display_soc_pct is not None else None,
+        'display_soc_source': display_soc_source,
         'soc_kind': 'state_of_charge',
         'soc_anchor_quality': anchor_quality,
-        'soc_is_provisional': anchor_quality in ('legacy_provisional', 'configuration_changed_provisional', 'unknown'),
+        'soc_is_provisional': anchor_quality in ('legacy_provisional', 'configuration_changed_provisional', 'external_sensor_provisional', 'unknown'),
         'confidence_pct': round(float(state.get('confidence_pct') or 0), 1),
         'confidence_semantics': 'telemetry coverage and anchor evidence; not SOC accuracy or battery health',
         'status': str(state.get('status') or 'waiting_for_full_anchor'),
@@ -9966,7 +10073,7 @@ async def _capture_energy_sample(states: list[dict[str, Any]] | None = None, for
     readings['sensor_meta'] = {
         field: _energy_sensor_freshness(by_id.get(str(config.get(field) or '')),
                                         str(config.get(field) or ''), field, now)
-        for field in ('battery_voltage', 'battery_current', 'battery_charging_power', 'battery_discharging_power', 'battery_power')
+        for field in ('battery_voltage', 'battery_current', 'battery_soc', 'battery_charging_power', 'battery_discharging_power', 'battery_power')
     }
     battery_curve_estimate = _energy_battery_voltage_soc_estimate(readings, now)
     stamp = now.isoformat(timespec='seconds')
@@ -10020,13 +10127,15 @@ async def _capture_energy_sample(states: list[dict[str, Any]] | None = None, for
     flow = _energy_battery_flow(readings)
     with connect() as c:
         c.execute('''INSERT OR REPLACE INTO ha_energy_samples
-            (sampled_at,pv_power_w,load_power_w,grid_power_w,grid_import_polarity,battery_soc_pct,battery_voltage_v,battery_current_a,
+            (sampled_at,pv_power_w,load_power_w,grid_power_w,grid_import_polarity,battery_soc_pct,battery_soc_reference_pct,battery_soc_reference_entity,battery_voltage_v,battery_current_a,
              battery_power_w,battery_signed_current_a,battery_voltage_soc_pct,battery_ah_delta,battery_soc_delta_ah,battery_model_version,battery_config_hash,battery_direction,battery_quality,
              battery_sensor_map_hash,pv_delta_kwh,load_delta_kwh,grid_import_delta_kwh,grid_export_delta_kwh,pv_valid,load_valid,grid_valid,
              pv_sensor_id,load_sensor_id,grid_sensor_id)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', (
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', (
             stamp, readings.get('pv_power'), readings.get('load_power'), readings.get('grid_power'), grid_import_sign,
-            readings.get('battery_soc_estimate_pct'), readings.get('battery_voltage'), readings.get('battery_current'),
+            readings.get('battery_soc_estimate_pct'),
+            readings.get('battery_soc') if readings.get('sensor_meta', {}).get('battery_soc', {}).get('status') == 'fresh' else None,
+            str(config.get('battery_soc') or ''), readings.get('battery_voltage'), readings.get('battery_current'),
             flow.get('signed_power_w'), flow.get('signed_current_a'), battery_curve_estimate.get('percentage'),
             battery_estimate.get('delta_ah'), battery_estimate.get('soc_delta_ah'), battery_estimate.get('model_version') or '', battery_estimate.get('battery_config_hash') or '', flow.get('direction'), flow.get('quality'),
             _battery_sensor_map_fingerprint(readings), round(pv_delta, 6), round(load_delta, 6), round(grid_import_delta, 6), round(grid_export_delta, 6),
